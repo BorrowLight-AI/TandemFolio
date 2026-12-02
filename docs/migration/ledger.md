@@ -1,5 +1,14 @@
 # Migration ledger
 
+## 2026-12-02 Antigravity dual-host support and strict-CSP packaging
+
+TandemFolio now ships dual host shells over the shared broker and five retained renderers per [ADR 0018](../adr/0018-antigravity-host-and-dual-packaging.md):
+
+- **Host shell separation**: `hosts/antigravity/` provides native `plugin.json`, `mcp_config.json` (`tf` server key, `eager: true` on the 11 public tools, `TANDEMFOLIO_HOST_PROFILE=antigravity`, and plugin-local `TANDEMFOLIO_STATE_DIR`), vector icon, and Skill wording; `plugins/tandemfolio/` remains Codex-dedicated.
+- **Strict-CSP & `blob:` sandbox resilience**: `packages/host-bridge` introduces `safe-storage.ts` (safe browser storage fallback only when `localStorage` throws/is unavailable) and `tool-call-limiter.ts` (4 concurrent `callServerTool` cap with a reserved poll slot), fixes inline `displayMode` when `availableDisplayModes` is omitted, and applies host theme/CSS variables. Across the five renderers, remaining bare `localStorage` calls migrate to `safe-storage`; Markdown's KaTeX print CSS switches to `?raw` instead of `?inline` `new URL(..., import.meta.url)`; PDF statically assigns `globalThis.pdfjsWorker` (eliminating `blob:`/`data:` worker CSP failures and shrinking the Codex PDF bundle below 6.34 MB) and falls back from `new URL('pdfjs/', document.baseURI)` to `./pdfjs/`.
+- **Packaging, distribution & safe default output**: `tools/lib/inline-module-vault.mjs` and `tools/package-antigravity-plugin.mjs` bundle all five Antigravity editors within 10 MB and zero `script-src blob:` dependencies (`tests/inline-module-vault.test.mjs` verifies all five inside `blob:` + `sandbox="allow-scripts"` + strict CSP). `tools/package-distribution.mjs`, `distribution/verify.mjs`, and `distribution/install.{sh,ps1}` optionally include and verify `antigravity/tandemfolio/` and accept `--target=codex|antigravity|all` while preserving `codex` as default. `DocumentSaveStore` detects occupied default `~/Documents/TandemFolio` checkouts/bundles and automatically routes new document saves to `~/Documents/TandemFolio-Documents`.
+- **Verification status**: Live Antigravity Side Pane checks passed end-to-end across all five formats (DOCX, XLSX, PPTX, Markdown, PDF), and unit/distribution/Antigravity CSP checks pass. The community upstream pin is unchanged and source-current release evidence remains fail-closed until recaptured and approved.
+
 ## 2026-10-26 beta.4 CI repair
 
 XLSX Save now publishes its pending native reopen through the same readiness fence

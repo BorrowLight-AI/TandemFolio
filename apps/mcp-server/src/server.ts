@@ -12,6 +12,12 @@ import { FontAssetStore } from './font-asset-store'
 import { DocumentSaveStore } from './document-save-store'
 import { getFormatCapabilities } from './capabilities'
 import { getCanonicalRegisteredOperation, resolveRegisteredOperation } from './operation-manifest'
+import {
+  resolveHostProfile,
+  resolveShowSession,
+  showToolInputSchema,
+  showToolMeta,
+} from './host-profile'
 import { RecoveryStore, RecoveryUploadStore, type RecoverySnapshot } from './recovery-store'
 import { SessionError, SessionStore, type LiveSession } from './session-store'
 import { TransactionJournal, type TransactionJournalStart } from './transaction-journal'
@@ -33,9 +39,12 @@ const stateDirectory =
   process.env.TANDEMFOLIO_STATE_DIR ?? join(homedir(), '.tandemfolio', 'recovery')
 const recoveryStore = new RecoveryStore(stateDirectory)
 const recoveryUploads = new RecoveryUploadStore(recoveryStore)
+const configuredOutputDirectory = process.env.TANDEMFOLIO_OUTPUT_DIR?.trim()
 const documentSaves = new DocumentSaveStore(
-  process.env.TANDEMFOLIO_OUTPUT_DIR ?? join(homedir(), 'Documents', 'TandemFolio'),
+  configuredOutputDirectory || join(homedir(), 'Documents', 'TandemFolio'),
   join(stateDirectory, 'document-bindings'),
+  undefined,
+  { avoidOccupiedDirectory: !configuredOutputDirectory },
 )
 const pendingRecoveries = new Map<string, RecoverySnapshot>()
 const persistenceTasks = new Map<string, Promise<unknown>>()
@@ -247,6 +256,7 @@ async function editorHtml(
 }
 
 const server = new McpServer({ name: 'tandemfolio', version: '0.1.0' })
+const hostProfile = resolveHostProfile()
 
 server.registerResource(
   'tandemfolio-editor',
@@ -426,150 +436,82 @@ server.registerTool(
   },
 )
 
-server.registerTool(
+function registerShowTool(
+  toolName: string,
+  title: string,
+  description: string,
+  format: LiveSession['format'],
+  resourceUri: string,
+  mismatchMessage: string,
+): void {
+  server.registerTool(
+    toolName,
+    {
+      title,
+      description,
+      inputSchema: showToolInputSchema(hostProfile),
+      _meta: showToolMeta(format, resourceUri, hostProfile),
+    },
+    async ({ sessionId }: { sessionId?: string }) => {
+      try {
+        const session = resolveShowSession(store, format, sessionId, mismatchMessage, hostProfile)
+        return result({
+          ok: true,
+          sessionId: session.id,
+          viewId: randomUUID(),
+          format: session.format,
+          revision: session.revision,
+        })
+      } catch (error) {
+        return failure(error)
+      }
+    },
+  )
+}
+
+registerShowTool(
   'office_show_editor',
-  {
-    title: 'Show Office editor',
-    description: 'Open the persistent TandemFolio editor for an existing session.',
-    inputSchema: { sessionId: z.string().min(1) },
-    _meta: { ui: { resourceUri: RESOURCE_URI } },
-  },
-  async ({ sessionId }) => {
-    try {
-      const session = store.get(sessionId)
-      if (session.format !== 'docx') {
-        throw new SessionError('invalid_arguments', 'office_show_editor requires a DOCX session.')
-      }
-      return result({
-        ok: true,
-        sessionId,
-        viewId: randomUUID(),
-        format: session.format,
-        revision: session.revision,
-      })
-    } catch (error) {
-      return failure(error)
-    }
-  },
+  'Show Office editor',
+  'Open the persistent TandemFolio editor for an existing session.',
+  'docx',
+  RESOURCE_URI,
+  'office_show_editor requires a DOCX session.',
 )
 
-server.registerTool(
+registerShowTool(
   'office_show_xlsx_editor',
-  {
-    title: 'Show XLSX editor',
-    description: 'Open the persistent TandemFolio XLSX editor for an existing XLSX session.',
-    inputSchema: { sessionId: z.string().min(1) },
-    _meta: { ui: { resourceUri: XLSX_RESOURCE_URI } },
-  },
-  async ({ sessionId }) => {
-    try {
-      const session = store.get(sessionId)
-      if (session.format !== 'xlsx') {
-        throw new SessionError(
-          'invalid_arguments',
-          'office_show_xlsx_editor requires an XLSX session.',
-        )
-      }
-      return result({
-        ok: true,
-        sessionId,
-        viewId: randomUUID(),
-        format: session.format,
-        revision: session.revision,
-      })
-    } catch (error) {
-      return failure(error)
-    }
-  },
+  'Show XLSX editor',
+  'Open the persistent TandemFolio XLSX editor for an existing XLSX session.',
+  'xlsx',
+  XLSX_RESOURCE_URI,
+  'office_show_xlsx_editor requires an XLSX session.',
 )
 
-server.registerTool(
+registerShowTool(
   'office_show_pptx_editor',
-  {
-    title: 'Show PPTX editor',
-    description: 'Open the persistent TandemFolio PPTX editor for an existing PPTX session.',
-    inputSchema: { sessionId: z.string().min(1) },
-    _meta: { ui: { resourceUri: PPTX_RESOURCE_URI } },
-  },
-  async ({ sessionId }) => {
-    try {
-      const session = store.get(sessionId)
-      if (session.format !== 'pptx')
-        throw new SessionError(
-          'invalid_arguments',
-          'office_show_pptx_editor requires a PPTX session.',
-        )
-      return result({
-        ok: true,
-        sessionId,
-        viewId: randomUUID(),
-        format: session.format,
-        revision: session.revision,
-      })
-    } catch (error) {
-      return failure(error)
-    }
-  },
+  'Show PPTX editor',
+  'Open the persistent TandemFolio PPTX editor for an existing PPTX session.',
+  'pptx',
+  PPTX_RESOURCE_URI,
+  'office_show_pptx_editor requires a PPTX session.',
 )
 
-server.registerTool(
+registerShowTool(
   'office_show_pdf_editor',
-  {
-    title: 'Show PDF editor',
-    description: 'Open the persistent TandemFolio PDF editor for an existing PDF session.',
-    inputSchema: { sessionId: z.string().min(1) },
-    _meta: { ui: { resourceUri: PDF_RESOURCE_URI } },
-  },
-  async ({ sessionId }) => {
-    try {
-      const session = store.get(sessionId)
-      if (session.format !== 'pdf')
-        throw new SessionError(
-          'invalid_arguments',
-          'office_show_pdf_editor requires a PDF session.',
-        )
-      return result({
-        ok: true,
-        sessionId,
-        viewId: randomUUID(),
-        format: session.format,
-        revision: session.revision,
-      })
-    } catch (error) {
-      return failure(error)
-    }
-  },
+  'Show PDF editor',
+  'Open the persistent TandemFolio PDF editor for an existing PDF session.',
+  'pdf',
+  PDF_RESOURCE_URI,
+  'office_show_pdf_editor requires a PDF session.',
 )
 
-server.registerTool(
+registerShowTool(
   'office_show_markdown_editor',
-  {
-    title: 'Show Markdown editor',
-    description:
-      'Open the persistent TandemFolio Markdown editor for an existing Markdown session.',
-    inputSchema: { sessionId: z.string().min(1) },
-    _meta: { ui: { resourceUri: MARKDOWN_RESOURCE_URI } },
-  },
-  async ({ sessionId }) => {
-    try {
-      const session = store.get(sessionId)
-      if (session.format !== 'markdown') {
-        throw new SessionError(
-          'invalid_arguments',
-          'office_show_markdown_editor requires a Markdown session.',
-        )
-      }
-      return result({
-        ok: true,
-        sessionId,
-        viewId: randomUUID(),
-        format: session.format,
-        revision: session.revision,
-      })
-    } catch (error) {
-      return failure(error)
-    }
-  },
+  'Show Markdown editor',
+  'Open the persistent TandemFolio Markdown editor for an existing Markdown session.',
+  'markdown',
+  MARKDOWN_RESOURCE_URI,
+  'office_show_markdown_editor requires a Markdown session.',
 )
 
 server.registerTool(

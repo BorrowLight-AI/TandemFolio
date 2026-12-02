@@ -1,5 +1,15 @@
+import { readSafeStorageItem } from '@tandemfolio/host-bridge'
+
 // cmaps/standard fonts/wasm are statically copied by the build into pdfjs/ of the renderer output (same path on the dev server)
-export const ASSET_BASE = new URL('pdfjs/', document.baseURI).href
+function resolveAssetBase(): string {
+  try {
+    return new URL('pdfjs/', document.baseURI).href
+  } catch {
+    return './pdfjs/'
+  }
+}
+
+export const ASSET_BASE = resolveAssetBase()
 
 export const ZOOM_STEPS = [0.1, 0.25, 0.5, 0.67, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4]
 export const MIN_SCALE = ZOOM_STEPS[0]
@@ -17,7 +27,7 @@ export const clampSidebarW = (w: number): number =>
   Math.min(Math.max(w, SIDEBAR_W_MIN), Math.min(320, Math.round(window.innerWidth * 0.4)))
 
 export const loadSidebarW = (): number => {
-  const saved = Number(localStorage.getItem(SIDEBAR_W_KEY))
+  const saved = Number(readSafeStorageItem(SIDEBAR_W_KEY))
   return Number.isFinite(saved) && saved > 0 ? clampSidebarW(saved) : SIDEBAR_W_DEFAULT
 }
 

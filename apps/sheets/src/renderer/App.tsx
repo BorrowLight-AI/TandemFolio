@@ -58,10 +58,12 @@ import {
   replaceLiveEditorDocument,
   getLiveEditorActivity,
   getLiveEditorDisplayMode,
+  readSafeStorageItem,
   subscribeLiveEditorActivity,
   subscribeLiveEditorDisplayMode,
   toggleLiveEditorFullscreen,
   waitForRendererCommit,
+  writeSafeStorageItem,
   type LiveEditorAdapter,
   type LiveEditorStartupTrace,
 } from '@tandemfolio/host-bridge'
@@ -875,9 +877,11 @@ export function App(): React.JSX.Element {
   useEffect(() => {
     window.desktopApi?.notifyPendingEdits?.(pendingEdits)
   }, [pendingEdits])
-  const [autoSave, setAutoSave] = useState(() => localStorage.getItem('sheets-auto-save') === '1')
+  const [autoSave, setAutoSave] = useState(
+    () => readSafeStorageItem('sheets-auto-save') === '1',
+  )
   useEffect(() => {
-    localStorage.setItem('sheets-auto-save', autoSave ? '1' : '0')
+    writeSafeStorageItem('sheets-auto-save', autoSave ? '1' : '0')
   }, [autoSave])
   // AutoSave tick (docs/slides parity): every 30 s and on window blur, flush
   // pending edits of the open workbook. The journal is read at tick time so

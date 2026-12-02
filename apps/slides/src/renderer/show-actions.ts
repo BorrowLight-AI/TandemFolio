@@ -4,6 +4,7 @@
  * Functions take the ActionCtx built fresh per call.
  */
 import type { ActionCtx } from './action-context'
+import { writeSafeStorageItem } from '@tandemfolio/host-bridge'
 import type { CustomShow } from './slideshow-utils'
 import { t } from './i18n/locale'
 
@@ -26,7 +27,7 @@ export function updateCustomShows(ctx: ActionCtx, shows: CustomShow[]): void {
   ctx.setCustomShows(shows)
   if (ctx.path) {
     try {
-      localStorage.setItem(`tandemfolio-slides-custom-shows:${ctx.path}`, JSON.stringify(shows))
+      writeSafeStorageItem(`tandemfolio-slides-custom-shows:${ctx.path}`, JSON.stringify(shows))
     } catch {
       // Degrade to memory-only when localStorage is full/unavailable
     }

@@ -1,14 +1,23 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { realpathSync } from 'node:fs'
-import { cp, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { access, cp, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { filesUnder, verifyBundle } from '../distribution/verify.mjs'
+import { assembleAntigravityPlugin } from './package-antigravity-plugin.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const json = async (path) => JSON.parse(await readFile(path, 'utf8'))
 const writeJson = (path, value) => writeFile(path, `${JSON.stringify(value, null, 2)}\n`)
+const exists = async (path) => {
+  try {
+    await access(path)
+    return true
+  } catch {
+    return false
+  }
+}
 const semver =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?$/
 
@@ -19,6 +28,15 @@ export async function distributionVersion(sourceRoot, tag) {
     throw new Error(
       'Root and plugin versions must have the same SemVer prefix (without build metadata).',
     )
+  }
+  const agyManifestPath = join(sourceRoot, 'hosts/antigravity/plugin.json')
+  if (await exists(agyManifestPath)) {
+    const agyManifest = await json(agyManifestPath)
+    if (agyManifest.version.split('+')[0] !== version) {
+      throw new Error(
+        'Root and Antigravity plugin versions must have the same SemVer prefix (without build metadata).',
+      )
+    }
   }
   if (tag !== undefined && tag !== `v${version}`)
     throw new Error(`Expected tag v${version}, got ${tag}.`)
@@ -76,6 +94,14 @@ export async function stageDistribution(sourceRoot, bundleRoot, version) {
       },
     ],
   })
+  if (await exists(join(sourceRoot, 'hosts/antigravity/plugin.json'))) {
+    await assembleAntigravityPlugin({
+      root: sourceRoot,
+      outDir: join(bundleRoot, 'antigravity/tandemfolio'),
+      version,
+      allowSharedFallback: true,
+    })
+  }
   const checksums = {}
   for (const path of await filesUnder(bundleRoot)) {
     checksums[path] = createHash('sha256')

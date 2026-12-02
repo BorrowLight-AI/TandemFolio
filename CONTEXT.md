@@ -2,13 +2,13 @@
 
 ## Product goal
 
-TandemFolio is a lightweight, local-first document editing plugin for MCP Apps hosts such as Codex. It preserves the pinned GenOffice community DOCX, XLSX, PPTX, PDF, and Markdown Web renderers while removing product AI, login, account, branding, Electron shell, preload, and IPC code from the shipped product.
+TandemFolio is a lightweight, local-first document editing plugin for MCP Apps hosts such as Codex and Antigravity. It preserves the pinned GenOffice community DOCX, XLSX, PPTX, PDF, and Markdown Web renderers while removing product AI, login, account, branding, Electron shell, preload, and IPC code from the shipped product.
 
 The product has three parts:
 
 1. A format-owned Web editor that can run inside an MCP App iframe or as a standalone browser page.
 2. A thin live-session broker that owns connection state, active selection/context, and a monotonic revision number.
-3. A Codex plugin containing the Skill, MCP server, and packaged UI resources.
+3. Host plugin shells sharing the core Skill, MCP server, and packaged UI resources: `plugins/tandemfolio` for Codex and `hosts/antigravity` (plus strict-CSP packaging via `tools/package-antigravity-plugin.mjs` per [ADR 0018](docs/adr/0018-antigravity-host-and-dual-packaging.md)) for Antigravity.
 
 ## Current model
 

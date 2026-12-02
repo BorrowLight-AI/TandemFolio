@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import { readSafeStorageItem, writeSafeStorageItem } from '@tandemfolio/host-bridge'
 import { type SectionSettings } from '@genoffice/docx-engine'
 import { WRAP_OPTIONS } from './ContextMenu'
 import { MarginDialog, cmFromTwips, marginsFitPage, type PageMargins } from './MarginDialog'
@@ -73,7 +74,7 @@ const LAST_CUSTOM_MARGINS_KEY = 'aidocs.marginLastCustom'
 
 function readLastCustomMargins(): PageMargins | null {
   try {
-    const raw = localStorage.getItem(LAST_CUSTOM_MARGINS_KEY)
+    const raw = readSafeStorageItem(LAST_CUSTOM_MARGINS_KEY)
     if (!raw) return null
     const v = JSON.parse(raw) as PageMargins
     const sides = [v.top, v.right, v.bottom, v.left]
@@ -580,7 +581,7 @@ export function LayoutTab({
           pageHeight={section.pageHeight}
           onApply={(m) => {
             applyMargins(m)
-            localStorage.setItem(LAST_CUSTOM_MARGINS_KEY, JSON.stringify(m))
+            writeSafeStorageItem(LAST_CUSTOM_MARGINS_KEY, JSON.stringify(m))
           }}
           onClose={() => setMarginDialog(false)}
         />

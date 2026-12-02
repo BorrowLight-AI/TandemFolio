@@ -4,7 +4,7 @@
 
 [中文说明](README.zh-CN.md) · [Documentation](docs/README.md) · [Getting started](docs/getting-started.md)
 
-TandemFolio brings persistent visual editing to MCP Apps hosts such as Codex. Open a document in a familiar, format-native editor; then let an agent work on the very same file, selection, undo history, and revision you see on screen.
+TandemFolio brings persistent visual editing to MCP Apps hosts such as Codex and Antigravity. Open a document in a familiar, format-native editor; then let an agent work on the very same file, selection, undo history, and revision you see on screen.
 
 It is designed for people who want agent assistance without handing a document to a separate, opaque file-generation workflow. Files stay local, editing remains visible, and every agent mutation is routed through the mounted editor.
 
@@ -38,9 +38,10 @@ This preview shows Codex opening TandemFolio's PPTX editor and building a 10-sli
 For a prebuilt Windows/macOS package, visit [GitHub Releases](https://github.com/BorrowLight-AI/TandemFolio/releases).
 Download the attached `tandemfolio-X.Y.Z.zip` (both platforms) or `.tar.gz` (macOS),
 verify `SHA256SUMS`, and follow the [installation and update guide](docs/distribution.md).
-The package includes `install.ps1` and `install.sh`; it requires Node.js 22.12+ and a
-plugin-capable Codex CLI, with no source build or dependency installation. Release assets
-will be available only after the source-current evidence gate and Windows/macOS smoke pass.
+The package includes `install.ps1` and `install.sh`; it requires Node.js 22.12+ (and a
+plugin-capable Codex CLI when installing for Codex), with no source build or dependency
+installation. Release assets will be available only after the source-current evidence gate
+and Windows/macOS smoke pass.
 
 From a source checkout, install dependencies and start the local MCP server with one command:
 
@@ -48,7 +49,29 @@ From a source checkout, install dependencies and start the local MCP server with
 npm install --ignore-scripts && npm run dev
 ```
 
-Requirements: Node.js 22.12+ and npm 10+. To create the self-contained local plugin package, run `npm run build`; see [Getting started](docs/getting-started.md) for host installation and standalone-editor workflows.
+Requirements: Node.js 22.12+ and npm 10+. To build the Codex plugin (`plugins/tandemfolio/`) or
+build and install directly for Antigravity (`~/.gemini/config/plugins/tandemfolio`), run
+`npm run build` or `npm run build && npm run install:antigravity`. See
+[Getting started](docs/getting-started.md) for host installation and standalone-editor workflows.
+
+## Install with an AI Agent
+
+If you want your coding agent (Codex, Antigravity, etc.) to install TandemFolio for you, paste this instruction block into your agent chat:
+
+```text
+Install the TandemFolio plugin for me on this machine. Follow these exact rules:
+1. Check `node --version` (must be 22.12+). If missing or older, stop and ask me to install Node.js 22.12+.
+2. Identify whether I am installing from:
+   - Source checkout (directory contains `package.json`, `plugins/tandemfolio`, and `hosts/antigravity`):
+     - First run `npm install --ignore-scripts && npm run build`.
+     - For Antigravity: run `npm run install:antigravity` (atomically installs to `~/.gemini/config/plugins/tandemfolio`; do NOT hand-edit `~/.gemini/config/config.json`) and verify with `TANDEMFOLIO_PLUGIN_ROOT="$HOME/.gemini/config/plugins/tandemfolio" node tools/smoke-mcp.mjs`.
+     - For Codex: run `codex plugin marketplace add . && codex plugin add tandemfolio@personal` (or use `install.sh` from a staged release bundle).
+   - Release archive (extracted folder contains `verify.mjs`, `install.sh`, `install.ps1`, and `checksums.json`):
+     - Never modify files inside the extracted folder.
+     - macOS/Linux: run `bash ./install.sh --target=codex` (default Codex), `--target=antigravity` (Antigravity only, no `codex` CLI needed), or `--target=all` (both). Use `--update` when updating an existing installation at the same path.
+     - Windows PowerShell: run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Target <codex|antigravity|all>`.
+3. After installation succeeds, tell me the installed path/host and remind me to start a new Codex task or refresh MCP servers / start a new Antigravity conversation so the `tandemfolio` plugin and `tf` MCP tools become active.
+```
 
 ## How a session works
 

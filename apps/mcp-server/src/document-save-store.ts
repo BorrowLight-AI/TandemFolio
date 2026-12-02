@@ -3,6 +3,7 @@ import {
   access,
   mkdir,
   open,
+  readdir,
   readFile,
   rename,
   rm,
@@ -125,16 +126,58 @@ async function pathExists(path: string): Promise<boolean> {
   }
 }
 
+const IGNORED_METADATA_NAMES = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini'])
+const SESSION_OUTPUT_DIR_PATTERN = /^(?:docx|markdown|xlsx|pptx|pdf)-[0-9a-f]{32}$/
+
+async function isSafeOutputRoot(candidate: string): Promise<boolean> {
+  try {
+    const info = await stat(candidate)
+    if (!info.isDirectory()) return false
+    const entries = await readdir(candidate, { withFileTypes: true })
+    return entries
+      .filter((entry) => !IGNORED_METADATA_NAMES.has(entry.name))
+      .every((entry) => entry.isDirectory() && SESSION_OUTPUT_DIR_PATTERN.test(entry.name))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true
+    throw error
+  }
+}
+
+/**
+ * Resolves a collision-free output root when using the default directory so
+ * saving a new document never pollutes an existing source checkout or release
+ * bundle at the same path.
+ */
+export async function resolveSafeDefaultOutputDirectory(
+  preferredDirectory: string,
+): Promise<string> {
+  if (await isSafeOutputRoot(preferredDirectory)) return preferredDirectory
+  const parent = dirname(preferredDirectory)
+  const baseName = basename(preferredDirectory)
+  for (let index = 1; index <= 1000; index += 1) {
+    const suffix = index === 1 ? '-Documents' : `-Documents-${index}`
+    const candidate = join(parent, `${baseName}${suffix}`)
+    if (await isSafeOutputRoot(candidate)) return candidate
+  }
+  throw new SessionError('execution_failed', 'No available default document output directory.')
+}
+
+export interface DocumentSaveStoreOptions {
+  readonly avoidOccupiedDirectory?: boolean
+}
+
 export class DocumentSaveStore {
   readonly #uploads = new Map<string, DocumentSaveUpload>()
   readonly #bindings = new Map<string, DocumentBindingMetadata>()
   readonly #reservedTargets = new Set<string>()
   readonly #ownedCompanions = new Map<string, Set<string>>()
+  #resolvedOutputDirectory: Promise<string> | null = null
 
   constructor(
     readonly outputDirectory: string,
     readonly bindingDirectory: string,
     readonly maxBytes = 268_435_456,
+    readonly options: DocumentSaveStoreOptions = {},
   ) {}
 
   hasPending(sessionId: string): boolean {
@@ -470,7 +513,8 @@ export class DocumentSaveStore {
     format: LiveSession['format'],
     fileName: string,
   ): Promise<string> {
-    const directory = join(this.outputDirectory, `${format}-${sessionStem(sessionId)}`)
+    const outputRoot = await this.#resolveOutputRoot()
+    const directory = join(outputRoot, `${format}-${sessionStem(sessionId)}`)
     await mkdir(directory, { recursive: true })
     const extension = extname(fileName)
     const stem = fileName.slice(0, -extension.length)
@@ -479,6 +523,12 @@ export class DocumentSaveStore {
       if (!this.#reservedTargets.has(candidate) && !(await pathExists(candidate))) return candidate
     }
     throw new SessionError('execution_failed', 'No available local document save target remains.')
+  }
+
+  async #resolveOutputRoot(): Promise<string> {
+    if (!this.options.avoidOccupiedDirectory) return this.outputDirectory
+    this.#resolvedOutputDirectory ??= resolveSafeDefaultOutputDirectory(this.outputDirectory)
+    return this.#resolvedOutputDirectory
   }
 
   #get(sessionId: string, uploadId: string): DocumentSaveUpload {

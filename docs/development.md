@@ -44,7 +44,11 @@ npm run operation-manifest:generate # regenerate the real format-owned operation
 npm run operation-manifest:check # fail on fixture or product-manifest drift
 npm run typecheck      # operation contract, host bridge, five renderers, and MCP server
 npm test               # operation contract plus current five-format source suites
-npm run build          # five editors + MCP server + self-contained plugin package
+npm run build          # five editors + MCP server + self-contained Codex plugin package
+npm run package:antigravity # strict-CSP single-file Antigravity plugin -> out/antigravity/tandemfolio
+npm run install:antigravity # assemble and atomically install to ~/.gemini/config/plugins/tandemfolio
+npm run test:antigravity # strict CSP + blob: sandbox iframe tests for all 5 Antigravity bundles
+npm run test:distribution # dual-host release archive and installer checks
 npm run smoke:mcp      # stages the plugin like an install, then checks its stdio tool/resource contract
 npm run measure:assets # raw/gzip resource measurements and raw-byte budgets
 npm run test:visual:host # builds, then checks the real Codex host width matrix in Chromium
@@ -64,8 +68,10 @@ To verify the exact installed cache rather than the repository copy, set `TANDEM
 
 Embedded Save does not use a Codex download dialog. The renderer streams its own serialized bytes to
 the local MCP server, which atomically writes a Session-bound file. New documents default to
-`~/Documents/TandemFolio/<format>-<session-hash>/`; set `TANDEMFOLIO_OUTPUT_DIR` on the MCP
-server to use another output root. `TANDEMFOLIO_STATE_DIR` controls recovery checkpoints and the
+`~/Documents/TandemFolio/<format>-<session-hash>/`, automatically redirecting to a sibling root
+(`~/Documents/TandemFolio-Documents`, or `-2`, etc.) if `~/Documents/TandemFolio` already contains
+non-output files such as a source checkout or release bundle; set `TANDEMFOLIO_OUTPUT_DIR` on the MCP
+server to force another exact output root. `TANDEMFOLIO_STATE_DIR` controls recovery checkpoints and the
 exact-Session document-path bindings. An explicitly opened local file remains the normal Save target.
 
 ## Track community upstream changes

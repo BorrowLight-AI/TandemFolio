@@ -4,7 +4,7 @@
 
 [English](README.md) · [文档导航](docs/README.md) · [快速开始](docs/getting-started.md)
 
-TandemFolio 为 Codex 等 MCP Apps 宿主提供持续存在的可视化编辑能力。你可以先在格式原生的编辑器中打开文档，再让 Agent 操作与你眼前完全相同的文件、选区、撤销历史和版本。
+TandemFolio 为 Codex、Antigravity 等 MCP Apps 宿主提供持续存在的可视化编辑能力。你可以先在格式原生的编辑器中打开文档，再让 Agent 操作与你眼前完全相同的文件、选区、撤销历史和版本。
 
 它适合希望获得 Agent 协助、但不愿把文档交给另一套黑盒文件生成流程的人。文件保留在本地，编辑过程可见，Agent 的每次修改都通过已挂载的编辑器完成。
 
@@ -38,7 +38,7 @@ TandemFolio 为 Codex 等 MCP Apps 宿主提供持续存在的可视化编辑能
 Windows/macOS 用户可前往 [GitHub Releases](https://github.com/BorrowLight-AI/TandemFolio/releases)
 下载 `tandemfolio-X.Y.Z.zip`（两平台通用）或 `.tar.gz`（macOS），核对 `SHA256SUMS` 后，
 按照[安装与更新教程](docs/distribution.md)运行包内的 `install.ps1` 或 `install.sh`。
-需要 Node.js 22.12+ 和支持插件的 Codex CLI，无需编译源码或安装项目依赖。
+需要 Node.js 22.12+（为 Codex 安装时还需要支持插件的 Codex CLI），无需编译源码或安装项目依赖。
 只有当前源码发布证据和 Windows/macOS 冒烟验证通过后，流水线才会提供发布附件。
 
 在源码目录中，用一条命令安装依赖并启动本地 MCP 服务：
@@ -47,7 +47,26 @@ Windows/macOS 用户可前往 [GitHub Releases](https://github.com/BorrowLight-A
 npm install --ignore-scripts && npm run dev
 ```
 
-需要 Node.js 22.12+ 和 npm 10+。要构建可本地安装的自包含插件，请运行 `npm run build`；宿主安装和独立编辑器运行方式见[快速开始](docs/getting-started.md)。
+需要 Node.js 22.12+ 和 npm 10+。运行 `npm run build` 构建本地 Codex 插件（`plugins/tandemfolio/`），或运行 `npm run build && npm run install:antigravity` 组装并安装到 Antigravity（`~/.gemini/config/plugins/tandemfolio`）；完整说明见[快速开始](docs/getting-started.md)。
+
+## 让 AI Agent 自动安装
+
+如果你希望直接让手中的编程 Agent（Codex、Antigravity 等）帮你完成安装与校验，可以直接把下面这段指令发给 Agent：
+
+```text
+请帮我在当前机器上安装 TandemFolio 插件，严格按以下规则执行：
+1. 先检查 `node --version`（必须 >= 22.12），不满足则停止并提示我升级 Node.js。
+2. 判断当前目录类型并选择对应安装方式：
+   - 如果是源码仓库（包含 `package.json`、`plugins/tandemfolio`、`hosts/antigravity`）：
+     - 先执行 `npm install --ignore-scripts && npm run build`。
+     - 安装到 Antigravity：执行 `npm run install:antigravity`（会原子安装到 `~/.gemini/config/plugins/tandemfolio`，严禁手动修改 `~/.gemini/config/config.json`），并用 `TANDEMFOLIO_PLUGIN_ROOT="$HOME/.gemini/config/plugins/tandemfolio" node tools/smoke-mcp.mjs` 验证。
+     - 安装到 Codex：执行 `codex plugin marketplace add . && codex plugin add tandemfolio@personal`。
+   - 如果是下载的 Release 发布包（包含 `verify.mjs`、`install.sh`、`install.ps1`、`checksums.json`）：
+     - 严禁修改包内任何文件。
+     - macOS/Linux：执行 `bash ./install.sh --target=codex`（默认 Codex）、`--target=antigravity`（仅 Antigravity，不需要 `codex` CLI）或 `--target=all`（双宿主同时安装）；更新同一路径的旧版请加 `--update`。
+     - Windows PowerShell：执行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Target <codex|antigravity|all>`。
+3. 安装成功后，告诉我实际安装路径与宿主平台，并提醒我新开 Codex 任务或在 Antigravity 中刷新 MCP Server / 新开对话，使 TandemFolio 技能与工具生效。
+```
 
 ## 一次协作如何发生
 

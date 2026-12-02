@@ -9,7 +9,9 @@ import type {
   TextEditValidation,
 } from '../../shared/ipc'
 import {
+  readSafeStorageItem,
   saveLiveEditorFile,
+  writeSafeStorageItem,
   type LiveEditorAdapter,
   type LiveEditorCommand,
   type LiveEditorExecution,
@@ -46,7 +48,7 @@ const DOCUMENT_HISTORY_LIMIT = 32
 
 function loadSignatures(): SavedSignature[] {
   try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(SIGNATURE_LIBRARY_KEY) ?? '[]')
+    const parsed: unknown = JSON.parse(readSafeStorageItem(SIGNATURE_LIBRARY_KEY) ?? '[]')
     return Array.isArray(parsed) ? (parsed as SavedSignature[]).slice(0, SIGNATURE_LIBRARY_LIMIT) : []
   } catch {
     return []
@@ -55,7 +57,7 @@ function loadSignatures(): SavedSignature[] {
 
 function saveSignatures(signatures: SavedSignature[]): SavedSignature[] {
   const bounded = signatures.slice(0, SIGNATURE_LIBRARY_LIMIT)
-  localStorage.setItem(SIGNATURE_LIBRARY_KEY, JSON.stringify(bounded))
+  writeSafeStorageItem(SIGNATURE_LIBRARY_KEY, JSON.stringify(bounded))
   return bounded
 }
 

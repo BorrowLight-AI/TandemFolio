@@ -72,6 +72,16 @@ export {
   type LiveEditorStartupTrace,
 } from './mcp-live-session'
 export {
+  readSafeStorageItem,
+  safeBrowserStorage,
+  writeSafeStorageItem,
+} from './safe-storage'
+export {
+  createToolCallLimiter,
+  type ToolCallLimiter,
+  type ToolCallLimiterOptions,
+} from './tool-call-limiter'
+export {
   createWakeablePollLoop,
   LIVE_POLL_RETRY_MS,
   LIVE_POLL_WAIT_MS,

@@ -14,6 +14,7 @@ import React, {
 } from 'react'
 import type { AnimEffectKind, AnimTrigger, TransitionKind } from '../../shared/ipc'
 import type { ChartStyleInfo } from '@genoffice/pptx-render'
+import { readSafeStorageItem, writeSafeStorageItem } from '@tandemfolio/host-bridge'
 import { EditorFileIcon, EditorLanguageMenu, EditorSaveIcon } from '@genoffice/ui'
 import { ICON_COLORS } from '../insert-presets'
 import { THEME_PRESETS, type SlideThemePreset } from '../themes'
@@ -162,7 +163,7 @@ const RECENT_TEXT_COLORS_MAX = 5
 
 function loadRecentTextColors(): string[] {
   try {
-    const raw = JSON.parse(localStorage.getItem(RECENT_TEXT_COLORS_KEY) ?? '[]')
+    const raw = JSON.parse(readSafeStorageItem(RECENT_TEXT_COLORS_KEY) ?? '[]')
     return Array.isArray(raw)
       ? raw
           .filter((c): c is string => typeof c === 'string' && /^#[0-9A-F]{6}$/i.test(c))
@@ -1143,7 +1144,7 @@ export function Ribbon({
       setRecentColors((prev) => {
         const next = [hex, ...prev.filter((c) => c !== hex)].slice(0, RECENT_TEXT_COLORS_MAX)
         try {
-          localStorage.setItem(RECENT_TEXT_COLORS_KEY, JSON.stringify(next))
+          writeSafeStorageItem(RECENT_TEXT_COLORS_KEY, JSON.stringify(next))
         } catch {
           /* persistence is best-effort */
         }

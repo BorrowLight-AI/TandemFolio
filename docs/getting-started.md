@@ -37,6 +37,22 @@ codex plugin add tandemfolio@personal
 
 Start a new Codex task after installation so it discovers the plugin's Skill and MCP server. If your Codex setup already uses a marketplace named `personal`, resolve that marketplace identity before installing rather than editing its configuration by hand.
 
+## Open TandemFolio in Antigravity
+
+After building (`npm run build`), assemble the strict-CSP Antigravity bundle and install it atomically into `~/.gemini/config/plugins/tandemfolio` with:
+
+```bash
+npm run install:antigravity
+```
+
+To stage without installing into `~/.gemini`, run `npm run package:antigravity` (writes to `out/antigravity/tandemfolio/`). Verify the installed server contract with:
+
+```bash
+TANDEMFOLIO_PLUGIN_ROOT="$HOME/.gemini/config/plugins/tandemfolio" node tools/smoke-mcp.mjs
+```
+
+Refresh `tandemfolio_tf` in Antigravity (or start a new conversation); all five editors open inside Antigravity's persistent side pane (`aux_pane`).
+
 ## Choose the interface language
 
 Use the globe selector in the top toolbar of any DOCX, Markdown, XLSX, PPTX, or PDF editor. It

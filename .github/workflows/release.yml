@@ -36,6 +36,7 @@ jobs:
       - run: npm run check
       - run: npx playwright install --with-deps chromium
       - run: npm run test:visual:host
+      - run: npm run test:antigravity
       - name: Gate and archive the final package
         id: archive
         env:
@@ -92,8 +93,14 @@ jobs:
           mkdir -p 'out/Tar install with spaces'
           tar -xzf "out/download/tandemfolio-$RELEASE_VERSION.tar.gz" -C 'out/Tar install with spaces'
           bash "out/Tar install with spaces/tandemfolio-$RELEASE_VERSION/install.sh" --check
-      - name: Exercise the extracted MCP server and local saves
-        run: npm run smoke:mcp
+      - name: Exercise the extracted Codex and Antigravity MCP servers
+        shell: pwsh
+        run: |
+          npm run smoke:mcp
+          $env:TANDEMFOLIO_PLUGIN_ROOT = Join-Path (Resolve-Path 'out/Install with spaces') "tandemfolio-$env:RELEASE_VERSION/antigravity/tandemfolio"
+          npm run smoke:mcp
+        env:
+          RELEASE_VERSION: ${{ needs.package.outputs.version }}
 
   publish:
     needs: [package, native-smoke]

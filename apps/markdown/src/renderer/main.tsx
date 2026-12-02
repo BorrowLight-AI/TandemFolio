@@ -1,6 +1,7 @@
 // Modified by TandemFolio contributors: initialize the shared UI-language preference.
 import { createRoot } from 'react-dom/client'
 import { getUiLanguageSnapshot, htmlLang } from '@genoffice/i18n'
+import { readSafeStorageItem } from '@tandemfolio/host-bridge'
 import { installScreenTips } from '@genoffice/ui'
 import App from './App'
 import { LocaleProvider } from './i18n/locale'
@@ -16,7 +17,7 @@ installScreenTips()
 const lang = getUiLanguageSnapshot().lang
 document.documentElement.lang = htmlLang(lang)
 
-const preferredTheme = localStorage.getItem('tandemfolio.theme')
+const preferredTheme = readSafeStorageItem('tandemfolio.theme')
 if (preferredTheme === 'light' || preferredTheme === 'dark') {
   document.documentElement.dataset.theme = preferredTheme
 }

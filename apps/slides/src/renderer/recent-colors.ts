@@ -4,6 +4,8 @@
  * per-app). Reads are on-demand (call on menu open) — no subscription needed.
  */
 
+import { readSafeStorageItem, writeSafeStorageItem } from '@tandemfolio/host-bridge'
+
 const KEY = 'slides:recent-colors'
 const MAX = 10
 
@@ -14,7 +16,7 @@ const normalize = (hex: string): string | null => {
 
 export function getRecentColors(): string[] {
   try {
-    const raw = JSON.parse(localStorage.getItem(KEY) ?? '[]')
+    const raw = JSON.parse(readSafeStorageItem(KEY) ?? '[]')
     if (!Array.isArray(raw)) return []
     return raw.map((h) => normalize(String(h))).filter((h): h is string => h != null)
   } catch {
@@ -27,7 +29,7 @@ export function pushRecentColor(hex: string): void {
   if (!norm) return
   const next = [norm, ...getRecentColors().filter((h) => h !== norm)].slice(0, MAX)
   try {
-    localStorage.setItem(KEY, JSON.stringify(next))
+    writeSafeStorageItem(KEY, JSON.stringify(next))
   } catch {
     // storage full/unavailable: recents are a convenience, drop silently
   }

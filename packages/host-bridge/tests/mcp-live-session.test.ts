@@ -18,18 +18,32 @@ const mcp = vi.hoisted(() => ({
   pollFilePath: undefined as string | null | undefined,
   restoreCommandId: undefined as string | undefined,
   connectFailures: 0,
+  activeCallTokens: new Set<symbol>(),
+  peakInFlightCalls: 0,
+  fontGatePromise: null as Promise<void> | null,
+  hostContext: { availableDisplayModes: ['inline', 'fullscreen'], displayMode: 'inline' } as Record<
+    string,
+    unknown
+  >,
   downloads: [] as Array<Record<string, unknown>>,
   instance: null as {
     ontoolinput?: (input: { arguments?: Record<string, unknown> }) => void
     ontoolresult?: (result: { structuredContent?: Record<string, unknown> }) => void
+    onhostcontextchanged?: (context: Record<string, unknown>) => void
   } | null,
 }))
 
-vi.mock('@modelcontextprotocol/ext-apps', () => ({
+vi.mock('@modelcontextprotocol/ext-apps', async () => {
+  const actual = await vi.importActual<typeof import('@modelcontextprotocol/ext-apps')>(
+    '@modelcontextprotocol/ext-apps',
+  )
+  return {
+  applyDocumentTheme: actual.applyDocumentTheme,
+  applyHostStyleVariables: actual.applyHostStyleVariables,
   App: class {
     ontoolinput?: (input: { arguments?: Record<string, unknown> }) => void
     ontoolresult?: (result: { structuredContent?: Record<string, unknown> }) => void
-    onhostcontextchanged?: () => void
+    onhostcontextchanged?: (context: Record<string, unknown>) => void
     private readonly autoResize: boolean
     constructor(
       _appInfo: unknown,
@@ -53,7 +67,7 @@ vi.mock('@modelcontextprotocol/ext-apps', () => ({
     }
     async close() {}
     getHostContext() {
-      return { availableDisplayModes: ['inline', 'fullscreen'], displayMode: 'inline' }
+      return mcp.hostContext
     }
     async requestDisplayMode({ mode }: { mode: string }) {
       mcp.events.push(`display:${mode}`)
@@ -65,8 +79,12 @@ vi.mock('@modelcontextprotocol/ext-apps', () => ({
       return {}
     }
     async callServerTool(call: { name: string; arguments: Record<string, unknown> }) {
+      const token = Symbol(call.name)
+      mcp.activeCallTokens.add(token)
+      mcp.peakInFlightCalls = Math.max(mcp.peakInFlightCalls, mcp.activeCallTokens.size)
       mcp.events.push(`tool:${call.name}`)
       mcp.calls.push(call)
+      try {
       if (call.name === 'office_editor_acknowledge' && mcp.acknowledgeFailures > 0) {
         mcp.acknowledgeFailures -= 1
         throw new Error('temporary acknowledgement transport failure')
@@ -147,6 +165,7 @@ vi.mock('@modelcontextprotocol/ext-apps', () => ({
         }
       }
       if (call.name === 'office_editor_read_font_chunk' && mcp.fontBytes) {
+        if (mcp.fontGatePromise) await mcp.fontGatePromise
         const offset = call.arguments.offset as number
         const length = call.arguments.length as number
         const chunk = mcp.fontBytes.subarray(offset, offset + length)
@@ -206,9 +225,13 @@ vi.mock('@modelcontextprotocol/ext-apps', () => ({
         return { structuredContent: { ok: true } }
       }
       return { structuredContent: { ok: true } }
+      } finally {
+        mcp.activeCallTokens.delete(token)
+      }
     }
   },
-}))
+  }
+})
 
 import {
   attachMcpLiveSession,
@@ -240,7 +263,14 @@ afterEach(() => {
   mcp.pollFilePath = undefined
   mcp.restoreCommandId = undefined
   mcp.connectFailures = 0
+  mcp.activeCallTokens.clear()
+  mcp.peakInFlightCalls = 0
+  mcp.fontGatePromise = null
+  mcp.hostContext = { availableDisplayModes: ['inline', 'fullscreen'], displayMode: 'inline' }
   mcp.downloads = []
+  document.documentElement.removeAttribute('data-theme')
+  document.documentElement.style.colorScheme = ''
+  document.documentElement.style.removeProperty('--color-background-primary')
   for (const release of mcp.pollWaiters.splice(0)) release()
   mcp.instance = null
   Object.defineProperty(window, 'parent', { configurable: true, value: window })
@@ -1751,6 +1781,66 @@ describe('format-neutral MCP live session', () => {
         length: 262144,
       },
     })
+    teardown()
+  })
+
+  it('keeps concurrent server tool calls bounded to 4 during active long-poll + multi-font reads', async () => {
+    Object.defineProperty(window, 'parent', { configurable: true, value: {} })
+    mcp.fontBytes = Uint8Array.from([0x4f, 0x54, 0x54, 0x4f])
+    let releaseFonts!: () => void
+    mcp.fontGatePromise = new Promise<void>((resolve) => {
+      releaseFonts = resolve
+    })
+    const teardown = attachMcpLiveSession({
+      execute: async () => ({ ok: true }),
+      snapshot: (revision) => ({ revision, fileName: 'fonts.docx', dirty: false, selection: null }),
+    })
+    bindEditor('session-1')
+
+    await vi.waitFor(() => expect(mcp.pollWaiters.length).toBe(1))
+    const pendingReads = Array.from({ length: 6 }, (_, index) =>
+      readLiveEditorBundledFontAsset(`font-${index}.ttf`),
+    )
+    await vi.waitFor(() => expect(mcp.activeCallTokens.size).toBe(4))
+    expect(mcp.peakInFlightCalls).toBe(4)
+
+    releaseFonts()
+    const results = await Promise.all(pendingReads)
+    expect(results).toHaveLength(6)
+    expect(mcp.peakInFlightCalls).toBe(4)
+    teardown()
+  })
+
+  it('applies host theme and CSS style variables on connect and host context changes', async () => {
+    Object.defineProperty(window, 'parent', { configurable: true, value: {} })
+    mcp.hostContext = {
+      displayMode: 'inline',
+      theme: 'dark',
+      styles: { variables: { '--color-background-primary': '#111111' } },
+    }
+    const teardown = attachMcpLiveSession({
+      execute: async () => ({ ok: true }),
+      snapshot: (revision) => ({ revision, fileName: 'themed.md', dirty: false, selection: null }),
+    })
+
+    await vi.waitFor(() =>
+      expect(document.documentElement.getAttribute('data-theme')).toBe('dark'),
+    )
+    expect(document.documentElement.style.getPropertyValue('--color-background-primary')).toBe(
+      '#111111',
+    )
+
+    mcp.hostContext = {
+      displayMode: 'inline',
+      theme: 'light',
+      styles: { variables: { '--color-background-primary': '#ffffff' } },
+    }
+    mcp.instance?.onhostcontextchanged?.(mcp.hostContext)
+
+    expect(document.documentElement.getAttribute('data-theme')).toBe('light')
+    expect(document.documentElement.style.getPropertyValue('--color-background-primary')).toBe(
+      '#ffffff',
+    )
     teardown()
   })
 })

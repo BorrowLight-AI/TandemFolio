@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
@@ -256,5 +256,94 @@ describe('DocumentSaveStore', () => {
       store.write('session-a', begun.uploadId, 1, Buffer.from('abc').toString('base64')),
     ).rejects.toMatchObject({ code: 'revision_conflict' })
     await store.abort('session-a', begun.uploadId)
+  })
+
+  it('redirects default saves to a sibling documents directory when the preferred root is occupied by non-output files', async () => {
+    const root = await temporaryDirectory('tandemfolio-occupied-root-')
+    const preferred = join(root, 'TandemFolio')
+    const bindingDirectory = join(root, 'bindings')
+    await mkdir(join(preferred, '.git'), { recursive: true })
+    await writeFile(join(preferred, 'package.json'), '{"name":"tandemfolio"}')
+
+    const store = new DocumentSaveStore(preferred, bindingDirectory, undefined, {
+      avoidOccupiedDirectory: true,
+    })
+
+    const savedPath = await upload(store, {
+      sessionId: 'session-occupied-1',
+      format: 'docx',
+      fileName: 'Report.docx',
+      data: Buffer.from('doc-bytes'),
+      mode: 'save',
+    })
+
+    expect(savedPath).toMatch(/TandemFolio-Documents[/\\]docx-[a-f0-9]{32}[/\\]Report\.docx$/)
+    await expect(readFile(savedPath)).resolves.toEqual(Buffer.from('doc-bytes'))
+    expect((await readdir(preferred)).sort()).toEqual(['.git', 'package.json'])
+  })
+
+  it('reuses a safe session-output root across sessions and increments suffix when sibling directory is occupied', async () => {
+    const root = await temporaryDirectory('tandemfolio-occupied-multi-')
+    const preferred = join(root, 'TandemFolio')
+    const sibling = join(root, 'TandemFolio-Documents')
+    const bindingDirectory = join(root, 'bindings')
+    await mkdir(preferred, { recursive: true })
+    await writeFile(join(preferred, 'checksums.json'), '{}')
+    await mkdir(sibling, { recursive: true })
+    await writeFile(join(sibling, 'unrelated-notes.txt'), 'keep me')
+
+    const store = new DocumentSaveStore(preferred, bindingDirectory, undefined, {
+      avoidOccupiedDirectory: true,
+    })
+
+    const firstPath = await upload(store, {
+      sessionId: 'session-multi-1',
+      format: 'markdown',
+      fileName: 'first.md',
+      data: Buffer.from('# One'),
+      mode: 'save',
+    })
+    const secondPath = await upload(store, {
+      sessionId: 'session-multi-2',
+      format: 'pdf',
+      fileName: 'second.pdf',
+      data: Buffer.from('%PDF'),
+      mode: 'save',
+    })
+
+    expect(firstPath).toMatch(/TandemFolio-Documents-2[/\\]markdown-[a-f0-9]{32}[/\\]first\.md$/)
+    expect(secondPath).toMatch(/TandemFolio-Documents-2[/\\]pdf-[a-f0-9]{32}[/\\]second\.pdf$/)
+
+    // A fresh store instance also safely reuses TandemFolio-Documents-2 (because it only contains format-hash session dirs).
+    const restartedStore = new DocumentSaveStore(preferred, bindingDirectory, undefined, {
+      avoidOccupiedDirectory: true,
+    })
+    const thirdPath = await upload(restartedStore, {
+      sessionId: 'session-multi-3',
+      format: 'xlsx',
+      fileName: 'third.xlsx',
+      data: Buffer.from('xlsx'),
+      mode: 'save',
+    })
+    expect(thirdPath).toMatch(/TandemFolio-Documents-2[/\\]xlsx-[a-f0-9]{32}[/\\]third\.xlsx$/)
+  })
+
+  it('keeps writing to an occupied directory when avoidOccupiedDirectory is not enabled (explicit TANDEMFOLIO_OUTPUT_DIR)', async () => {
+    const root = await temporaryDirectory('tandemfolio-explicit-root-')
+    const explicit = join(root, 'CustomOutput')
+    const bindingDirectory = join(root, 'bindings')
+    await mkdir(explicit, { recursive: true })
+    await writeFile(join(explicit, 'existing.txt'), 'keep')
+
+    const store = new DocumentSaveStore(explicit, bindingDirectory)
+    const savedPath = await upload(store, {
+      sessionId: 'session-explicit-1',
+      format: 'pptx',
+      fileName: 'Deck.pptx',
+      data: Buffer.from('pptx'),
+      mode: 'save',
+    })
+
+    expect(savedPath).toMatch(/CustomOutput[/\\]pptx-[a-f0-9]{32}[/\\]Deck\.pptx$/)
   })
 })

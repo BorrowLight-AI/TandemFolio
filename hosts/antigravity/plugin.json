@@ -1,0 +1,15 @@
+{
+  "name": "tandemfolio",
+  "displayName": "TandemFolio",
+  "version": "0.1.0-beta.5",
+  "description": "Local-first DOCX, XLSX, PPTX, PDF, and Markdown editing in persistent MCP App surfaces.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open a DOCX document in TandemFolio and edit it in the live visual editor",
+    "Open a Markdown or XLSX file in TandemFolio so we can edit it together",
+    "Open a PPTX presentation or PDF file in TandemFolio live editor"
+  ],
+  "author": {
+    "name": "TandemFolio contributors"
+  }
+}

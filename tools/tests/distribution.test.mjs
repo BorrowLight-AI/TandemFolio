@@ -202,3 +202,132 @@ if (process.env.TEST_CODEX_FAIL === '1' && args.includes('marketplace')) process
   assert.notEqual(spawnSync(command, args, { env: { ...env, TEST_CODEX_FAIL: '1' } }).status, 0)
   assert.equal((await commands()).length, 2)
 })
+
+async function dualHostFixture(t) {
+  const { temp, source } = await fixture(t)
+  const files = {
+    'plugins/tandemfolio/skills/tandemfolio/references/operations.md': '# Operations',
+    'hosts/antigravity/plugin.json': JSON.stringify({
+      name: 'tandemfolio',
+      version: '1.2.3+agy.local',
+      logo: 'assets/logo.svg',
+    }),
+    'hosts/antigravity/mcp_config.json': JSON.stringify({
+      mcpServers: {
+        tf: { command: 'node', args: ['${PLUGIN_ROOT}/dist/server.js'] },
+      },
+    }),
+    'hosts/antigravity/assets/logo.svg': '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+    'hosts/antigravity/skills/tandemfolio/SKILL.md': '# Antigravity Skill',
+  }
+  for (const [path, contents] of Object.entries(files)) {
+    await mkdir(dirname(join(source, path)), { recursive: true })
+    await writeFile(join(source, path), contents)
+  }
+  const bundle = join(temp, 'tandemfolio-dual-1.2.3')
+  const version = await distributionVersion(source, 'v1.2.3')
+  await stageDistribution(source, bundle, version)
+  return { temp, source, bundle, version }
+}
+
+test('stages and verifies Antigravity alongside Codex when hosts/antigravity is present', async (t) => {
+  const { source, bundle } = await dualHostFixture(t)
+  assert.equal(await verifyBundle(bundle), '1.2.3')
+
+  const stagedManifest = JSON.parse(
+    await readFile(join(bundle, 'antigravity/tandemfolio/plugin.json'), 'utf8'),
+  )
+  assert.equal(stagedManifest.name, 'tandemfolio')
+  assert.equal(stagedManifest.version, '1.2.3')
+  assert.match(
+    await readFile(join(bundle, 'antigravity/tandemfolio/assets/editor/index.html'), 'utf8'),
+    /DOCX/,
+  )
+
+  await writeFile(
+    join(source, 'hosts/antigravity/plugin.json'),
+    JSON.stringify({ name: 'tandemfolio', version: '9.9.9+agy.local' }),
+  )
+  await assert.rejects(distributionVersion(source, 'v1.2.3'), /antigravity/i)
+
+  const agyManifestPath = join(bundle, 'antigravity/tandemfolio/plugin.json')
+  const originalAgyManifest = await readFile(agyManifestPath, 'utf8')
+  await writeFile(agyManifestPath, JSON.stringify({ name: 'wrong', version: '1.2.3' }))
+  await assert.rejects(verifyBundle(bundle), /Checksum mismatch/)
+  await writeFile(agyManifestPath, originalAgyManifest)
+})
+
+test('installer supports --target=antigravity (without codex CLI) and --target=all', async (t) => {
+  const { temp, bundle } = await dualHostFixture(t)
+  const targetDir = join(temp, 'agy install root', 'tandemfolio')
+  await mkdir(targetDir, { recursive: true })
+  await writeFile(join(targetDir, 'stale.txt'), 'must be replaced')
+
+  const command = process.platform === 'win32' ? 'powershell.exe' : 'bash'
+  const baseArgs =
+    process.platform === 'win32'
+      ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(bundle, 'install.ps1')]
+      : [join(bundle, 'install.sh')]
+  const targetFlag = (value) =>
+    process.platform === 'win32' ? ['-Target', value] : [`--target=${value}`]
+  const updateFlag = process.platform === 'win32' ? ['-Update'] : ['--update']
+
+  // Minimal PATH without codex CLI to prove Antigravity target never invokes codex.
+  const minimalEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => key.toLowerCase() !== 'path'),
+  )
+  minimalEnv.PATH = `${dirname(process.execPath)}${delimiter}/usr/bin${delimiter}/bin`
+  minimalEnv.TANDEMFOLIO_ANTIGRAVITY_PLUGIN_DIR = targetDir
+
+  execFileSync(command, [...baseArgs, ...targetFlag('antigravity')], { env: minimalEnv })
+  const installedManifest = JSON.parse(await readFile(join(targetDir, 'plugin.json'), 'utf8'))
+  assert.equal(installedManifest.version, '1.2.3')
+  await assert.rejects(readFile(join(targetDir, 'stale.txt')), { code: 'ENOENT' })
+
+  execFileSync(command, [...baseArgs, ...targetFlag('antigravity'), ...updateFlag], {
+    env: minimalEnv,
+  })
+  assert.equal(
+    JSON.parse(await readFile(join(targetDir, 'plugin.json'), 'utf8')).version,
+    '1.2.3',
+  )
+
+  // Now verify --target=all installs both Codex (via mocked codex) and Antigravity.
+  const bin = join(temp, 'fake cli all')
+  await mkdir(bin)
+  const log = join(temp, 'commands-all.jsonl')
+  const mock = join(bin, 'cli.mjs')
+  await writeFile(
+    mock,
+    `import { appendFileSync } from 'node:fs';
+appendFileSync(process.env.TEST_CODEX_LOG, JSON.stringify(process.argv.slice(2)) + '\\n');
+`,
+  )
+  if (process.platform === 'win32') {
+    await writeFile(
+      join(bin, 'codex.cmd'),
+      `@echo off\r\n"${process.execPath}" "${mock}" %*\r\nexit /b %errorlevel%\r\n`,
+    )
+  } else {
+    const shellQuote = (value) => `'${value.replaceAll("'", "'\\''")}'`
+    await writeFile(
+      join(bin, 'codex'),
+      `#!/usr/bin/env bash\nexec ${shellQuote(process.execPath)} ${shellQuote(mock)} "$@"\n`,
+      { mode: 0o755 },
+    )
+  }
+  const allEnv = {
+    ...minimalEnv,
+    PATH: `${bin}${delimiter}${minimalEnv.PATH}`,
+    TEST_CODEX_LOG: log,
+  }
+  const agyTargetAll = join(temp, 'agy install all', 'tandemfolio')
+  allEnv.TANDEMFOLIO_ANTIGRAVITY_PLUGIN_DIR = agyTargetAll
+  execFileSync(command, [...baseArgs, ...targetFlag('all')], { env: allEnv })
+  const commands = (await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse)
+  assert.equal(commands.length, 3)
+  assert.equal(
+    JSON.parse(await readFile(join(agyTargetAll, 'plugin.json'), 'utf8')).version,
+    '1.2.3',
+  )
+})

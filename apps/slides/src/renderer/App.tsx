@@ -9,7 +9,12 @@ import React, {
   useState,
   useSyncExternalStore,
 } from 'react'
-import { getLiveEditorActivity, subscribeLiveEditorActivity } from '@tandemfolio/host-bridge'
+import {
+  getLiveEditorActivity,
+  readSafeStorageItem,
+  subscribeLiveEditorActivity,
+  writeSafeStorageItem,
+} from '@tandemfolio/host-bridge'
 import type {
   GroupRenderNode,
   RenderFill,
@@ -112,7 +117,7 @@ function clampThumbsW(w: number): number {
 }
 
 function loadThumbsW(): number {
-  const saved = Number(localStorage.getItem(THUMBS_W_KEY))
+  const saved = Number(readSafeStorageItem(THUMBS_W_KEY))
   return Number.isFinite(saved) && saved > 0 ? clampThumbsW(saved) : THUMBS_W_DEFAULT
 }
 
@@ -308,16 +313,16 @@ export function App() {
       document.body.style.cursor = ''
       document.body.style.userSelect = ''
       setThumbsW(w)
-      localStorage.setItem(THUMBS_W_KEY, String(Math.round(w)))
+      writeSafeStorageItem(THUMBS_W_KEY, String(Math.round(w)))
     }
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
   }
   const [autoSave, setAutoSave] = useState(
-    () => localStorage.getItem('tandemfolio-slides-auto-save') === '1',
+    () => readSafeStorageItem('tandemfolio-slides-auto-save') === '1',
   )
   useEffect(() => {
-    localStorage.setItem('tandemfolio-slides-auto-save', autoSave ? '1' : '0')
+    writeSafeStorageItem('tandemfolio-slides-auto-save', autoSave ? '1' : '0')
     window.slidesApi.setAutoSavePref?.(autoSave)
   }, [autoSave])
   const [showFormat, setShowFormat] = useState(false)
@@ -1116,7 +1121,7 @@ export function App() {
   useEffect(() => {
     if (!path) return
     try {
-      const raw = localStorage.getItem(`tandemfolio-slides-guides:${path}`)
+      const raw = readSafeStorageItem(`tandemfolio-slides-guides:${path}`)
       setGuides(
         raw
           ? JSON.parse(raw)
@@ -1135,7 +1140,7 @@ export function App() {
   useEffect(() => {
     if (!path) return
     try {
-      localStorage.setItem(`tandemfolio-slides-guides:${path}`, JSON.stringify(guides))
+      writeSafeStorageItem(`tandemfolio-slides-guides:${path}`, JSON.stringify(guides))
     } catch {
       /* Quota full: guides aren't critical data, ignore */
     }
@@ -1230,7 +1235,7 @@ export function App() {
       return
     }
     try {
-      const raw = localStorage.getItem(`tandemfolio-slides-custom-shows:${path}`)
+      const raw = readSafeStorageItem(`tandemfolio-slides-custom-shows:${path}`)
       const parsed: unknown = raw ? JSON.parse(raw) : []
       setCustomShows(Array.isArray(parsed) ? (parsed as CustomShow[]) : [])
     } catch {

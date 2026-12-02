@@ -12,15 +12,16 @@ Windows 推荐 ZIP；macOS 可选 ZIP 或 tar.gz。不要选择自动生成的 �
 
 ## Requirements / 环境要求
 
-- Windows or macOS with a compatible Codex desktop host and a working Codex CLI that
-  supports `codex plugin marketplace add` and `codex plugin add`.
+- Windows or macOS with either a compatible Codex desktop host (and a working Codex CLI
+  supporting `codex plugin marketplace add` / `codex plugin add`) or an Antigravity host
+  with MCP Apps support.
 - [Node.js](https://nodejs.org/) 22.12 or later on PATH. Use the native Windows/macOS
   installer for your CPU architecture. The same plugin files work with either runtime.
 - No source build, Python, Git, or `npm install` is required for the downloaded bundle.
 
-需要支持插件命令的 Codex CLI、支持 MCP Apps 的 Codex 桌面宿主，以及 PATH 中可用的
-Node.js 22.12+。Windows 使用原生 PowerShell；不要把 WSL 的安装路径交给原生 Windows
-Codex。安装或更新 Node.js 后，重新打开终端和 Codex。
+需要支持插件命令的 Codex CLI 与支持 MCP Apps 的 Codex 桌面宿主，或支持 MCP Apps 的
+Antigravity 宿主，以及 PATH 中可用的 Node.js 22.12+。Windows 使用原生 PowerShell；不要把
+WSL 的安装路径交给原生 Windows 宿主。安装或更新 Node.js 后，重新打开终端和宿主应用。
 
 The plugin bundle does not include Codex or Node.js. A marketplace is a distribution
 mechanism; it does not change the host's account or regional availability requirements.
@@ -45,11 +46,14 @@ mechanism; it does not change the host's account or regional availability requir
    ```
 
 The script verifies the bundle, registers `tandemfolio-releases`, and installs
-`tandemfolio@tandemfolio-releases`. It stops on any failure. For verification without
-changing Codex, use `bash ./install.sh --check`.
+`tandemfolio@tandemfolio-releases` for Codex by default. It stops on any failure. For
+verification without changing installed plugins, use `bash ./install.sh --check`. To install
+for Antigravity (`~/.gemini/config/plugins/tandemfolio`, no `codex` CLI required) or both hosts,
+pass `--target=antigravity` or `--target=all`.
 
 下载后先校验，再解压并将目录固定为 `~/Documents/TandemFolio`，执行上面的安装命令。
-脚本会校验包内文件、注册 marketplace 并安装插件；不需要管理员权限。
+脚本会校验包内文件、注册 marketplace 并默认安装 Codex 插件；不需要管理员权限。如需安装到
+Antigravity 或双宿主，可附加 `--target=antigravity` 或 `--target=all`。
 
 ## Windows
 
@@ -70,10 +74,12 @@ changing Codex, use `bash ./install.sh --check`.
 
 `-ExecutionPolicy Bypass` applies only to this new process; it does not change the
 machine/user policy. No administrator access is required. To check the bundle without
-changing Codex, append `-Check`.
+changing Codex, append `-Check`. To install for Antigravity (`%USERPROFILE%\.gemini\config\plugins\tandemfolio`)
+or both hosts, append `-Target antigravity` or `-Target all`.
 
 Windows 下载 ZIP，校验后用资源管理器“全部解压”，将目录固定在 Documents 下。
-在解压目录打开 PowerShell，执行上述命令。执行策略仅对这次进程生效，不修改系统设置。
+在解压目录打开 PowerShell，执行上述命令。执行策略仅对这次进程生效，不修改系统设置。如需安装到
+Antigravity 或双宿主，可附加 `-Target antigravity` 或 `-Target all`。
 
 ## Start using it / 开始使用
 

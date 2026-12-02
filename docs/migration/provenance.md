@@ -1,5 +1,14 @@
 # Source provenance
 
+## 2026-12-02 Antigravity dual-host support and strict-CSP packaging
+
+TandemFolio adds Antigravity as a supported MCP Apps host via a **Shared Core + Host Packaging Shell** separation ([ADR 0018](../adr/0018-antigravity-host-and-dual-packaging.md)), leaving the Codex bundle (`plugins/tandemfolio/`, `.agents/plugins/marketplace.json`, `tools/package-plugin.mjs`) intact while targeting the unchanged upstream community commit pin (`genspark-ai/genoffice@dc4d7e5927864498913b7ba42d0da06cc7cf628e`):
+
+- Isolated host packaging metadata, `tf` server alias, `aux_pane`-enabled environment (`TANDEMFOLIO_HOST_PROFILE=antigravity`), recovery state isolation (`TANDEMFOLIO_STATE_DIR=${PLUGIN_DATA}/recovery`), SVG logo, and adapted Skill live under `hosts/antigravity/`.
+- `tools/lib/inline-module-vault.mjs` and `tools/package-antigravity-plugin.mjs` repackage the renderer bundles into strict-CSP (`script-src 'unsafe-inline'` without `blob:` scripts) self-contained single-file HTMLs under the 10 MB resource cap for Antigravity, while keeping `tools/package-distribution.mjs` and `distribution/` backward-compatible for Codex and optional `--target=antigravity|all` installation.
+- Shared runtime compatibility updates in `packages/host-bridge/src/{display-mode,mcp-live-session,safe-storage,tool-call-limiter}.ts`, `apps/mcp-server/src/{host-profile,server,document-save-store}.ts`, and targeted browser-storage/`blob:`-URL guards in the five retained renderers (`apps/docs/src/renderer/{App.tsx,components/ribbon-layout-tab.tsx}`, `apps/markdown/src/renderer/{main.tsx,editor/document-preference-actions.ts,export/printHtml.ts}`, `apps/sheets/src/renderer/App.tsx`, `apps/slides/src/renderer/{App.tsx,components/Ribbon.tsx,recent-colors.ts,show-actions.ts}`, `apps/pdf/src/{domain/virtual-modules.d.ts,renderer/{App.tsx,view-config.ts,view-state.ts,host/browser-pdf-api.ts}}`) replace unguarded `localStorage` access with `safe-storage`, avoid relative `new URL(..., import.meta.url / document.baseURI)` crashes inside `blob:`-origin iframes, register PDF.js's main-thread worker without `blob:`/`data:` worker scripts, and isolate default save output away from occupied checkout/release directories.
+- No retained upstream source area moved and no prohibited `ee/` or product-AI/account/Electron/IPC code was introduced. Updating `tools/release-gate/fingerprint.ts` keeps source-current release readiness fail-closed (`ready: false`) until the canonical suite is recaptured and approved.
+
 ## 2026-10-26 beta.4 CI repair
 
 The retained XLSX `apps/sheets/src/renderer/App.tsx` now fences Agent commands

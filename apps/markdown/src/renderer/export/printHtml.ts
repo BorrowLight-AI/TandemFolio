@@ -1,4 +1,4 @@
-import katexCss from 'katex/dist/katex.min.css?inline'
+import katexCss from 'katex/dist/katex.min.css?raw'
 
 const KATEX_FONT_FACES = katexCss.match(/@font-face\{[^}]*\}/g)?.join('') ?? ''
 const KATEX_LAYOUT_CSS = katexCss.replace(/@font-face\{[^}]*\}/g, '')

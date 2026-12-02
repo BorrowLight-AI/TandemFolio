@@ -59,7 +59,9 @@ export function createMcpDisplayModeController() {
 
   const sync = (context: McpDisplayModeContext) => {
     hostContextRevision += 1
-    const fullscreenAvailable = context.availableDisplayModes?.includes('fullscreen') ?? true
+    const fullscreenAvailable = context.availableDisplayModes
+      ? context.availableDisplayModes.includes('fullscreen')
+      : context.displayMode === 'fullscreen'
     update({
       connected: true,
       fullscreenAvailable,

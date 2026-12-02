@@ -1,4 +1,29 @@
-# Release evidence verification — 2026-10-26
+# Release evidence verification — 2026-12-02
+
+## v0.1.0-beta.5
+
+The five-format formal capture completed at `2026-12-02T08:46:39.038Z` with
+`approved: true` and `ready: true`. Its source fingerprint is
+`d22d70f517d149c1df94d3401a282041c494e58fac1f447be42e6dda8824d3b6`.
+Root `package.json`, `package-lock.json`, Codex `plugin.json`, and Antigravity
+`plugin.json` versions are `0.1.0-beta.5`. Captured on `darwin-arm64-chromium`
+(Apple M4, 10 logical CPUs, 16 GiB RAM, Chromium `140.0.7339.16`) with
+7 cold starts, 7 opens per fixture size, and 21 interactions across all five formats.
+
+| Format | Cold start p95 | Open small / medium / large p95 | Interaction p95 | Visual diff |
+| --- | ---: | ---: | ---: | ---: |
+| DOCX | 335.483 ms | 90 / 140.8 / 316.8 ms | 6.2 ms | 0.8% |
+| Markdown | 375.27 ms | 16.3 / 76.6 / 475.2 ms | 2.8 ms | 0.7% |
+| XLSX | 806.759 ms (bootstrap: 469.2 ms < 500 ms) | 73.2 / 142.9 / 376.4 ms | 37.2 ms | 1.3% |
+| PPTX | 266.202 ms | 107.2 / 138.5 / 227.8 ms | 24.5 ms | 2.0% |
+| PDF | 407.289 ms | 18.4 / 25 / 77.6 ms | 33 ms | 1.3% |
+
+This release adds dual-host Antigravity support (`hosts/antigravity`, strict CSP inline
+module vault for XLSX and PDF, `blob:` URL and sandboxed `localStorage` compatibility across
+all five renderers, `TANDEMFOLIO_HOST_PROFILE=antigravity`, safe default output directory
+collision avoidance, dual-host installers/verifier, ADR 0018, and bilingual Agent install prompts).
+Verified by `npm run check`, `npm run test:distribution`, `npm run test:antigravity`, and live
+Antigravity `aux_pane` five-format end-to-end checks.
 
 ## v0.1.0-beta.4
 

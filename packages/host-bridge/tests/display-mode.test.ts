@@ -51,4 +51,26 @@ describe('MCP display mode controller', () => {
       error: null,
     })
   })
+
+  it('treats omitted availableDisplayModes under inline displayMode as fullscreen-unavailable', async () => {
+    const requests: string[] = []
+    const controller = createMcpDisplayModeController()
+
+    await controller.connect(
+      {
+        requestDisplayMode: async (mode) => {
+          requests.push(mode)
+          return { mode }
+        },
+      },
+      { displayMode: 'inline' },
+    )
+
+    expect(controller.getState()).toMatchObject({
+      connected: true,
+      mode: 'inline',
+      fullscreenAvailable: false,
+    })
+    expect(requests).toEqual([])
+  })
 })

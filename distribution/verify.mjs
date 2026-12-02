@@ -47,6 +47,27 @@ export async function verifyBundle(root) {
   ) {
     throw new Error('Unexpected plugin or marketplace identity.')
   }
+  let agyManifestRaw = null
+  try {
+    agyManifestRaw = await readFile(join(root, 'antigravity/tandemfolio/plugin.json'), 'utf8')
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error
+  }
+  if (agyManifestRaw !== null) {
+    const agyManifest = JSON.parse(agyManifestRaw)
+    const agyMcp = JSON.parse(
+      await readFile(join(root, 'antigravity/tandemfolio/mcp_config.json'), 'utf8'),
+    )
+    if (
+      agyManifest.name !== 'tandemfolio' ||
+      agyManifest.version !== manifest.version ||
+      !agyMcp?.mcpServers ||
+      typeof agyMcp.mcpServers !== 'object' ||
+      Object.keys(agyMcp.mcpServers).length === 0
+    ) {
+      throw new Error('Unexpected Antigravity plugin identity or MCP configuration.')
+    }
+  }
   return manifest.version
 }
 

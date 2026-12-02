@@ -37413,6 +37413,7 @@ import {
   access,
   mkdir,
   open as open2,
+  readdir,
   readFile as readFile3,
   rename,
   rm,
@@ -37469,19 +37470,46 @@ async function pathExists(path) {
     throw error62;
   }
 }
+var IGNORED_METADATA_NAMES = /* @__PURE__ */ new Set([".DS_Store", "Thumbs.db", "desktop.ini"]);
+var SESSION_OUTPUT_DIR_PATTERN = /^(?:docx|markdown|xlsx|pptx|pdf)-[0-9a-f]{32}$/;
+async function isSafeOutputRoot(candidate) {
+  try {
+    const info = await stat(candidate);
+    if (!info.isDirectory()) return false;
+    const entries = await readdir(candidate, { withFileTypes: true });
+    return entries.filter((entry) => !IGNORED_METADATA_NAMES.has(entry.name)).every((entry) => entry.isDirectory() && SESSION_OUTPUT_DIR_PATTERN.test(entry.name));
+  } catch (error62) {
+    if (error62.code === "ENOENT") return true;
+    throw error62;
+  }
+}
+async function resolveSafeDefaultOutputDirectory(preferredDirectory) {
+  if (await isSafeOutputRoot(preferredDirectory)) return preferredDirectory;
+  const parent = dirname2(preferredDirectory);
+  const baseName = basename2(preferredDirectory);
+  for (let index = 1; index <= 1e3; index += 1) {
+    const suffix = index === 1 ? "-Documents" : `-Documents-${index}`;
+    const candidate = join(parent, `${baseName}${suffix}`);
+    if (await isSafeOutputRoot(candidate)) return candidate;
+  }
+  throw new SessionError("execution_failed", "No available default document output directory.");
+}
 var DocumentSaveStore = class {
-  constructor(outputDirectory, bindingDirectory, maxBytes = 268435456) {
+  constructor(outputDirectory, bindingDirectory, maxBytes = 268435456, options = {}) {
     this.outputDirectory = outputDirectory;
     this.bindingDirectory = bindingDirectory;
     this.maxBytes = maxBytes;
+    this.options = options;
   }
   outputDirectory;
   bindingDirectory;
   maxBytes;
+  options;
   #uploads = /* @__PURE__ */ new Map();
   #bindings = /* @__PURE__ */ new Map();
   #reservedTargets = /* @__PURE__ */ new Set();
   #ownedCompanions = /* @__PURE__ */ new Map();
+  #resolvedOutputDirectory = null;
   hasPending(sessionId) {
     return [...this.#uploads.values()].some((upload) => upload.sessionId === sessionId);
   }
@@ -37765,7 +37793,8 @@ var DocumentSaveStore = class {
     }
   }
   async #availableOutputPath(sessionId, format, fileName) {
-    const directory = join(this.outputDirectory, `${format}-${sessionStem(sessionId)}`);
+    const outputRoot = await this.#resolveOutputRoot();
+    const directory = join(outputRoot, `${format}-${sessionStem(sessionId)}`);
     await mkdir(directory, { recursive: true });
     const extension = extname2(fileName);
     const stem = fileName.slice(0, -extension.length);
@@ -37774,6 +37803,11 @@ var DocumentSaveStore = class {
       if (!this.#reservedTargets.has(candidate) && !await pathExists(candidate)) return candidate;
     }
     throw new SessionError("execution_failed", "No available local document save target remains.");
+  }
+  async #resolveOutputRoot() {
+    if (!this.options.avoidOccupiedDirectory) return this.outputDirectory;
+    this.#resolvedOutputDirectory ??= resolveSafeDefaultOutputDirectory(this.outputDirectory);
+    return this.#resolvedOutputDirectory;
   }
   #get(sessionId, uploadId) {
     const upload = this.#uploads.get(uploadId);
@@ -67843,7 +67877,7 @@ var release_readiness_default = {
     pdf: true
   },
   upstreamCommit: "dc4d7e5927864498913b7ba42d0da06cc7cf628e",
-  sourceFingerprint: "3fc36a39f4158fc7d283da23b1e0b2cd880dccd03df322dc7141be2754952c64"
+  sourceFingerprint: "d22d70f517d149c1df94d3401a282041c494e58fac1f447be42e6dda8824d3b6"
 };
 
 // src/capabilities.ts
@@ -67957,8 +67991,47 @@ function getFormatCapabilities(format, query = { view: "summary" }) {
   };
 }
 
+// src/host-profile.ts
+var AUX_PANE_TITLES = {
+  docx: "TandemFolio \xB7 DOCX",
+  markdown: "TandemFolio \xB7 Markdown",
+  xlsx: "TandemFolio \xB7 XLSX",
+  pptx: "TandemFolio \xB7 PPTX",
+  pdf: "TandemFolio \xB7 PDF"
+};
+function resolveHostProfile(raw = process.env.TANDEMFOLIO_HOST_PROFILE) {
+  return raw?.trim().toLowerCase() === "antigravity" ? "antigravity" : "codex";
+}
+function showToolMeta(format, resourceUri, profile = resolveHostProfile()) {
+  if (profile !== "antigravity") {
+    return { ui: { resourceUri } };
+  }
+  return {
+    ui: { resourceUri },
+    "com.google.antigravity/ui": {
+      entrypoints: [{ type: "aux_pane", title: AUX_PANE_TITLES[format] }]
+    }
+  };
+}
+function showToolInputSchema(profile = resolveHostProfile()) {
+  return profile === "antigravity" ? { sessionId: external_exports.string().min(1).optional() } : { sessionId: external_exports.string().min(1) };
+}
+function resolveShowSession(store2, format, sessionId, mismatchMessage, profile = resolveHostProfile()) {
+  if (!sessionId) {
+    if (profile !== "antigravity") {
+      throw new SessionError("invalid_arguments", mismatchMessage);
+    }
+    return store2.create(format);
+  }
+  const session = store2.get(sessionId);
+  if (session.format !== format) {
+    throw new SessionError("invalid_arguments", mismatchMessage);
+  }
+  return session;
+}
+
 // src/recovery-store.ts
-import { mkdir as mkdir2, readFile as readFile4, readdir, rename as rename2, rm as rm2, writeFile as writeFile2 } from "node:fs/promises";
+import { mkdir as mkdir2, readFile as readFile4, readdir as readdir2, rename as rename2, rm as rm2, writeFile as writeFile2 } from "node:fs/promises";
 import { join as join2 } from "node:path";
 import { createHash as createHash2, randomUUID as randomUUID4 } from "node:crypto";
 function recoveryStem(format, sessionId) {
@@ -68016,7 +68089,7 @@ var RecoveryStore = class {
       return this.#read(format, join2(this.directory, `${stem}.json`), sessionId);
     }
     try {
-      const names = await readdir(this.directory);
+      const names = await readdir2(this.directory);
       const candidates = await Promise.all(
         names.filter(
           (name) => name.startsWith(`${format}.`) && name.endsWith(".json") || name === `${format}.json`
@@ -68052,7 +68125,7 @@ var RecoveryStore = class {
       return;
     }
     try {
-      const names = await readdir(this.directory);
+      const names = await readdir2(this.directory);
       await Promise.all(
         names.filter(
           (name) => name === `${format}.bin` || name === `${format}.json` || name.startsWith(`${format}.`) && (name.endsWith(".bin") || name.endsWith(".json"))
@@ -68217,9 +68290,12 @@ var fontAssets = new FontAssetStore();
 var stateDirectory = process.env.TANDEMFOLIO_STATE_DIR ?? join3(homedir(), ".tandemfolio", "recovery");
 var recoveryStore = new RecoveryStore(stateDirectory);
 var recoveryUploads = new RecoveryUploadStore(recoveryStore);
+var configuredOutputDirectory = process.env.TANDEMFOLIO_OUTPUT_DIR?.trim();
 var documentSaves = new DocumentSaveStore(
-  process.env.TANDEMFOLIO_OUTPUT_DIR ?? join3(homedir(), "Documents", "TandemFolio"),
-  join3(stateDirectory, "document-bindings")
+  configuredOutputDirectory || join3(homedir(), "Documents", "TandemFolio"),
+  join3(stateDirectory, "document-bindings"),
+  void 0,
+  { avoidOccupiedDirectory: !configuredOutputDirectory }
 );
 var pendingRecoveries = /* @__PURE__ */ new Map();
 var persistenceTasks = /* @__PURE__ */ new Map();
@@ -68361,6 +68437,7 @@ async function editorHtml(format = "docx") {
   return "<!doctype html><html><body><main><h1>TandemFolio</h1><p>Run npm run build to package the editor.</p></main></body></html>";
 }
 var server = new McpServer({ name: "tandemfolio", version: "0.1.0" });
+var hostProfile = resolveHostProfile();
 server.registerResource(
   "tandemfolio-editor",
   RESOURCE_URI,
@@ -68533,145 +68610,70 @@ server.registerTool(
     }
   }
 );
-server.registerTool(
+function registerShowTool(toolName, title, description, format, resourceUri, mismatchMessage) {
+  server.registerTool(
+    toolName,
+    {
+      title,
+      description,
+      inputSchema: showToolInputSchema(hostProfile),
+      _meta: showToolMeta(format, resourceUri, hostProfile)
+    },
+    async ({ sessionId }) => {
+      try {
+        const session = resolveShowSession(store, format, sessionId, mismatchMessage, hostProfile);
+        return result({
+          ok: true,
+          sessionId: session.id,
+          viewId: randomUUID6(),
+          format: session.format,
+          revision: session.revision
+        });
+      } catch (error62) {
+        return failure2(error62);
+      }
+    }
+  );
+}
+registerShowTool(
   "office_show_editor",
-  {
-    title: "Show Office editor",
-    description: "Open the persistent TandemFolio editor for an existing session.",
-    inputSchema: { sessionId: external_exports.string().min(1) },
-    _meta: { ui: { resourceUri: RESOURCE_URI } }
-  },
-  async ({ sessionId }) => {
-    try {
-      const session = store.get(sessionId);
-      if (session.format !== "docx") {
-        throw new SessionError("invalid_arguments", "office_show_editor requires a DOCX session.");
-      }
-      return result({
-        ok: true,
-        sessionId,
-        viewId: randomUUID6(),
-        format: session.format,
-        revision: session.revision
-      });
-    } catch (error62) {
-      return failure2(error62);
-    }
-  }
+  "Show Office editor",
+  "Open the persistent TandemFolio editor for an existing session.",
+  "docx",
+  RESOURCE_URI,
+  "office_show_editor requires a DOCX session."
 );
-server.registerTool(
+registerShowTool(
   "office_show_xlsx_editor",
-  {
-    title: "Show XLSX editor",
-    description: "Open the persistent TandemFolio XLSX editor for an existing XLSX session.",
-    inputSchema: { sessionId: external_exports.string().min(1) },
-    _meta: { ui: { resourceUri: XLSX_RESOURCE_URI } }
-  },
-  async ({ sessionId }) => {
-    try {
-      const session = store.get(sessionId);
-      if (session.format !== "xlsx") {
-        throw new SessionError(
-          "invalid_arguments",
-          "office_show_xlsx_editor requires an XLSX session."
-        );
-      }
-      return result({
-        ok: true,
-        sessionId,
-        viewId: randomUUID6(),
-        format: session.format,
-        revision: session.revision
-      });
-    } catch (error62) {
-      return failure2(error62);
-    }
-  }
+  "Show XLSX editor",
+  "Open the persistent TandemFolio XLSX editor for an existing XLSX session.",
+  "xlsx",
+  XLSX_RESOURCE_URI,
+  "office_show_xlsx_editor requires an XLSX session."
 );
-server.registerTool(
+registerShowTool(
   "office_show_pptx_editor",
-  {
-    title: "Show PPTX editor",
-    description: "Open the persistent TandemFolio PPTX editor for an existing PPTX session.",
-    inputSchema: { sessionId: external_exports.string().min(1) },
-    _meta: { ui: { resourceUri: PPTX_RESOURCE_URI } }
-  },
-  async ({ sessionId }) => {
-    try {
-      const session = store.get(sessionId);
-      if (session.format !== "pptx")
-        throw new SessionError(
-          "invalid_arguments",
-          "office_show_pptx_editor requires a PPTX session."
-        );
-      return result({
-        ok: true,
-        sessionId,
-        viewId: randomUUID6(),
-        format: session.format,
-        revision: session.revision
-      });
-    } catch (error62) {
-      return failure2(error62);
-    }
-  }
+  "Show PPTX editor",
+  "Open the persistent TandemFolio PPTX editor for an existing PPTX session.",
+  "pptx",
+  PPTX_RESOURCE_URI,
+  "office_show_pptx_editor requires a PPTX session."
 );
-server.registerTool(
+registerShowTool(
   "office_show_pdf_editor",
-  {
-    title: "Show PDF editor",
-    description: "Open the persistent TandemFolio PDF editor for an existing PDF session.",
-    inputSchema: { sessionId: external_exports.string().min(1) },
-    _meta: { ui: { resourceUri: PDF_RESOURCE_URI } }
-  },
-  async ({ sessionId }) => {
-    try {
-      const session = store.get(sessionId);
-      if (session.format !== "pdf")
-        throw new SessionError(
-          "invalid_arguments",
-          "office_show_pdf_editor requires a PDF session."
-        );
-      return result({
-        ok: true,
-        sessionId,
-        viewId: randomUUID6(),
-        format: session.format,
-        revision: session.revision
-      });
-    } catch (error62) {
-      return failure2(error62);
-    }
-  }
+  "Show PDF editor",
+  "Open the persistent TandemFolio PDF editor for an existing PDF session.",
+  "pdf",
+  PDF_RESOURCE_URI,
+  "office_show_pdf_editor requires a PDF session."
 );
-server.registerTool(
+registerShowTool(
   "office_show_markdown_editor",
-  {
-    title: "Show Markdown editor",
-    description: "Open the persistent TandemFolio Markdown editor for an existing Markdown session.",
-    inputSchema: { sessionId: external_exports.string().min(1) },
-    _meta: { ui: { resourceUri: MARKDOWN_RESOURCE_URI } }
-  },
-  async ({ sessionId }) => {
-    try {
-      const session = store.get(sessionId);
-      if (session.format !== "markdown") {
-        throw new SessionError(
-          "invalid_arguments",
-          "office_show_markdown_editor requires a Markdown session."
-        );
-      }
-      return result({
-        ok: true,
-        sessionId,
-        viewId: randomUUID6(),
-        format: session.format,
-        revision: session.revision
-      });
-    } catch (error62) {
-      return failure2(error62);
-    }
-  }
+  "Show Markdown editor",
+  "Open the persistent TandemFolio Markdown editor for an existing Markdown session.",
+  "markdown",
+  MARKDOWN_RESOURCE_URI,
+  "office_show_markdown_editor requires a Markdown session."
 );
 server.registerTool(
   "office_get_capabilities",

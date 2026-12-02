@@ -250,9 +250,10 @@ but recovery bytes are not returned to the Agent.
 
 ### Format show tools
 
-Input: `{ "sessionId": "<uuid>" }`.
+Input: `{ "sessionId": "<uuid>" }` (or optional under `TANDEMFOLIO_HOST_PROFILE=antigravity`,
+where an omitted `sessionId` creates a fresh isolated blank session).
 
-Use `office_show_editor` for DOCX, `office_show_markdown_editor` for Markdown, `office_show_xlsx_editor` for XLSX, `office_show_pptx_editor` for PPTX, and `office_show_pdf_editor` for PDF. Each is associated only with its matching resource and returns `{ sessionId, viewId, format, revision }`. The fresh `viewId` is the candidate lease for that one mount. After initial size reporting and the first successful lease-bearing session poll, the renderer requests fullscreen once when supported and provides a manual inline/fullscreen button. A show result does not prove the handshake completed; wait for `office_get_context.connected`.
+Use `office_show_editor` for DOCX, `office_show_markdown_editor` for Markdown, `office_show_xlsx_editor` for XLSX, `office_show_pptx_editor` for PPTX, and `office_show_pdf_editor` for PDF. Each is associated only with its matching resource and returns `{ sessionId, viewId, format, revision }`. Under `TANDEMFOLIO_HOST_PROFILE=antigravity`, the five show tools also advertise `com.google.antigravity/ui.entrypoints: [{ "type": "aux_pane", "title": "TandemFolio · <FORMAT>" }]` so Antigravity opens the live editor in its persistent side pane. The fresh `viewId` is the candidate lease for that one mount. After initial size reporting and the first successful lease-bearing session poll, the renderer requests fullscreen once when supported and provides a manual inline/fullscreen button. A show result does not prove the handshake completed; wait for `office_get_context.connected`.
 
 For a follow-up edit, inspect the recorded exact `sessionId` first. If it is already connected, issue
 data operations directly and do not call a show tool again. Show a known Session only when it is
@@ -506,10 +507,12 @@ the named Session's checkpoint or bound saved file;
 never used implicitly.
 Temporary uploads are renamed atomically and incomplete temporary files are removed.
 
-For a newly generated document, the default bound target is
-`~/Documents/TandemFolio/<format>-<session-hash>/<file-name>`. Set
-`TANDEMFOLIO_OUTPUT_DIR` on the MCP server to choose another output root. An explicitly opened
-local file is the bound target for normal Save. Bindings are persisted by exact Session id under the
+For a newly generated document, the default bound target uses
+`~/Documents/TandemFolio/<format>-<session-hash>/<file-name>`, automatically redirecting to a
+sibling root (`~/Documents/TandemFolio-Documents/<format>-<session-hash>/<file-name>`, or `-2`,
+etc.) if the default directory already contains non-output files such as a source checkout or
+release bundle. Set `TANDEMFOLIO_OUTPUT_DIR` on the MCP server to choose another output root
+verbatim. An explicitly opened local file is the bound target for normal Save. Bindings are persisted by exact Session id under the
 configured state directory so a broker restart cannot silently select another task's artifact.
 All five embedded editors display the committed absolute destination in a collapsible “文件位置”
 panel with copy/select fallback. Export Copy labels its output separately without rebinding. A

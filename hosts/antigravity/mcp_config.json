@@ -1,0 +1,25 @@
+{
+  "mcpServers": {
+    "tf": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/dist/server.js"],
+      "env": {
+        "TANDEMFOLIO_HOST_PROFILE": "antigravity",
+        "TANDEMFOLIO_STATE_DIR": "${PLUGIN_DATA}/recovery"
+      },
+      "tools": {
+        "office_create_session": { "eager": true },
+        "office_show_editor": { "eager": true },
+        "office_show_xlsx_editor": { "eager": true },
+        "office_show_pptx_editor": { "eager": true },
+        "office_show_pdf_editor": { "eager": true },
+        "office_show_markdown_editor": { "eager": true },
+        "office_get_capabilities": { "eager": true },
+        "office_get_context": { "eager": true },
+        "office_execute": { "eager": true },
+        "office_open_local_file": { "eager": true },
+        "office_merge_local_workbook": { "eager": true }
+      }
+    }
+  }
+}

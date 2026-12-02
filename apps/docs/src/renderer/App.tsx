@@ -194,7 +194,9 @@ import {
   attachMcpLiveSession,
   replaceLiveEditorDocument,
   getLiveEditorActivity,
+  readSafeStorageItem,
   subscribeLiveEditorActivity,
+  writeSafeStorageItem,
 } from '@tandemfolio/host-bridge'
 import { McpFullscreenButton } from './host/McpFullscreenButton'
 import { createDocxRecoverySnapshot, loadStagedDocx } from './host/docx-commands'
@@ -689,7 +691,7 @@ export function App() {
     entries: CompareEntry[]
   } | null>(null)
   const [autoSave, setAutoSave] = useState(
-    () => localStorage.getItem('tandemfolio.autoSave') === '1',
+    () => readSafeStorageItem('tandemfolio.autoSave') === '1',
   )
   // tab closed but this renderer kept alive (shell freeze workaround): go inert
   const [tornDown, setTornDown] = useState(false)
@@ -881,7 +883,7 @@ export function App() {
   }, [])
 
   useEffect(() => {
-    localStorage.setItem('tandemfolio.autoSave', autoSave ? '1' : '0')
+    writeSafeStorageItem('tandemfolio.autoSave', autoSave ? '1' : '0')
   }, [autoSave])
 
   // Pinch-to-zoom: Chromium delivers trackpad pinch as a wheel event

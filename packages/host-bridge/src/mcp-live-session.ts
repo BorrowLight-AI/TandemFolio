@@ -1,4 +1,8 @@
-import { App as McpApp } from '@modelcontextprotocol/ext-apps'
+import {
+  App as McpApp,
+  applyDocumentTheme,
+  applyHostStyleVariables,
+} from '@modelcontextprotocol/ext-apps'
 import {
   createMcpDisplayModeController,
   type McpDisplayMode,
@@ -6,6 +10,7 @@ import {
 } from './display-mode'
 import { createWakeablePollLoop } from './wakeable-poll-loop'
 import { createLiveSessionStatus } from './live-session-status'
+import { createToolCallLimiter } from './tool-call-limiter'
 
 export interface LiveEditorSnapshot {
   revision: number
@@ -315,6 +320,7 @@ async function storeRecovery(
 export function attachMcpLiveSession(adapter: LiveEditorAdapter): () => void {
   if (window.parent === window) return () => undefined
   const mountId = crypto.randomUUID()
+  const toolCallLimiter = createToolCallLimiter({ maxConcurrent: 4, reservedPollSlots: 1 })
   const createApp = (): McpApp => {
     const target = new McpApp(
       { name: 'tandemfolio-editor', version: '0.1.0' },
@@ -322,12 +328,14 @@ export function attachMcpLiveSession(adapter: LiveEditorAdapter): () => void {
     )
     const call = target.callServerTool.bind(target)
     target.callServerTool = (request, options) =>
-      call(
-        {
-          ...request,
-          arguments: { ...request.arguments, ...(request.arguments?.sessionId ? { mountId } : {}) },
-        },
-        options,
+      toolCallLimiter.run(request.name, () =>
+        call(
+          {
+            ...request,
+            arguments: { ...request.arguments, ...(request.arguments?.sessionId ? { mountId } : {}) },
+          },
+          options,
+        ),
       )
     return target
   }
@@ -783,6 +791,11 @@ export function attachMcpLiveSession(adapter: LiveEditorAdapter): () => void {
     viewId = requestedViewId
     if (appConnected) pollLoop.wake()
   }
+  const syncHostStyles = (context: ReturnType<McpApp['getHostContext']>): void => {
+    if (!context) return
+    if (context.theme) applyDocumentTheme(context.theme)
+    if (context.styles?.variables) applyHostStyleVariables(context.styles.variables)
+  }
   const configureApp = (target: McpApp): void => {
     target.ontoolinput = () => undefined
     target.ontoolresult = ({ structuredContent }) => {
@@ -794,7 +807,10 @@ export function attachMcpLiveSession(adapter: LiveEditorAdapter): () => void {
         (structuredContent as { viewId?: unknown } | undefined)?.viewId,
       )
     }
-    target.onhostcontextchanged = () => displayController.sync(displayContext(target))
+    target.onhostcontextchanged = (changed) => {
+      displayController.sync(displayContext(target))
+      syncHostStyles(changed ?? target.getHostContext())
+    }
   }
 
   const snapshot = (revision: number): LiveEditorSnapshot => {
@@ -1212,6 +1228,7 @@ export function attachMcpLiveSession(adapter: LiveEditorAdapter): () => void {
     try {
       await target.connect(undefined, { timeout: MCP_CONNECT_TIMEOUT_MS })
       if (stopped || app !== target) return
+      syncHostStyles(target.getHostContext())
       const startupTracePromise = adapter.startupTrace?.()
       await waitForRendererCommit()
       if (stopped || app !== target) return

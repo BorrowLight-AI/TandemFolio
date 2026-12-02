@@ -1,3 +1,5 @@
+import { safeBrowserStorage } from '@tandemfolio/host-bridge'
+
 /**
  * Per-file reading position persistence (WPS-style "return to where you left
  * off"). All entries live under one localStorage key as a path-keyed map with
@@ -55,7 +57,7 @@ function sanitize(entry: unknown): StoredEntry | null {
 
 export function loadViewState(
   path: string,
-  storage: StorageLike = localStorage,
+  storage: StorageLike = safeBrowserStorage,
 ): PdfViewState | null {
   if (!path) return null
   const entry = sanitize(readAll(storage)[path])
@@ -67,7 +69,7 @@ export function loadViewState(
 export function saveViewState(
   path: string,
   state: PdfViewState,
-  storage: StorageLike = localStorage,
+  storage: StorageLike = safeBrowserStorage,
   now: number = Date.now(),
 ): void {
   if (!path) return

@@ -1,11 +1,12 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, MouseEvent as ReactMouseEvent, ReactElement } from 'react'
 import { EditorSaveIcon } from '@genoffice/ui'
+import { writeSafeStorageItem } from '@tandemfolio/host-bridge'
 // The legacy PDF.js build avoids newer runtime APIs that are not available in every host.
 // Modified by TandemFolio contributors: forced checkpoints for browser document imports.
-import { AnnotationMode, GlobalWorkerOptions, TextLayer, getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
+import { AnnotationMode, TextLayer, getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
-import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'
+import * as pdfjsWorker from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs'
 import { loadSavedAnnots } from './annotation-catalog'
 import {
   MARKUP_COLORS,
@@ -227,7 +228,7 @@ import {
   IconOpacity,
 } from './icons'
 
-GlobalWorkerOptions.workerSrc = workerUrl
+;(globalThis as typeof globalThis & { pdfjsWorker?: unknown }).pdfjsWorker = pdfjsWorker
 
 const DRAW_TOOLS = [
   { tool: 'ink' as const, icon: IconInk, key: 'drawInk' as const },
@@ -302,7 +303,7 @@ export default function App({
       document.body.style.userSelect = ''
       setSidebarW(w)
       setThumbRasterW(w - SIDEBAR_CHROME)
-      localStorage.setItem(SIDEBAR_W_KEY, String(Math.round(w)))
+      writeSafeStorageItem(SIDEBAR_W_KEY, String(Math.round(w)))
     }
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
