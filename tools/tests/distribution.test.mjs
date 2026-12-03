@@ -276,7 +276,16 @@ test('installer supports --target=antigravity (without codex CLI) and --target=a
   const minimalEnv = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => key.toLowerCase() !== 'path'),
   )
-  minimalEnv.PATH = `${dirname(process.execPath)}${delimiter}/usr/bin${delimiter}/bin`
+  const systemRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows'
+  minimalEnv.PATH =
+    process.platform === 'win32'
+      ? [
+          dirname(process.execPath),
+          join(systemRoot, 'System32'),
+          systemRoot,
+          join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0'),
+        ].join(delimiter)
+      : [dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter)
   minimalEnv.TANDEMFOLIO_ANTIGRAVITY_PLUGIN_DIR = targetDir
 
   execFileSync(command, [...baseArgs, ...targetFlag('antigravity')], { env: minimalEnv })
