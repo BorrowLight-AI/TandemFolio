@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors.
 /**
  * Table style resolution — tableStyleId referenced by a:tblPr → final fill/text styles
  * for each table region.
@@ -16,7 +17,7 @@ import { XMLParser } from 'fast-xml-parser'
 import { applyColorMods } from './color'
 import { resolveSchemeColor, type Theme } from './theme'
 import type { Fill, Stroke } from './types'
-import { asXmlNode, xmlArray, type XmlNode } from './xml-utils'
+import { asXmlNode, srgbHexValue, xmlArray, type XmlNode } from './xml-utils'
 
 /** Style for one table region (whole table / banding / first row, etc.). */
 export interface TablePartStyle {
@@ -387,18 +388,18 @@ export function resolveTableStyle(
   theme: Theme | undefined,
 ): TableStyleDef | undefined {
   if (!styleId) return undefined
-  if (tableStylesXml && tableStylesXml.includes(styleId)) {
-    const def = parseTableStylesXml(tableStylesXml, styleId, theme)
+  const id = styleId.toUpperCase()
+  if (
+    tableStylesXml &&
+    (tableStylesXml.includes(styleId) || tableStylesXml.toUpperCase().includes(id))
+  ) {
+    const def = parseTableStylesXml(tableStylesXml, id, theme)
     if (def) return def
   }
-  // A tableStyles part that defines explicit styles but not this id renders unstyled in
-  // PowerPoint — the built-in gallery only backs an empty part (def-id only). Measured on
-  // prod imports: same undefined Medium2/Accent1 id styled with an empty part, transparent
-  // with a populated one (decorative shapes behind the table show through).
-  if (tableStylesXml && /<a:tblStyle[\s>]/.test(tableStylesXml)) return undefined
-  const builtin = BUILTIN[styleId]
+  // A custom style part and built-in styles can coexist in the same deck.
+  const builtin = BUILTIN[id]
   if (builtin) return builtinStyle(builtin.family, builtin.accent, theme)
-  if (styleId === LEGACY_NO_STYLE) return {}
+  if (id === LEGACY_NO_STYLE) return {}
   return undefined
 }
 
@@ -446,7 +447,8 @@ function readColor(node: unknown, theme: Theme | undefined): string | undefined 
   // as an #RRGGBBAA suffix so banded fills composite over <a:tblBg>
   if (n['a:srgbClr']) {
     const srgb = asXmlNode(n['a:srgbClr'])
-    return applyColorMods('#' + String(srgb['@_val']).toUpperCase(), srgb)
+    const base = srgbHexValue(srgb['@_val'])
+    return base ? applyColorMods(base, srgb) : undefined
   }
   if (n['a:schemeClr']) {
     const scheme = asXmlNode(n['a:schemeClr'])
@@ -515,7 +517,9 @@ function parseTableStylesXml(
     return undefined
   }
   const list = asXmlNode(doc['a:tblStyleLst'])['a:tblStyle'] ?? []
-  const style = xmlArray(list).find((s) => s['@_styleId'] === styleId)
+  const style = xmlArray(list).find(
+    (s) => typeof s['@_styleId'] === 'string' && s['@_styleId'].toUpperCase() === styleId,
+  )
   if (!style) return undefined
   const def: TableStyleDef = {}
   const tblBgRaw = style['a:tblBg']

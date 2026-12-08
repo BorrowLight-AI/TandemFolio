@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors.
 /**
  * Built-in standard slide layouts (PowerPoint's core set).
  *
@@ -8,6 +9,7 @@
  * override + slideMaster registration (rels + sldLayoutIdLst), so the result
  * is a regular layout PowerPoint also understands.
  */
+import { maxRelationshipIdNumber, hasContentTypeOverride } from './xml-utils'
 import type { PackageArchive } from './zip'
 import { relsPathFor, resolveTarget } from './zip'
 import type { SlideSize } from './types'
@@ -198,7 +200,7 @@ export function ensureBuiltinLayout(
 
   const ctPath = '[Content_Types].xml'
   const ct = archive.readText(ctPath)
-  if (ct && !ct.includes(`PartName="/${layoutPath}"`)) {
+  if (ct && !hasContentTypeOverride(ct, layoutPath)) {
     archive.entries.set(
       ctPath,
       Buffer.from(
@@ -211,8 +213,7 @@ export function ensureBuiltinLayout(
     )
   }
 
-  let maxRid = 0
-  for (const m of masterRels.matchAll(/Id="rId(\d+)"/g)) maxRid = Math.max(maxRid, Number(m[1]))
+  const maxRid = maxRelationshipIdNumber(masterRels)
   const rid = `rId${maxRid + 1}`
   archive.entries.set(
     masterRelsPath,

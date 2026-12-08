@@ -1,3 +1,5 @@
+// Modified by TandemFolio contributors.
+import { mathShapeBranches } from './math-shape'
 /**
  * Parse one slide → Slide element tree.
  *
@@ -5,11 +7,20 @@
  * (one-to-one in top-level shape order). Phase 1 supports: text boxes / pictures /
  * simple shapes; everything else → passthrough.
  */
+import { ommlToText } from './omml-text'
+import { escapeXmlText, percentFraction } from './xml-utils'
 import { XMLParser } from 'fast-xml-parser'
 import { layoutHierTree, parseHierConstraints } from './dgm-hier'
 import { scanSlide, type SpElement } from './scan'
 import { tableRowGridCols } from './table-grid'
-import { type Theme, resolveFontRef, resolveSchemeColor, themeWithOverride } from './theme'
+import {
+  type Theme,
+  eastAsianScriptOfLang,
+  lineBreakLanguage,
+  resolveFontRef,
+  resolveSchemeColor,
+  themeWithOverride,
+} from './theme'
 import { resolveColorNode as resolveColorNodeShared } from './color'
 import {
   resolvePlaceholderPresetGeom,
@@ -91,6 +102,8 @@ const EMU_PER_PT = 12700
 export const DEFAULT_BODY_INSETS = { l: 91440, t: 45720, r: 91440, b: 45720 }
 
 export interface ParseContext {
+  /** Original math blocks indexed by semantic runs within the current shape fragment. */
+  mathBlocks?: readonly string[]
   theme?: Theme
   /** Effective fill of the enclosing group (<a:grpFill/> in a child resolves to this) */
   groupFill?: Fill
@@ -106,6 +119,7 @@ export interface ParseContext {
   chartUserShapes?: Map<string, string>
   /** Audio/video rId → media zip path or external URL (r:link of videoFile/audioFile) */
   avRels?: Map<string, { target: string; external?: boolean }>
+  model3dRels?: Map<string, string>
   /** SmartArt: diagramData rId (dgm:relIds@r:dm) → data part content (fallback layout without a drawing part) */
   diagramDatas?: Map<string, string>
   /** SmartArt: diagramData rId (dgm:relIds@r:dm) → prerendered drawing part content */
@@ -194,7 +208,9 @@ export function parseSlide(input: SlideParseInput): Slide {
       ? { type: 'solid' as const, color: defaultBg1 }
       : undefined)
   // Only real slides carry showMasterSp (<p:sldLayout> has "sldLayout" so \b won't match)
-  const masterSpHidden = /<p:sld\b[^>]*\bshowMasterSp="(?:0|false)"/.test(slideXml)
+  const masterSpHidden = /<p:sld\b[^>]*\bshowMasterSp=(?:"(?:0|false)"|'(?:0|false)')/.test(
+    slideXml,
+  )
 
   return {
     path,
@@ -267,6 +283,29 @@ function isHiddenElement(node: any, tagName: string): boolean {
   return hidden === '1' || hidden === 'true'
 }
 
+/** Replace paragraph-level math with one semantic run, retaining its original bytes separately. */
+function readEquationRuns(xml: string, blocks: string[]): string {
+  if (!xml.includes('<a14:m')) return xml
+  const asRun = (block: string) => {
+    const fallback = /<mc:Fallback\b[^>]*>([\s\S]*?)<\/mc:Fallback>/.exec(block)?.[1]
+    const fallbackText =
+      fallback &&
+      [...fallback.matchAll(/<a:t(?:\s[^>]*)?>([\s\S]*?)<\/a:t>/g)]
+        .map((match) => match[1])
+        .join('')
+    const text = fallbackText || escapeXmlText(ommlToText(block))
+    const index = blocks.push(block) - 1
+    const properties = /<a:rPr\b[^>]*?(?:\/>|>[\s\S]*?<\/a:rPr>)/.exec(block)?.[0] ?? ''
+    return `<a:r tf:equationIndex="${index}">${properties}<a:t>${text}</a:t></a:r>`
+  }
+  return xml
+    .replace(
+      /<mc:AlternateContent\b[^>]*>\s*<mc:Choice\b[^>]*>\s*<a14:m\b[\s\S]*?<\/mc:AlternateContent>/g,
+      asRun,
+    )
+    .replace(/<a14:m\b[^>]*(?:\/>|>[\s\S]*?<\/a14:m>)/g, asRun)
+}
+
 function parseShapeFragment(
   sp: SpElement,
   fragXml: string,
@@ -280,11 +319,22 @@ function parseShapeFragment(
   // <a:fld> (slide number/date) gets the same treatment: it is structurally an a:r,
   // and rewriting the tag (attributes kept, so @_type survives for run.field) keeps
   // fields in document order instead of being appended after all plain runs.
-  const semanticXml = fragXml
+  const mathBlocks: string[] = []
+  const semanticXml = readEquationRuns(fragXml, mathBlocks)
     .replace(/<a:br\b[^>]*\/>|<a:br\b[\s\S]*?<\/a:br>/g, '<a:r><a:t>\n</a:t></a:r>')
     .replace(/<a:fld\b/g, '<a:r')
     .replace(/<\/a:fld>/g, '</a:r>')
-  const doc = parser.parse(semanticXml)
+  if (mathBlocks.length) ctx = { ...ctx, mathBlocks }
+  if (sp.name === 'p:grpSp' && groupExceedsBudget(fragXml)) {
+    return passthrough(anchor, 'unknown', undefined)
+  }
+  let doc: any
+  try {
+    doc = parser.parse(semanticXml)
+  } catch (err) {
+    if (sp.name === 'p:grpSp') return passthrough(anchor, 'unknown', undefined)
+    throw err
+  }
   const node = doc[sp.name] ? (Array.isArray(doc[sp.name]) ? doc[sp.name][0] : doc[sp.name]) : null
   if (!node) return null
 
@@ -323,10 +373,34 @@ function parseShapeFragment(
         const el = graphicFramePassthrough(gf, anchor, ctx)
         if (el && el.type !== 'passthrough') return el
       }
+      const math = mathShapeBranches(fragXml)
+      if (math?.choice.name === 'p:sp') {
+        const shape = choices[0]?.['p:sp']
+        if (shape) return parseSpShape(Array.isArray(shape) ? shape[0] : shape, anchor, ctx, fragXml.slice(math.choice.start, math.choice.end))
+      }
       const fb = node['mc:Fallback']
       const picRaw = fb?.['p:pic']
       const pic = Array.isArray(picRaw) ? picRaw[0] : picRaw
-      if (pic) return parsePicture(pic, anchor, ctx)
+      if (pic) {
+        const picture = parsePicture(pic, anchor, ctx)
+        for (const ch of choices) {
+          const frames = ch?.['p:graphicFrame']
+          const data = (Array.isArray(frames) ? frames[0] : frames)?.['a:graphic']?.[
+            'a:graphicData'
+          ]
+          const model = data?.['am3d:model3d']
+          if (!model) continue
+          const rot = model['am3d:trans']?.['am3d:rot']
+          const axis = (key: string) => Number(rot?.['@_' + key]) || 0
+          const target = ctx.model3dRels?.get(String(model['@_r:embed']))
+          picture.model3d = {
+            ...(target ? { target } : {}),
+            rot: { ax: axis('ax'), ay: axis('ay'), az: axis('az') },
+          }
+          break
+        }
+        return picture
+      }
       const spRaw = fb?.['p:sp']
       const sp2 = Array.isArray(spRaw) ? spRaw[0] : spRaw
       if (sp2) return parseSpShape(sp2, anchor, ctx)
@@ -660,8 +734,8 @@ function parseReflection(spPr: any): import('./types').ReflectionEffect | undefi
   if (!r || typeof r !== 'object') return undefined
   return {
     blurRad: intOr(r['@_blurRad'], 0),
-    startA: r['@_stA'] != null ? intOr(r['@_stA'], 100000) / 100000 : 1,
-    endPos: r['@_endPos'] != null ? intOr(r['@_endPos'], 100000) / 100000 : 1,
+    startA: percentFraction(r['@_stA']) ?? 1,
+    endPos: percentFraction(r['@_endPos']) ?? 1,
     dist: intOr(r['@_dist'], 0),
   }
 }
@@ -672,8 +746,8 @@ function parseShadow(spPr: any, ctx: ParseContext): ShadowEffect | undefined {
   if (!shdw || typeof shdw !== 'object') return undefined
   const color = resolveColorNode(shdw, ctx)
   if (!color) return undefined
-  const sx = shdw['@_sx'] != null ? intOr(shdw['@_sx'], 100000) / 100000 : undefined
-  const sy = shdw['@_sy'] != null ? intOr(shdw['@_sy'], 100000) / 100000 : undefined
+  const sx = percentFraction(shdw['@_sx'])
+  const sy = percentFraction(shdw['@_sy'])
   const kx = shdw['@_kx'] != null ? intOr(shdw['@_kx'], 0) / 60000 : undefined
   const ky = shdw['@_ky'] != null ? intOr(shdw['@_ky'], 0) / 60000 : undefined
   return {
@@ -739,13 +813,47 @@ function parseAvLst(avLst: any): Record<string, number> | undefined {
 
 // ── p:grpSp (group) ────────────────────────────────────────
 
-const GROUP_CHILD_TAGS = ['p:sp', 'p:pic', 'p:grpSp', 'p:graphicFrame', 'p:cxnSp'] as const
+const GROUP_CHILD_TAGS = ['p:sp', 'p:pic', 'p:grpSp', 'p:graphicFrame', 'p:cxnSp', 'mc:AlternateContent'] as const
+const MAX_GROUP_DEPTH = 64
+const MAX_GROUP_DESCENDANTS = 10_000
+
+interface GroupParseBudget {
+  remaining: number
+}
+
+function groupExceedsBudget(xml: string): boolean {
+  const tags = new Set<string>(GROUP_CHILD_TAGS)
+  GROUP_TAG_RE.lastIndex = 0
+  let groupDepth = 0
+  let descendants = 0
+  let match: RegExpExecArray | null
+  while ((match = GROUP_TAG_RE.exec(xml))) {
+    const tag = match[0]
+    if (tag.startsWith('<!--') || tag.startsWith('<![') || tag.startsWith('<?')) continue
+    const closing = tag.startsWith('</')
+    const self = !closing && tag.endsWith('/>')
+    const name = GROUP_NAME_RE.exec(tag)?.[1] ?? ''
+    if (closing) {
+      if (name === 'p:grpSp') groupDepth--
+      continue
+    }
+    if (name === 'p:grpSp') {
+      if (groupDepth > 0 && ++descendants > MAX_GROUP_DESCENDANTS) return true
+      if (!self && ++groupDepth > MAX_GROUP_DEPTH) return true
+      continue
+    }
+    if (groupDepth > 0 && tags.has(name) && ++descendants > MAX_GROUP_DESCENDANTS) return true
+  }
+  return false
+}
 
 function parseGroup(
   node: any,
   anchor: ByteAnchor,
   ctx: ParseContext,
   rawXml?: string,
+  depth = 0,
+  budget: GroupParseBudget = { remaining: MAX_GROUP_DESCENDANTS },
 ): GroupElement {
   const grpSpPr = node['p:grpSpPr'] ?? {}
   const xfrm = grpSpPr['a:xfrm']
@@ -769,6 +877,17 @@ function parseGroup(
         }
       : undefined
 
+  const group: GroupElement = {
+    id: uid('grp'),
+    type: 'group',
+    anchor,
+    transform,
+    name,
+    children: [],
+    ...(childOffset ? { childOffset } : {}),
+  }
+  if (depth >= MAX_GROUP_DEPTH || budget.remaining <= 0) return group
+
   // Recursively parse children. Child byte anchors are group-local (only for
   // render/editor positioning; saving still uses the whole group's originalXml:
   // if any child is dirty the whole group regenerates).
@@ -782,24 +901,18 @@ function parseGroup(
     if (!raw) continue
     const list = Array.isArray(raw) ? raw : [raw]
     list.forEach((child, i) => {
+      if (budget.remaining <= 0) return
+      budget.remaining--
       const slice = byTag[tag]?.[i]
-      const el = parseGroupChild(tag, child, childCtx, slice?.xml)
+      const el = parseGroupChild(tag, child, childCtx, slice?.xml, depth + 1, budget)
       if (el) ordered.push({ el, start: slice?.start ?? Number.MAX_SAFE_INTEGER })
     })
+    if (budget.remaining <= 0) break
   }
   // fast-xml-parser batches same-name children; the slice offsets restore document order (z-order)
   ordered.sort((a, b) => a.start - b.start)
-  const children = ordered.map((o) => o.el)
-
-  return {
-    id: uid('grp'),
-    type: 'group',
-    anchor,
-    transform,
-    name,
-    children,
-    ...(childOffset ? { childOffset } : {}),
-  }
+  group.children = ordered.map((o) => o.el)
+  return group
 }
 
 /** Parse a group child (uses the child node's own bytes as originalXml, only for regeneration positioning). */
@@ -808,12 +921,23 @@ function parseGroupChild(
   child: any,
   ctx: ParseContext,
   rawXml?: string,
+  depth = 0,
+  budget: GroupParseBudget = { remaining: MAX_GROUP_DESCENDANTS },
 ): SlideElement | null {
   // Child byte anchor: no independent byte roundtrip inside a group (whole group passes through), so use an empty anchor.
   const childAnchor: ByteAnchor = { spIndex: -1, originalXml: '', range: [0, 0] }
   if (isHiddenElement(child, tag)) return null
   let el: SlideElement | null
   switch (tag) {
+    case 'mc:AlternateContent': {
+      const branch = rawXml && mathShapeBranches(rawXml)
+      if (!branch) return null
+      const choice = Array.isArray(child['mc:Choice']) ? child['mc:Choice'][0] : child['mc:Choice']
+      const member = choice?.[branch.choice.name]
+      if (!member) return null
+      return parseGroupChild(branch.choice.name, Array.isArray(member) ? member[0] : member,
+        ctx, rawXml!.slice(branch.choice.start, branch.choice.end), depth, budget)
+    }
     case 'p:sp':
       el = parseSpShape(child, childAnchor, ctx, rawXml)
       break
@@ -821,7 +945,7 @@ function parseGroupChild(
       el = parsePicture(child, childAnchor, ctx, rawXml)
       break
     case 'p:grpSp':
-      el = parseGroup(child, childAnchor, ctx, rawXml)
+      el = parseGroup(child, childAnchor, ctx, rawXml, depth, budget)
       break
     case 'p:graphicFrame':
       el = graphicFramePassthrough(child, childAnchor, ctx)
@@ -846,8 +970,9 @@ function groupChildNvId(child: any): string | undefined {
   return undefined
 }
 
-// Same tag matching style as scan.ts (tolerates '>' inside attribute values)
-const GROUP_TAG_RE = /<\/?(?:[^<>"']|"[^"]*"|'[^']*')*>/g
+// Same tag matching style as scan.ts (tolerates '>' inside attribute values);
+// the comment alternative comes first so a comment body containing '<' is skipped whole
+const GROUP_TAG_RE = /<!--[\s\S]*?-->|<\/?(?:[^<>"']|"[^"]*"|'[^']*')*>/g
 const GROUP_NAME_RE = /^<\/?\s*([A-Za-z_][\w:.-]*)/
 
 interface GroupChildSlice {
@@ -861,7 +986,7 @@ interface GroupChildSlice {
  * Per-tag index order matches fast-xml-parser's same-name arrays; `start` restores
  * cross-tag document order. custGeom also needs source-order command parsing.
  */
-function sliceGroupChildren(xml: string): GroupChildSlice[] {
+export function sliceGroupChildren(xml: string): GroupChildSlice[] {
   const out: GroupChildSlice[] = []
   const tags = new Set<string>(GROUP_CHILD_TAGS)
   GROUP_TAG_RE.lastIndex = 0
@@ -898,7 +1023,7 @@ function sliceGroupChildren(xml: string): GroupChildSlice[] {
 
 /** Direct child fragments of a p:grpSp in document order (depth-aware: nested groups stay one slice). */
 export function sliceGroupChildXmls(grpXml: string): string[] {
-  return sliceGroupChildren(grpXml).map((s) => s.xml)
+  return sliceGroupChildren(grpXml).filter(s => s.name !== 'mc:AlternateContent' || mathShapeBranches(s.xml)).map(s => s.xml)
 }
 
 // ── p:pic (picture) ──────────────────────────────────────────────────
@@ -974,7 +1099,7 @@ function parsePicture(
   const softEdgeRad = spPr['a:effectLst']?.['a:softEdge']?.['@_rad']
   const alphaAmt = blip?.['a:alphaModFix']?.['@_amt']
   const opacity =
-    alphaAmt != null ? Math.max(0, Math.min(1, parseInt(alphaAmt, 10) / 100000)) : undefined
+    alphaAmt != null ? Math.max(0, Math.min(1, percentFraction(alphaAmt) ?? 1)) : undefined
   const stroke = parseStroke(spPr, ctx)
   const shadow = parseShadow(spPr, ctx)
   const glow = parseGlow(spPr, ctx)
@@ -984,7 +1109,8 @@ function parsePicture(
   const duotone = parseDuotone(blip, ctx)
   const clrChange = parseClrChange(blip, ctx)
   const lum = parseLum(blip)
-  // Audio/video: a:videoFile/a:audioFile under p:nvPr; blipFill is the poster frame
+  // Audio/video: a:videoFile/a:audioFile under p:nvPr; blipFill is the poster frame.
+  // p14-only media (extLst p14:media r:embed, no legacy tag) resolves the same way.
   const nvPr = node['p:nvPicPr']?.['p:nvPr']
   const avNode = nvPr?.['a:videoFile'] ?? nvPr?.['a:audioFile']
   let media: PictureElement['media']
@@ -995,6 +1121,15 @@ function parsePicture(
     media = {
       kind,
       ...(rel ? { target: rel.target, ...(rel.external ? { external: true } : {}) } : {}),
+    }
+  } else {
+    const extRaw = nvPr?.['p:extLst']?.['p:ext']
+    const exts = Array.isArray(extRaw) ? extRaw : extRaw ? [extRaw] : []
+    const embed = exts.map((e: any) => e?.['p14:media']?.['@_r:embed']).find((v: any) => v != null)
+    const rel = embed != null ? ctx.avRels?.get(String(embed)) : undefined
+    if (rel) {
+      const kind = /\.(mp3|wav|m4a|aac|ogg|flac|wma)$/i.test(rel.target) ? 'audio' : 'video'
+      media = { kind, target: rel.target, ...(rel.external ? { external: true } : {}) }
     }
   }
   return {
@@ -1028,7 +1163,7 @@ function parsePicture(
 /** <a:srcRect l/t/r/b> (1/1000 %) → 0..1 fractions; all zero → undefined. */
 function parseSrcRect(sr: any): PictureElement['srcRect'] | undefined {
   if (!sr || typeof sr !== 'object') return undefined
-  const f = (k: string) => intOr(sr[`@_${k}`], 0) / 100000
+  const f = (k: string) => percentFraction(sr[`@_${k}`]) ?? 0
   const rect = { l: f('l'), t: f('t'), r: f('r'), b: f('b') }
   if (!rect.l && !rect.t && !rect.r && !rect.b) return undefined
   return rect
@@ -2662,6 +2797,13 @@ function findDescendantPic(node: any, depth = 0): any | undefined {
 
 // ── Table (a:tbl) ───────────────────────────────────────────────────
 
+/** xsd:boolean attributes: PowerPoint writes "1", third-party writers emit
+ *  "true"/"True" — both must enable table flags and merges. */
+const xsdBool = (v: unknown): boolean => {
+  const s = String(v ?? '').toLowerCase()
+  return s === '1' || s === 'true'
+}
+
 function parseTable(
   node: any,
   tbl: any,
@@ -2692,12 +2834,12 @@ function parseTable(
     if (!bgFill && phClr) bgFill = { type: 'solid', color: phClr }
   }
   const flags: TableStyleFlags = {
-    firstRow: tblPr['@_firstRow'] === '1',
-    lastRow: tblPr['@_lastRow'] === '1',
-    firstCol: tblPr['@_firstCol'] === '1',
-    lastCol: tblPr['@_lastCol'] === '1',
-    bandRow: tblPr['@_bandRow'] === '1',
-    bandCol: tblPr['@_bandCol'] === '1',
+    firstRow: xsdBool(tblPr['@_firstRow']),
+    lastRow: xsdBool(tblPr['@_lastRow']),
+    firstCol: xsdBool(tblPr['@_firstCol']),
+    lastCol: xsdBool(tblPr['@_lastCol']),
+    bandRow: xsdBool(tblPr['@_bandRow']),
+    bandCol: xsdBool(tblPr['@_bandCol']),
   }
 
   const nRows = trs.length
@@ -2709,7 +2851,7 @@ function parseTable(
     const gridCols = tableRowGridCols(
       tcs.map((tc) => ({
         gridSpan: tc['@_gridSpan'] ? parseInt(tc['@_gridSpan'], 10) || 1 : 1,
-        merged: tc['@_hMerge'] === '1' || tc['@_vMerge'] === '1',
+        merged: xsdBool(tc['@_hMerge']) || xsdBool(tc['@_vMerge']),
       })),
     )
     return tcs.map((tc, i) => {
@@ -2729,8 +2871,9 @@ function parseTable(
     colWidths,
     rowHeights,
     rows,
-    styleFlags: { firstRow: flags.firstRow, bandRow: flags.bandRow },
-    ...(tblPr['@_rtl'] === '1' || tblPr['@_rtl'] === 'true' ? { rtl: true } : {}),
+    styleFlags: flags,
+    ...(typeof styleId === 'string' ? { styleId } : {}),
+    ...(xsdBool(tblPr['@_rtl']) ? { rtl: true } : {}),
     ...(bgFill && bgFill.type !== 'none' ? { bgFill } : {}),
   }
 }
@@ -2801,7 +2944,7 @@ function parseTableCell(
   const rowSpan = tc['@_rowSpan'] ? parseInt(tc['@_rowSpan'], 10) : undefined
   if (gridSpan && gridSpan > 1) cell.gridSpan = gridSpan
   if (rowSpan && rowSpan > 1) cell.rowSpan = rowSpan
-  if (tc['@_hMerge'] === '1' || tc['@_vMerge'] === '1') cell.merged = true
+  if (xsdBool(tc['@_hMerge']) || xsdBool(tc['@_vMerge'])) cell.merged = true
 
   return cell
 }
@@ -2848,8 +2991,7 @@ function parseLum(blipNode: any): { bright: number; contrast: number } | undefin
   const lum = blipNode?.['a:lum']
   if (lum === undefined) return undefined
   const attrs = lum && typeof lum === 'object' ? lum : {}
-  const pct = (v: unknown) =>
-    Math.max(-1, Math.min(1, (v != null ? parseInt(String(v), 10) || 0 : 0) / 100000))
+  const pct = (v: unknown) => Math.max(-1, Math.min(1, percentFraction(v) ?? 0))
   const bright = pct(attrs['@_bright'])
   const contrast = pct(attrs['@_contrast'])
   if (!bright && !contrast) return undefined
@@ -2919,12 +3061,12 @@ function parseFill(spPr: any, ctx: ParseContext): Fill | undefined {
     if (mediaRef) {
       const alphaAmt = blip['a:blip']?.['a:alphaModFix']?.['@_amt']
       const alpha =
-        alphaAmt != null ? Math.max(0, Math.min(1, parseInt(alphaAmt, 10) / 100000)) : undefined
+        alphaAmt != null ? Math.max(0, Math.min(1, percentFraction(alphaAmt) ?? 1)) : undefined
       const duotone = parseDuotone(blip['a:blip'], ctx)
       const clrChange = parseClrChange(blip['a:blip'], ctx)
       const lum = parseLum(blip['a:blip'])
       const fr = blip['a:stretch']?.['a:fillRect']
-      const pct = (v: unknown) => (v != null ? (parseInt(String(v), 10) || 0) / 100000 : 0)
+      const pct = (v: unknown) => percentFraction(v) ?? 0
       const fillRect =
         fr && (fr['@_l'] != null || fr['@_t'] != null || fr['@_r'] != null || fr['@_b'] != null)
           ? { l: pct(fr['@_l']), t: pct(fr['@_t']), r: pct(fr['@_r']), b: pct(fr['@_b']) }
@@ -2937,8 +3079,8 @@ function parseFill(spPr: any, ctx: ParseContext): Fill | undefined {
           ? {
               tx: intOr(tlAttrs['@_tx'], 0),
               ty: intOr(tlAttrs['@_ty'], 0),
-              sx: intOr(tlAttrs['@_sx'], 100000) / 100000,
-              sy: intOr(tlAttrs['@_sy'], 100000) / 100000,
+              sx: percentFraction(tlAttrs['@_sx']) ?? 1,
+              sy: percentFraction(tlAttrs['@_sy']) ?? 1,
               algn: String(tlAttrs['@_algn'] ?? 'tl'),
             }
           : undefined
@@ -2972,7 +3114,7 @@ function parseGradFill(grad: any, ctx: ParseContext): Fill | undefined {
   const list = gsLst ? (Array.isArray(gsLst) ? gsLst : [gsLst]) : []
   const stops = list
     .map((gs: any) => {
-      const pos = (parseInt(gs['@_pos'], 10) || 0) / 100000 // 0..100000 → 0..1
+      const pos = percentFraction(gs['@_pos']) ?? 0 // 0..100000 → 0..1
       const color = resolveColorNode(gs, ctx)
       return color ? { pos, color } : null
     })
@@ -2989,7 +3131,7 @@ function parseGradFill(grad: any, ctx: ParseContext): Fill | undefined {
   const scaled = lin != null && (lin['@_scaled'] === '1' || lin['@_scaled'] === 'true')
   const ftr = grad['a:path']?.['a:fillToRect']
   // Omitted fillToRect attributes default to 0 (whole tile rect), not to a centered inset
-  const frac = (v: unknown) => (v != null ? (parseInt(String(v), 10) || 0) / 100000 : 0)
+  const frac = (v: unknown) => percentFraction(v) ?? 0
   return {
     type: 'gradient',
     stops,
@@ -3090,8 +3232,8 @@ function parseTextBody(
   const naf = bodyPr['a:normAutofit']
   const nafAttr = (k: string): number | undefined => {
     const v = naf && typeof naf === 'object' ? naf[k] : undefined
-    const n = v != null ? parseInt(String(v), 10) : NaN
-    return Number.isFinite(n) && n > 0 ? n / 100000 : undefined
+    const n = percentFraction(v)
+    return n != null && n > 0 ? n : undefined
   }
   const fontScale = nafAttr('@_fontScale')
   const lnSpcReduction = nafAttr('@_lnSpcReduction')
@@ -3164,7 +3306,8 @@ function parseTextBody(
 /** <a:spcPct val="150000"/> → 150 (%). */
 function spcPct(node: any): number | undefined {
   const v = node?.['a:spcPct']?.['@_val']
-  return v != null ? (parseInt(v, 10) || 0) / 1000 : undefined
+  const ratio = percentFraction(v)
+  return ratio == null ? undefined : ratio * 100
 }
 
 /** <a:spcPts val="2400"/> → 24 (pt). */
@@ -3187,7 +3330,11 @@ function parseParagraph(
   }
   const level = pPr['@_lvl'] ? parseInt(pPr['@_lvl'], 10) : undefined
   // Inherited default style for this level (shape lstStyle → layout ph → master ph → master txStyles)
-  const dflt = mergeTextStyleChain(chain, level ?? 0)
+  const dflt = mergeTextStyleChain(chain, level ?? 0) ?? {}
+  const defaultLang = pPr['a:defRPr']?.['@_lang']
+  const defaultAltLang = pPr['a:defRPr']?.['@_altLang']
+  const paragraphLanguage = lineBreakLanguage(defaultLang, defaultAltLang)
+  if (paragraphLanguage) dflt.eaLang = paragraphLanguage
   const runsRaw = p['a:r'] ? (Array.isArray(p['a:r']) ? p['a:r'] : [p['a:r']]) : []
   const runs: TextRun[] = runsRaw.map((r: any) => {
     const run = parseRun(r, ctx, dflt)
@@ -3244,8 +3391,8 @@ function parseParagraph(
     }
     if (pPr['a:buFont']?.['@_typeface']) bullet.font = String(pPr['a:buFont']['@_typeface'])
     if (pPr['a:buSzPct']?.['@_val']) {
-      const v = parseInt(pPr['a:buSzPct']['@_val'], 10)
-      if (Number.isFinite(v)) bullet.sizePct = v / 1000
+      const ratio = percentFraction(pPr['a:buSzPct']['@_val'])
+      if (ratio != null) bullet.sizePct = ratio * 100
     }
   }
 
@@ -3300,6 +3447,11 @@ function parseParagraph(
   return {
     runs,
     align: pPr['@_algn'] ? alignMap[pPr['@_algn']] : dflt?.align,
+    ...(defaultLang != null ? { defaultLang: String(defaultLang) } : {}),
+    ...(defaultAltLang != null ? { defaultAltLang: String(defaultAltLang) } : {}),
+    ...(pPr['@_eaLnBrk'] != null ? { eaLnBrk: xsdBool(pPr['@_eaLnBrk']) } : {}),
+    ...(pPr['@_latinLnBrk'] != null ? { latinLnBrk: xsdBool(pPr['@_latinLnBrk']) } : {}),
+    ...(pPr['@_hangingPunct'] != null ? { hangingPunct: xsdBool(pPr['@_hangingPunct']) } : {}),
     ...(rtl != null ? { rtl } : {}),
     level,
     pPrExplicit,
@@ -3380,7 +3532,6 @@ function parseRun(r: any, ctx: ParseContext, dflt?: LevelTextStyle): TextRun {
   const highlight = highlightNode ? resolveColorNode(highlightNode, ctx) : undefined
   // Font: run explicit (incl. +mj/+mn theme refs) → inherited default → theme font
   const latin = resolveFontRef(rPr['a:latin']?.['@_typeface'], ctx.theme) ?? dflt?.latinFont
-  const ea = resolveFontRef(rPr['a:ea']?.['@_typeface'], ctx.theme) ?? dflt?.eaFont
   const cs = resolveFontRef(rPr['a:cs']?.['@_typeface'], ctx.theme) ?? dflt?.csFont
   const sym = resolveFontRef(rPr['a:sym']?.['@_typeface'], ctx.theme)
   // Symbol-slot characters (Wingdings dots/checkmarks stored as U+F0xx PUA) draw with a:sym,
@@ -3396,15 +3547,9 @@ function parseRun(r: any, ctx: ParseContext, dflt?: LevelTextStyle): TextRun {
     134: 'sc', // GB2312
     136: 'tc', // CHINESEBIG5
   }
-  const langScript = (tag: unknown): 'ja' | 'ko' | 'sc' | 'tc' | undefined => {
-    const t = String(tag ?? '').toLowerCase()
-    if (t.startsWith('ja')) return 'ja'
-    if (t.startsWith('ko')) return 'ko'
-    if (/^zh(-(tw|hk|mo|hant))/.test(t)) return 'tc'
-    if (t.startsWith('zh')) return 'sc'
-    return undefined
-  }
-  const runLangScript = langScript(rPr['@_altLang']) ?? langScript(rPr['@_lang'])
+  const runLangScript =
+    eastAsianScriptOfLang(rPr['@_altLang']) ?? eastAsianScriptOfLang(rPr['@_lang'])
+  const eaLang = lineBreakLanguage(rPr['@_lang'], rPr['@_altLang']) ?? dflt?.eaLang
   const charsetOf = (bucket: string): ('ja' | 'ko' | 'sc' | 'tc') | undefined => {
     if (runLangScript) return runLangScript
     if (rPr[bucket]?.['@_typeface'] == null) return undefined
@@ -3413,6 +3558,16 @@ function parseRun(r: any, ctx: ParseContext, dflt?: LevelTextStyle): TextRun {
     const n = parseInt(String(v), 10)
     return Number.isFinite(n) ? CHARSET_SCRIPT[n & 0xff] : undefined
   }
+  const eaScript =
+    charsetOf('a:ea') ??
+    (/\p{Script=Hiragana}|\p{Script=Katakana}/u.test(text)
+      ? 'ja'
+      : /\p{Script=Hangul}/u.test(text)
+        ? 'ko'
+        : CJK_RE.test(text)
+          ? 'sc'
+          : undefined)
+  const ea = resolveFontRef(rPr['a:ea']?.['@_typeface'] ?? dflt?.eaFont, ctx.theme, eaScript)
   // Pick the bucket by script: complex script → a:cs, CJK → a:ea, otherwise → a:latin; fall back through buckets when missing
   const csPair = cs != null ? { f: cs, cset: charsetOf('a:cs') } : undefined
   const eaPair = ea != null ? { f: ea, cset: charsetOf('a:ea') } : undefined
@@ -3455,8 +3610,12 @@ function parseRun(r: any, ctx: ParseContext, dflt?: LevelTextStyle): TextRun {
   const csRaw = rPr['a:cs']?.['@_typeface']
   // Linked runs underline by default (PowerPoint hlink styling) unless u is explicit
   const linkUnderline = hlinkTarget != null && uAttr === undefined
+  const ownFontSize = hundredthsOfPoint(rPr['@_sz'])
+  const ownLetterSpacing = hundredthsOfPoint(rPr['@_spc'])
+  const rawMath = ctx.mathBlocks?.[Number(r['@_tf:equationIndex'])]
   return {
     text,
+    ...(rawMath ? { rawXml: rawMath, originalMathText: text } : {}),
     bold: bAttr != null ? bAttr === '1' || bAttr === 'true' : !!dflt?.bold,
     ...(bAttr == null ? { boldImplicit: true } : {}),
     italic: iAttr != null ? iAttr === '1' || iAttr === 'true' : !!dflt?.italic,
@@ -3472,15 +3631,18 @@ function parseRun(r: any, ctx: ParseContext, dflt?: LevelTextStyle): TextRun {
     ...(linkUnderline ? { underlineImplicit: true } : {}),
     ...(hasStrike ? { strike: true, strikeStyle: String(strikeAttr) } : {}),
     ...(strikeAttr === 'noStrike' ? { strikeExplicitNone: true } : {}),
+    ...(eaLang ? { eaLang } : {}),
+    ...(rPr['@_lang'] != null ? { lang: String(rPr['@_lang']) } : {}),
+    ...(rPr['@_altLang'] != null ? { altLang: String(rPr['@_altLang']) } : {}),
     ...(latinRaw ? { latinFont: String(latinRaw) } : {}),
     ...(eaRaw ? { eaFont: String(eaRaw) } : {}),
     ...(csRaw ? { csFont: String(csRaw) } : {}),
     ...(!latinRaw && !eaRaw ? { fontImplicit: true } : {}),
-    fontSize: rPr['@_sz'] ? parseInt(rPr['@_sz'], 10) / 100 : dflt?.fontSize,
-    ...(rPr['@_sz'] ? {} : { fontSizeImplicit: true }),
-    ...(rPr['@_spc'] ? { letterSpacing: parseInt(rPr['@_spc'], 10) / 100 } : {}),
+    fontSize: ownFontSize ?? dflt?.fontSize,
+    ...(ownFontSize != null ? {} : { fontSizeImplicit: true }),
+    ...(ownLetterSpacing != null ? { letterSpacing: ownLetterSpacing } : {}),
     ...(rPr['@_kern'] != null ? { kern: (parseInt(rPr['@_kern'], 10) || 0) / 100 } : {}),
-    ...(rPr['@_baseline'] ? { baseline: parseInt(rPr['@_baseline'], 10) / 1000 } : {}),
+    ...(rPr['@_baseline'] ? { baseline: (percentFraction(rPr['@_baseline']) ?? 0) * 100 } : {}),
     fontFamily,
     ...(fontScriptHint != null ? { fontScriptHint } : {}),
     color,
@@ -3575,6 +3737,11 @@ function substituteSlideNum(el: SlideElement, num: number): void {
       if (r.field === 'slidenum') r.text = String(num)
     }
   }
+}
+
+function hundredthsOfPoint(value: unknown): number | undefined {
+  const number = Number.parseInt(String(value), 10)
+  return Number.isFinite(number) ? number / 100 : undefined
 }
 
 function intOr(v: any, dflt: number): number {

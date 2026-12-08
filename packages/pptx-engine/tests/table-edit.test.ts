@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors.
 import { describe, it, expect } from 'vitest'
 import { patchTableStyleXml, ensureTableStyleXml, TABLE_STYLE_PRESETS } from '../src/table-edit'
 import { resolveTableStyle } from '../src/table-style'
@@ -14,6 +15,40 @@ const MINIMAL_TABLE_XML =
   '</a:tbl></a:graphicData></a:graphic></p:graphicFrame>'
 
 describe('patchTableStyleXml', () => {
+  it('changes the selected native table style without touching cell overrides or extension data', () => {
+    const styleId = '{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}'
+    const tag = `<a:tableStyleId>${styleId}</a:tableStyleId>`
+    const ext = '<a:extLst><a:ext uri="custom"><a:tableStyleId>vendor</a:tableStyleId></a:ext></a:extLst>'
+    const fill = '<a:solidFill><a:srgbClr val="00AAFF"/></a:solidFill>'
+    for (const [before, after] of [
+      ['<a:tblPr firstRow="1"/>', `<a:tblPr firstRow="1">${tag}</a:tblPr>`],
+      [`<a:tblPr>${fill}${ext}</a:tblPr>`, `<a:tblPr>${fill}${tag}${ext}</a:tblPr>`],
+      [`<a:tblPr>${fill}<a:tableStyle styleName="Local"/>${ext}</a:tblPr>`, `<a:tblPr>${fill}${tag}${ext}</a:tblPr>`],
+      [`<a:tblPr><a:tableStyleId>old</a:tableStyleId>${ext}</a:tblPr>`, `<a:tblPr>${tag}${ext}</a:tblPr>`],
+    ]) {
+      const table = MINIMAL_TABLE_XML.replace(/<a:tblPr\b.*?<\/a:tblPr>/, before!)
+      expect(patchTableStyleXml(table, { styleId })).toBe(table.replace(before!, after!))
+    }
+  })
+
+  it('applies a preset to the outer table with a paired property record and a nested empty record', () => {
+    const nested = '<a:tbl><a:tblPr/><a:tblGrid/></a:tbl>'
+    const table = MINIMAL_TABLE_XML.replace('</a:tc>', nested + '</a:tc>')
+    const preset = TABLE_STYLE_PRESETS.zebraBlue!
+    const updated = patchTableStyleXml(table, { tblPrXml: preset.tblPrXml })
+    expect(updated).toContain('<a:tbl>' + preset.tblPrXml)
+    expect(updated).toContain(nested)
+  })
+
+  it('retains imported direction when restyling and removes flags with single-quoted values', () => {
+    const table = MINIMAL_TABLE_XML.replace(/<a:tblPr\b[^>]*>.*?<\/a:tblPr>/,
+      "<a:tblPr rtl = 'true' firstRow='1'/>")
+    const preset = TABLE_STYLE_PRESETS.zebraGray!
+    expect(patchTableStyleXml(table, { tblPrXml: preset.tblPrXml })).toContain('<a:tblPr rtl="1"')
+    const updated = patchTableStyleXml(table, { rtl: false, firstRow: true })
+    expect(updated).toContain('<a:tblPr firstRow="1"></a:tblPr>')
+  })
+
   it('replaces the whole tblPr block (preset style)', () => {
     const preset = TABLE_STYLE_PRESETS['zebraBlue']!
     const result = patchTableStyleXml(MINIMAL_TABLE_XML, { tblPrXml: preset.tblPrXml })
@@ -159,6 +194,41 @@ describe('patchTableStyleXml', () => {
     expect(result).toContain('111111')
     expect(result).not.toContain('222222')
     expect((result.match(/<a:noFill\/>/g) ?? []).length).toBe(1)
+  })
+
+  it('cells scope: a nested table inside the shaded cell survives intact', () => {
+    // Outer cell carries a self-closing <a:tcPr/> and then a nested <a:tbl> whose
+    // cell has its own paired <a:tcPr> with a fill. A paired-first <a:tcPr> pattern
+    // lets [^>]* swallow the '/' of <a:tcPr/>, then runs the lazy body on to the
+    // NESTED </a:tcPr>: the outer cell's <a:txBody>/<a:tbl> get absorbed into the
+    // match and rewritten, leaving unbalanced tcPr tags and the nested fill gone.
+    const xml =
+      '<a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="1828800"/></a:tblGrid>' +
+      '<a:tr h="914400"><a:tc>' +
+      '<a:txBody><a:bodyPr/><a:p/></a:txBody><a:tcPr/>' +
+      '<a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="914400"/></a:tblGrid>' +
+      '<a:tr h="457200"><a:tc><a:txBody><a:bodyPr/><a:p/></a:txBody>' +
+      '<a:tcPr><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></a:tcPr>' +
+      '</a:tc></a:tr></a:tbl>' +
+      '</a:tc></a:tr></a:tbl>'
+
+    const result = patchTableStyleXml(xml, {
+      shadingColor: '#AABBCC',
+      cells: [{ row: 0, col: 0 }],
+    })
+
+    // Tags stay balanced: the nested cell's own <a:tcPr> is still closed
+    expect((result.match(/<a:tcPr[\s/>]/g) ?? []).length).toBe(2)
+    expect((result.match(/<\/a:tcPr>/g) ?? []).length).toBe(2)
+    // The outer cell's fill is applied...
+    expect(result).toContain('<a:srgbClr val="AABBCC"/>')
+    // ...and the nested cell keeps its own fill, tcPr and the surrounding table markup
+    expect(result).toContain('<a:srgbClr val="00FF00"/>')
+    expect(result.match(/<a:tbl>/g)).toHaveLength(2)
+    expect(result).toContain('<a:gridCol w="914400"/>')
+    // Every cell element is still properly closed
+    expect((result.match(/<a:tc>/g) ?? []).length).toBe(2)
+    expect((result.match(/<\/a:tc>/g) ?? []).length).toBe(2)
   })
 
   it('all 8 preset styles have valid tblPrXml', () => {

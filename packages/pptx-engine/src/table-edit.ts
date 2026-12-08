@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors.
 /**
  * Table style editing — surgically patches <a:tblPr> style attributes
  * (firstRow/bandRow/tableStyleId) and each cell's <a:tcPr> fill/borders.
@@ -7,16 +8,22 @@
  * intact. Tables are "modeled" in this app (not passthrough), so editing is allowed.
  */
 import type { Slide } from './types'
-import { escapeXmlAttr } from './xml-utils'
+import { escapeXmlAttr, topLevelChildren } from './xml-utils'
 
 /** Table style edit parameters used by host adapters. */
 export interface TableStyleEdit {
   /** Whole-block tblPr XML replacement applied directly (used for styleName presets) */
   tblPrXml?: string
+  /** A built-in or already embedded DrawingML table style. */
+  styleId?: string
   /** Change only the firstRow flag */
   firstRow?: boolean
   /** Change only the bandRow flag */
   bandRow?: boolean
+  lastRow?: boolean
+  firstCol?: boolean
+  lastCol?: boolean
+  bandCol?: boolean
   /** Right-to-left table (tblPr rtl: mirrored grid); false removes the attribute */
   rtl?: boolean
   /** Shading color #RRGGBB or 'none' (<a:solidFill> / <a:noFill> per tc) */
@@ -181,6 +188,8 @@ export function ensureTableStyleXml(
   return xml.replace('</a:tblStyleLst>', `${styleDefXml}</a:tblStyleLst>`)
 }
 
+const regionFlags = ['firstRow', 'lastRow', 'firstCol', 'lastCol', 'bandRow', 'bandCol', 'rtl'] as const
+
 /**
  * Surgically patch a table element's originalXml (graphicFrame fragment), applying
  * the style edit. Returns the patched XML; the caller writes it back to
@@ -189,35 +198,58 @@ export function ensureTableStyleXml(
 export function patchTableStyleXml(originalXml: string, edit: TableStyleEdit): string {
   let xml = originalXml
 
-  // ── 1. Replace <a:tblPr> ──────────────────────────────────────────
-  if (edit.tblPrXml !== undefined) {
-    // Whole-block replacement. Presets carry their own firstRow/bandRow but never rtl —
-    // table direction is orthogonal state and survives a style change (PowerPoint behavior)
-    let next = edit.tblPrXml
-    const rtl = /<a:tblPr[^>]*\srtl="([^"]*)"/.exec(xml)?.[1]
-    if ((rtl === '1' || rtl === 'true') && !/\srtl="/.test(next)) {
-      next = next.replace(/^<a:tblPr/, '<a:tblPr rtl="1"')
-    }
-    xml = replaceTblPr(xml, next)
-  } else if (edit.firstRow !== undefined || edit.bandRow !== undefined || edit.rtl !== undefined) {
-    // Change only the flags, keeping the rest (styleId etc.)
-    const tblPrMatch = /<a:tblPr(\s[^>]*)?(\/?>)/s.exec(xml)
-    if (tblPrMatch) {
-      // With attributes present the greedy [^>]* swallows a trailing "/" into group 1,
-      // so self-closing must be detected on the whole tag and the slash stripped
-      const selfClosing = tblPrMatch[0].endsWith('/>')
-      let attrs = (tblPrMatch[1] ?? '').replace(/\/\s*$/, '')
-      if (edit.firstRow !== undefined)
-        attrs = setAttr(attrs, 'firstRow', edit.firstRow ? '1' : undefined)
-      if (edit.bandRow !== undefined)
-        attrs = setAttr(attrs, 'bandRow', edit.bandRow ? '1' : undefined)
-      if (edit.rtl !== undefined) attrs = setAttr(attrs, 'rtl', edit.rtl ? '1' : undefined)
-      // Self-closing expands into <a:tblPr...></a:tblPr>
+  // tblPr, when present, is the first child of this table. A nested table owns its own record.
+  const table = /<a:tbl(?=[\s>])[^>]*>/.exec(xml)
+  if (
+    table &&
+    (edit.tblPrXml !== undefined ||
+      edit.styleId !== undefined ||
+      regionFlags.some(key => edit[key] !== undefined))
+  ) {
+    const start = table.index + table[0].length
+    const body = xml.slice(start)
+    const properties = /^((?:\s|<!--[\s\S]*?-->)*)<a:tblPr\b([^>]*?)(\/\s*>|>)/.exec(body)
+    const offset = start + (properties?.[1]?.length ?? 0)
+    const openingEnd = start + (properties?.[0].length ?? 0)
+    const paired = properties?.[3] === '>'
+    const attrs = properties?.[2] ?? ''
+    if (edit.tblPrXml !== undefined) {
+      const closing = paired ? xml.indexOf('</a:tblPr>', openingEnd) : -1
+      if (!paired || closing !== -1) {
+        const end = paired ? closing + '</a:tblPr>'.length : openingEnd
+        const preserveRtl =
+          /\srtl\s*=\s*(["'])(1|true)\1/.test(attrs) && !/\srtl\s*=/.test(edit.tblPrXml)
+        const preset = preserveRtl
+          ? edit.tblPrXml.replace(/^<a:tblPr/, '<a:tblPr rtl="1"')
+          : edit.tblPrXml
+        xml = xml.slice(0, offset) + preset + xml.slice(end)
+      }
+    } else {
+      let flags = attrs
+      for (const key of regionFlags) {
+        if (edit[key] !== undefined) flags = setAttr(flags, key, edit[key] ? '1' : undefined)
+      }
+      let styleXml = ''
+      let tail = openingEnd
+      if (edit.styleId !== undefined) {
+        const children = paired ? topLevelChildren(xml, openingEnd, xml.length) : []
+        const style = children.find((c) => c.name === 'a:tableStyleId' || c.name === 'a:tableStyle')
+        const at =
+          style?.start ??
+          children.find((c) => c.name === 'a:extLst')?.start ??
+          children.at(-1)?.end ??
+          openingEnd
+        styleXml =
+          xml.slice(openingEnd, at) +
+          `<a:tableStyleId>${escapeXmlAttr(edit.styleId)}</a:tableStyleId>`
+        tail = style?.end ?? at
+      }
       xml =
-        xml.slice(0, tblPrMatch.index) +
-        `<a:tblPr${attrs}>` +
-        (selfClosing ? '</a:tblPr>' : '') +
-        xml.slice(tblPrMatch.index + tblPrMatch[0].length)
+        xml.slice(0, offset) +
+        `<a:tblPr${flags}>` +
+        styleXml +
+        (paired ? '' : '</a:tblPr>') +
+        xml.slice(tail)
     }
   }
 
@@ -233,28 +265,9 @@ export function patchTableStyleXml(originalXml: string, edit: TableStyleEdit): s
   return xml
 }
 
-/** Replace <a:tblPr>…</a:tblPr> (or its self-closing form) in the XML with a new value. */
-function replaceTblPr(xml: string, newTblPr: string): string {
-  // Self-closing
-  const sc = /<a:tblPr[^>]*\/>/.exec(xml)
-  if (sc) return xml.slice(0, sc.index) + newTblPr + xml.slice(sc.index + sc[0].length)
-  // Open/close tag pair
-  const open = xml.indexOf('<a:tblPr')
-  if (open < 0) {
-    // No tblPr: insert right after <a:tbl>
-    const tbl = xml.indexOf('<a:tbl>')
-    if (tbl >= 0)
-      return xml.slice(0, tbl + '<a:tbl>'.length) + newTblPr + xml.slice(tbl + '<a:tbl>'.length)
-    return xml
-  }
-  const close = xml.indexOf('</a:tblPr>', open)
-  if (close < 0) return xml
-  return xml.slice(0, open) + newTblPr + xml.slice(close + '</a:tblPr>'.length)
-}
-
 /** Set or remove key="value" in an XML attribute string (remove: value=undefined). */
 function setAttr(attrs: string, key: string, value: string | undefined): string {
-  const re = new RegExp(`\\s${key}="[^"]*"`)
+  const re = new RegExp(`\\s${key}\\s*=\\s*(?:"[^"]*"|'[^']*')`)
   const cleaned = attrs.replace(re, '')
   if (value === undefined) return cleaned
   return `${cleaned} ${key}="${escapeXmlAttr(value)}"`
@@ -382,10 +395,14 @@ function patchCellsTcPr(xml: string, edit: TableStyleEdit): string {
     const tc = nthSpan(xml, 'a:tc', col, tr.start, tr.end)
     if (!tc) continue
     let tcXml = xml.slice(tc.start, tc.end)
-    const m = /<a:tcPr([^>]*)>(.*?)<\/a:tcPr>|<a:tcPr([^>]*)\/>/s.exec(tcXml)
+    // Self-closing form first, for the same reason as patchAllTcPr above: in the
+    // paired form [^>]* also accepts the '/' of <a:tcPr/>, so the lazy body would run
+    // on to the next </a:tcPr> — the one belonging to a nested table's cell — and the
+    // outer cell's <a:txBody>/<a:tbl> would be swallowed and rewritten.
+    const m = /<a:tcPr([^>]*)\/>|<a:tcPr([^>]*)>(.*?)<\/a:tcPr>/s.exec(tcXml)
     if (m) {
-      const inner = applyTcPrEdit(m[2] ?? '', edit)
-      const attrs = m[1] ?? m[3] ?? ''
+      const inner = applyTcPrEdit(m[3] ?? '', edit)
+      const attrs = m[1] ?? m[2] ?? ''
       tcXml =
         tcXml.slice(0, m.index) +
         `<a:tcPr${attrs}>${inner}</a:tcPr>` +

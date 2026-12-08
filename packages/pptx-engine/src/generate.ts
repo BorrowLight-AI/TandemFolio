@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors.
 /**
  * Phase 3.3 element-level patch generation — regenerating OOXML fragments for
  * dirty elements.
@@ -10,11 +11,14 @@
  *     (b/i/u/sz + solidFill color).
  *   - Untouched bytes (bodyPr/spPr/geometry/placeholder attributes…) are kept verbatim.
  *
- * If the model's run count doesn't match the original XML's <a:r> count (runs
- * added/removed / paragraph structure changed), fall back to the
- * "rebuild txBody per paragraph" path (still keeping outer bytes like spPr where
- * possible). The Phase 3 editor uses the former (lossless) when only text and
- * formatting change without structural edits; structural changes use the latter.
+ * If the model's run count doesn't match the original XML's <a:r> count, or any
+ * paragraph's run count differs (runs added/removed / paragraph structure
+ * changed), fall back to the "rebuild txBody per paragraph" path (still keeping
+ * outer bytes like spPr where possible). A text edit whose traced paragraph/run
+ * moved (element.textMoved) also rebuilds: the in-place patch would keep the
+ * attributes of the old run now at that position. The Phase 3 editor uses the
+ * former (lossless) when only text and formatting change in place; structural or
+ * reordered edits use the latter.
  */
 import type {
   SlideElement,
@@ -25,7 +29,12 @@ import type {
   Transform,
   PPrDirty,
 } from './types'
-import { escapeXmlText, escapeXmlAttr } from './xml-utils'
+import { escapeXmlText, escapeXmlAttr, topLevelChildren } from './xml-utils'
+
+function fontSizeAttribute(points: number): string {
+  const size = Number.isFinite(points) ? Math.max(1, Math.min(4000, points)) : 1
+  return String(Math.round(size * 100))
+}
 
 /**
  * In-place patch of a text/shape element's original XML.
@@ -33,15 +42,36 @@ import { escapeXmlText, escapeXmlAttr } from './xml-utils'
  */
 export function patchTextElementXml(el: TextElement, originalXml: string): string {
   if (!el.text || !el.text.paragraphs.length) return originalXml
+  // The in-place patch writes each run into the old run at the same position; when a
+  // traced paragraph/run moved, that position holds another run's attributes, so the
+  // model's own paragraphs are rebuilt from their traced runs instead.
+  if (el.textMoved) return rebuildTxBody(el, originalXml)
 
+  const modelParagraphs = el.text.paragraphs
   // Collect all model runs (flattened across paragraphs, incl. "\n" soft-break sentinels),
   // one-to-one with the original XML's <a:r>/<a:br> sequence (parse rewrites <a:br/>
   // as a sentinel run, order preserved)
-  const modelRuns: TextRun[] = el.text.paragraphs.flatMap((p) => p.runs)
+  const modelRuns: TextRun[] = modelParagraphs.flatMap((p) => p.runs)
   const runSpans = findRunSpans(originalXml)
+
+  // The flattened count can line up while the paragraph layout differs (4 one-run
+  // paragraphs vs 2 two-run paragraphs = 4 runs either way); each model run must stay in
+  // its own original paragraph or every run lands in the first <a:p>. Require the
+  // paragraph count and every paragraph's run count to match before patching in place.
+  const paragraphSpans = findParagraphSpans(originalXml)
+  const paragraphsAligned =
+    paragraphSpans.length === modelParagraphs.length &&
+    paragraphSpans.every(
+      (span, index) =>
+        findRunSpans(originalXml.slice(span.start, span.end)).length ===
+        modelParagraphs[index]!.runs.length,
+    )
 
   // Count and kind aligned position by position (sentinel ⇔ <a:br>) → lossless in-place patch of each run, br bytes untouched
   const aligned =
+    !originalXml.includes('<a14:m') &&
+    !modelRuns.some((run) => run.rawXml) &&
+    paragraphsAligned &&
     runSpans.length === modelRuns.length &&
     runSpans.length > 0 &&
     runSpans.every((s, i) => (s.kind === 'br') === isSoftBreakRun(modelRuns[i]!))
@@ -309,9 +339,7 @@ function patchRunProps(runXml: string, run: TextRun): string {
     tag = setAttr(
       tag,
       'sz',
-      run.fontSize != null && !run.fontSizeImplicit
-        ? String(Math.round(run.fontSize * 100))
-        : undefined,
+      run.fontSize != null && !run.fontSizeImplicit ? fontSizeAttribute(run.fontSize) : undefined,
       /\ssz="[^"]*"/,
     )
     return tag
@@ -372,8 +400,8 @@ function hlinkXml(run: TextRun): string {
 
 /** Sync <a:hlinkClick> in the rPr with the model: no-op when the rId already matches (keeping bytes). */
 function patchRunHlink(runXml: string, run: TextRun): string {
-  const existing = /<a:hlinkClick\b[^>]*?\br:id="([^"]*)"/.exec(runXml)
-  if ((existing?.[1] ?? undefined) === run.hyperlinkRId) return runXml
+  const existing = /<a:hlinkClick\b[^>]*?\sr:id\s*=\s*(["'])(.*?)\1/.exec(runXml)
+  if (existing?.[2] === run.hyperlinkRId) return runXml
   // Strip the old one (self-closing or paired)
   runXml = runXml.replace(
     /<a:hlinkClick\b[^>]*\/>|<a:hlinkClick\b[^>]*>[\s\S]*?<\/a:hlinkClick>/,
@@ -492,10 +520,7 @@ function patchRunFont(runXml: string, family: string): string {
   // Comments, CDATA and processing instructions can all carry element-looking text, so the scan
   // below would read structure that is not there
   if (/<!--|<!\[CDATA\[|<\?/.test(runXml)) return patchRunFontUnscannable(runXml, esc)
-  // topLevelChildren reads a name as [a-zA-Z][\w:]*, while XML allows a leading underscore, a
-  // non-ASCII character and an interior middle dot among others. A name outside what it reads
-  // would be taken short and the element mistaken for a different one, so refuse the run rather
-  // than widen a scanner five other callers share.
+  // Keep the existing font-patching fallback for nonstandard extension names.
   for (const [, name] of runXml.matchAll(/<\/?([^\s/>!?][^\s/>]*)/g)) {
     if (!/^[a-zA-Z][\w:]*$/.test(name!)) return patchRunFontUnscannable(runXml, esc)
   }
@@ -570,12 +595,30 @@ function patchRunColor(runXml: string, color: string): string {
       `<a:solidFill><a:srgbClr val="${hex}"/></a:solidFill>`,
     )
   }
+  // Any other solidFill flavor (prstClr/sysClr/hslClr): replace the whole
+  // block so a second solidFill is never injected (duplicate solidFill
+  // children fail strict validation and trigger PowerPoint repair).
+  if (/<a:solidFill>[\s\S]*?<\/a:solidFill>/.test(runXml)) {
+    return runXml.replace(
+      /<a:solidFill>[\s\S]*?<\/a:solidFill>/,
+      `<a:solidFill><a:srgbClr val="${hex}"/></a:solidFill>`,
+    )
+  }
+  // Any non-solid fill kind (gradFill/blipFill/pattFill/noFill/grpFill): remove
+  // it so the injected solidFill below is the run's only fill child.
+  // CT_TextCharacterProperties allows a single fill choice — a leftover
+  // gradFill next to the new solidFill fails strict validation and triggers
+  // PowerPoint repair, the same defect #326 fixed for solidFill flavors.
+  const withoutOtherFills = runXml.replace(
+    /<a:(gradFill|blipFill|pattFill|noFill|grpFill)\b[^>]*?(?:\/>|>[\s\S]*?<\/a:\1>)/g,
+    '',
+  )
   // No solidFill: expand a self-closing rPr to a pair first, then inject at the start
   const fill = `<a:solidFill><a:srgbClr val="${hex}"/></a:solidFill>`
-  if (/<a:rPr\b[^>]*\/>/.test(runXml)) {
-    return runXml.replace(/<a:rPr\b([^>]*?)\/>/, `<a:rPr$1>${fill}</a:rPr>`)
+  if (/<a:rPr\b[^>]*\/>/.test(withoutOtherFills)) {
+    return withoutOtherFills.replace(/<a:rPr\b([^>]*?)\/>/, `<a:rPr$1>${fill}</a:rPr>`)
   }
-  return runXml.replace(/(<a:rPr\b[^>]*>)/, `$1${fill}`)
+  return withoutOtherFills.replace(/(<a:rPr\b[^>]*>)/, `$1${fill}`)
 }
 
 function buildRPrAttrs(run: TextRun): string {
@@ -584,7 +627,10 @@ function buildRPrAttrs(run: TextRun): string {
   // flips the run to whatever the placeholder/master says (fld bodies always
   // rebuild, so slide-number placeholders were losing these).
   let s = ''
-  if (run.fontSize != null && !run.fontSizeImplicit) s += ` sz="${Math.round(run.fontSize * 100)}"`
+  // The language tag picks the run's line-breaking rules: a rebuild must keep it
+  if (run.lang != null) s += ` lang="${escapeXmlAttr(run.lang)}"`
+  if (run.altLang != null) s += ` altLang="${escapeXmlAttr(run.altLang)}"`
+  if (run.fontSize != null && !run.fontSizeImplicit) s += ` sz="${fontSizeAttribute(run.fontSize)}"`
   if (run.bold != null && !run.boldImplicit) s += ` b="${run.bold ? '1' : '0'}"`
   if (run.italic != null && !run.italicImplicit) s += ` i="${run.italic ? '1' : '0'}"`
   if (run.underline && !run.underlineImplicit)
@@ -683,6 +729,9 @@ export function generateParagraphXml(p: Paragraph): string {
   const want = (k: keyof NonNullable<Paragraph['pPrExplicit']>) => !ex || !!ex[k]
 
   const pPrAttrs: string[] = []
+  for (const key of ['eaLnBrk', 'latinLnBrk', 'hangingPunct'] as const) {
+    if (p[key] != null) pPrAttrs.push(`${key}="${p[key] ? 1 : 0}"`)
+  }
   if (p.marL != null && want('marL')) pPrAttrs.push(`marL="${Math.round(p.marL)}"`)
   if (p.marR != null && want('marR')) pPrAttrs.push(`marR="${Math.round(p.marR)}"`)
   if (p.defTabSz != null && want('defTabSz')) pPrAttrs.push(`defTabSz="${Math.round(p.defTabSz)}"`)
@@ -733,6 +782,11 @@ export function generateParagraphXml(p: Paragraph): string {
       .join('')}</a:tabLst>`
   }
 
+  if (p.defaultLang != null || p.defaultAltLang != null) {
+    const lang = p.defaultLang == null ? '' : ` lang="${escapeXmlAttr(p.defaultLang)}"`
+    const alt = p.defaultAltLang == null ? '' : ` altLang="${escapeXmlAttr(p.defaultAltLang)}"`
+    kids += `<a:defRPr${lang}${alt}/>`
+  }
   const attrStr = pPrAttrs.length ? ` ${pPrAttrs.join(' ')}` : ''
   const pPr = kids
     ? `<a:pPr${attrStr}>${kids}</a:pPr>`
@@ -743,7 +797,52 @@ export function generateParagraphXml(p: Paragraph): string {
   return `<a:p>${pPr}${runs}</a:p>`
 }
 
+/**
+ * An equation's bytes, with the size and colour the run was given since it was read:
+ * every a:rPr inside the math states them, as PowerPoint writes a restyled equation.
+ */
+function equationXml(r: TextRun): string {
+  const raw = r.rawXml!
+  const math = /<a14:m\b[\s\S]*<\/a14:m>/.exec(raw)
+  if (!math) return raw
+  let out = math[0]
+  const sz = r.fontSize != null ? String(Math.round(r.fontSize * 100)) : undefined
+  const statedSz = /<a:rPr\b[^>]*?\ssz="(\d+)"/.exec(out)?.[1]
+  if (sz && !r.fontSizeImplicit && statedSz !== sz) {
+    out = out.replace(/<a:rPr\b[^>]*?(\/?)>/g, (tag) =>
+      /\ssz="\d+"/.test(tag)
+        ? tag.replace(/\ssz="\d+"/, ` sz="${sz}"`)
+        : tag.replace(/^<a:rPr/, `<a:rPr sz="${sz}"`),
+    )
+  }
+  const color = r.color && !r.colorInherited && !r.colorFollowsTheme ? hex6(r.color) : undefined
+  const statedColor = /<a:rPr\b[^>]*>\s*<a:solidFill>\s*<a:srgbClr val="([0-9A-Fa-f]{6})"\/>/.exec(
+    out,
+  )?.[1]
+  if (color && statedColor?.toUpperCase() !== color.toUpperCase()) {
+    const fill = `<a:solidFill><a:srgbClr val="${color}"/></a:solidFill>`
+    out = out
+      .replace(/<a:rPr\b([^>]*?)\/>/g, '<a:rPr$1></a:rPr>')
+      .replace(
+        /(<a:rPr\b[^>]*>)([\s\S]*?)(<\/a:rPr>)/g,
+        (_, open: string, inner: string, close: string) => {
+          const rest = inner.replace(
+            /<a:(?:solidFill|noFill|gradFill|pattFill|blipFill)\b(?:[^>]*\/>|[^>]*>[\s\S]*?<\/a:(?:solidFill|noFill|gradFill|pattFill|blipFill)>)/,
+            '',
+          )
+          // CT_TextCharacterProperties: the outline, then the fill, then the rest
+          const ln = /^<a:ln\b(?:[^>]*\/>|[\s\S]*?<\/a:ln>)/.exec(rest)?.[0] ?? ''
+          return `${open}${ln}${fill}${rest.slice(ln.length)}${close}`
+        },
+      )
+  }
+  return out === math[0]
+    ? raw
+    : raw.slice(0, math.index) + out + raw.slice(math.index + math[0].length)
+}
+
 function generateRunXml(r: TextRun): string {
+  if (r.rawXml && r.text === r.originalMathText) return equationXml(r)
   // Soft-break sentinel → <a:br/>; embedded "\n" in text (new editor Shift+Enter input) splits into alternating run+br
   if (isSoftBreakRun(r)) return '<a:br/>'
   if (r.text.includes('\n') && !r.field) {
@@ -840,38 +939,6 @@ const FILL_TAGS = new Set([
   'a:pattFill',
   'a:grpFill',
 ])
-
-/** Scan top-level children (depth 1) in the [from,to) range of an xml fragment, returning {name,start,end}. */
-function topLevelChildren(
-  xml: string,
-  from: number,
-  to: number,
-): Array<{ name: string; start: number; end: number }> {
-  const out: Array<{ name: string; start: number; end: number }> = []
-  const re = /<(\/?)([a-zA-Z][\w:]*)((?:"[^"]*"|'[^']*'|[^"'>])*?)(\/?)>/g
-  re.lastIndex = from
-  let depth = 0
-  let curStart = -1
-  let curName = ''
-  let m: RegExpExecArray | null
-  while ((m = re.exec(xml)) !== null && m.index < to) {
-    const closing = m[1] === '/'
-    const selfClose = m[4] === '/'
-    if (!closing && !selfClose) {
-      if (depth === 0) {
-        curStart = m.index
-        curName = m[2]!
-      }
-      depth++
-    } else if (closing) {
-      depth--
-      if (depth === 0) out.push({ name: curName, start: curStart, end: re.lastIndex })
-    } else if (selfClose && depth === 0) {
-      out.push({ name: m[2]!, start: m.index, end: re.lastIndex })
-    }
-  }
-  return out
-}
 
 /** Expand a self-closing <p:spPr/> (common on placeholders, geometry/fill fully inherited) into a pair for child injection. */
 function expandEmptySpPr(xml: string): string {
@@ -1281,7 +1348,7 @@ export function removeSlideBackgroundXml(bodyPrefix: string): string {
 export function patchSlideShowMasterSpXml(bodyPrefix: string, hidden: boolean): string {
   const open = /<p:sld((?:\s(?:"[^"]*"|'[^']*'|[^"'>])*?)?)>/.exec(bodyPrefix)
   if (!open) return bodyPrefix
-  let attrs = (open[1] ?? '').replace(/\s+showMasterSp="[^"]*"/, '')
+  let attrs = (open[1] ?? '').replace(/\s+showMasterSp=(?:"[^"]*"|'[^']*')/, '')
   if (hidden) attrs += ' showMasterSp="0"'
   return (
     bodyPrefix.slice(0, open.index) +

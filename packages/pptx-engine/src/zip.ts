@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors.
 /**
  * pptx package management — open the zip, archive the original by SHA-256, and read
  * parts and .rels.
@@ -22,6 +23,24 @@ export interface Relationship {
   type: string
   target: string
   targetMode?: string
+}
+
+/** Read an OPC relationship part from the presentation or one of its embedded packages. */
+export function parseRelationships(xml: string | null): Map<string, Relationship> {
+  const rels = new Map<string, Relationship>()
+  if (!xml) return rels
+  const doc = asXmlNode(relsParser.parse(xml))
+  const list = asXmlNode(doc.Relationships).Relationship
+  for (const r of xmlArray(list)) {
+    const id = String(r['@_Id'] ?? '')
+    rels.set(id, {
+      id,
+      type: String(r['@_Type'] ?? ''),
+      target: String(r['@_Target'] ?? ''),
+      ...(r['@_TargetMode'] != null ? { targetMode: String(r['@_TargetMode']) } : {}),
+    })
+  }
+  return rels
 }
 
 export class PackageArchive {
@@ -69,22 +88,7 @@ export class PackageArchive {
    * 'ppt/slides/_rels/slide1.xml.rels'.
    */
   readRels(partPath: string): Map<string, Relationship> {
-    const relsPath = relsPathFor(partPath)
-    const rels = new Map<string, Relationship>()
-    const xml = this.readText(relsPath)
-    if (!xml) return rels
-    const doc = asXmlNode(relsParser.parse(xml))
-    const list = asXmlNode(doc.Relationships).Relationship
-    for (const r of xmlArray(list)) {
-      const id = String(r['@_Id'] ?? '')
-      rels.set(id, {
-        id,
-        type: String(r['@_Type'] ?? ''),
-        target: String(r['@_Target'] ?? ''),
-        ...(r['@_TargetMode'] != null ? { targetMode: String(r['@_TargetMode']) } : {}),
-      })
-    }
-    return rels
+    return parseRelationships(this.readText(relsPathFor(partPath)))
   }
 
   /**
@@ -107,9 +111,15 @@ export class PackageArchive {
     // Slide size
     const szRaw = root['p:sldSz'] ?? root.sldSz
     const sz = szRaw ? asXmlNode(szRaw) : null
+    const emuOr = (raw: unknown, fallback: number): number => {
+      // A corrupt presentation.xml may carry a missing or non-numeric sldSz;
+      // without this guard parseInt yields NaN and poisons every layout.
+      const parsed = parseInt(String(raw), 10)
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback
+    }
     const size: SlideSize = {
-      cx: sz ? parseInt(String(sz['@_cx']), 10) : 9144000,
-      cy: sz ? parseInt(String(sz['@_cy']), 10) : 6858000,
+      cx: sz ? emuOr(sz['@_cx'], 9144000) : 9144000,
+      cy: sz ? emuOr(sz['@_cy'], 6858000) : 6858000,
     }
 
     // Slide order: presentation.xml.rels maps r:id to slide parts

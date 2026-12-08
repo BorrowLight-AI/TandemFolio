@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for native motion-path round-trip coverage.
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -205,6 +206,34 @@ describe('extended effects + motion paths', () => {
     expect(getSlideAnimations(slide)).toEqual(anims)
     const reopened = await openPptx(await savePptx(opened))
     expect(getSlideAnimations(reopened.deck.slides[0]!)).toEqual(anims)
+  })
+
+  it('reshapes a motion path without changing its native settings or a following chained effect', async () => {
+    const opened = await openPptx(fx('01_standard_business.pptx'))
+    const slide = opened.deck.slides[0]!
+    const spid = elementSpid(slide.elements[0]!)!
+    const oldPath = 'M 0 0 L 0.2 0'
+    const newPath = 'M 0 0 C 0.1 0 0.1 0.2 0.3 0.2'
+    setSlideAnimations(slide, [
+      {
+        spid,
+        effect: 'motionPath',
+        trigger: 'onClick',
+        durationMs: 700,
+        delayMs: 0,
+        motionPath: oldPath,
+      },
+      { spid, effect: 'fade', trigger: 'afterPrev', durationMs: 500, delayMs: 150 },
+    ])
+    slide.bodySuffix = slide.bodySuffix
+      .replace('pathEditMode="relative"', 'pathEditMode="fixed" rAng="60000"')
+      .replace('presetID="10" presetClass="entr"', 'presetID="231" presetClass="entr"')
+    const expectedTiming = slide.bodySuffix.replace(oldPath + ' E', newPath + ' E')
+    const [motion, next] = getSlideAnimations(slide)
+    setSlideAnimations(slide, [{ ...motion!, motionPath: newPath }, next!])
+    const reopened = (await openPptx(await savePptx(opened))).deck.slides[0]!
+    expect(reopened.bodySuffix).toBe(expectedTiming)
+    expect(getSlideAnimations(reopened)[0]?.motionPath).toBe(newPath)
   })
 
   it('falls back to the default path when motionPath is missing (legacy data safety)', () => {

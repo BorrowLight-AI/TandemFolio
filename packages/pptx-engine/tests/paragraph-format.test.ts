@@ -1,9 +1,11 @@
+// Modified by TandemFolio contributors.
 /**
  * Element-level paragraph format (bullet/line spacing/paragraph spacing/alignment):
  * setElementParagraphFormat + surgical pPr patch (run bytes untouched, unmodeled children like defRPr kept).
  */
 import { describe, it, expect } from 'vitest'
 import { parseSlide } from '../src/parse'
+import { generateParagraphXml } from '../src/generate'
 import { patchedElementXml, setElementParagraphFormat } from '../src/index'
 import type { TextElement } from '../src/types'
 
@@ -270,4 +272,72 @@ describe('empty paragraph endParaRPr', () => {
     expect(p.runs[0]!.text).toBe('Hello')
     expect(p.runs[0]!.fontSize).toBe(20)
   })
+})
+
+describe('East Asian language tag (line-breaking rules)', () => {
+  const runs = (txBodyInner: string) => parseOne(txBodyInner).el.text!.paragraphs[0]!.runs
+  const eaLang = (txBodyInner: string) => runs(txBodyInner).map((r) => r.eaLang ?? null)
+
+  it('lang or altLang picks the language; en-US is "none"; no tag at all leaves it unset', () => {
+    expect(
+      eaLang(
+        '<a:bodyPr/><a:p>' +
+          '<a:r><a:rPr lang="ko-KR"/><a:t>\uac00</a:t></a:r>' +
+          '<a:r><a:rPr lang="en-US" altLang="ko-KR"/><a:t>\ub098</a:t></a:r>' +
+          '<a:r><a:rPr/><a:t>\ub2e4</a:t></a:r>' +
+          '<a:r><a:rPr lang="en-US"/><a:t>\ub77c</a:t></a:r>' +
+          '<a:r><a:rPr lang="ja-JP" altLang="en-US"/><a:t>\u3042</a:t></a:r>' +
+          '<a:r><a:rPr lang="zh-CN"/><a:t>\u4e2d</a:t></a:r>' +
+          '<a:r><a:rPr lang="zh-TW"/><a:t>\u4e2d</a:t></a:r>' +
+          '</a:p>',
+      ),
+    ).toEqual(['ko', 'ko', null, 'none', 'ja', 'sc', 'tc'])
+  })
+
+  it('an inherited lstStyle lang counts, en-US included; an explicit run lang overrides it', () => {
+    const KO_LEVEL = '<a:lstStyle><a:lvl1pPr><a:defRPr lang="ko-KR"/></a:lvl1pPr></a:lstStyle>'
+    const EN_LEVEL = '<a:lstStyle><a:lvl1pPr><a:defRPr lang="en-US"/></a:lvl1pPr></a:lstStyle>'
+    expect(
+      eaLang(
+        `<a:bodyPr/>${KO_LEVEL}<a:p>` +
+          '<a:r><a:rPr/><a:t>\uac00</a:t></a:r>' +
+          '<a:r><a:rPr lang="en-US"/><a:t>\ub098</a:t></a:r>' +
+          '</a:p>',
+      ),
+    ).toEqual(['ko', 'none'])
+    // an inherited en-US is still a tag: the default editing language does not apply
+    expect(eaLang(`<a:bodyPr/>${EN_LEVEL}<a:p><a:r><a:rPr/><a:t>\u3042</a:t></a:r></a:p>`)).toEqual(
+      ['none'],
+    )
+  })
+
+  it('the run keeps its own lang/altLang, and a regenerated run writes them back', () => {
+    const [run] = runs(
+      '<a:bodyPr/><a:p><a:r><a:rPr lang="ja-JP" altLang="en-US" sz="1800"/><a:t>\u3042</a:t></a:r></a:p>',
+    )
+    expect(run).toMatchObject({ lang: 'ja-JP', altLang: 'en-US', eaLang: 'ja' })
+    const { el } = parseOne(
+      '<a:bodyPr/><a:p><a:r><a:rPr lang="ja-JP" altLang="en-US"/><a:t>\u3042</a:t></a:r></a:p>',
+    )
+    const out = generateParagraphXml(el.text!.paragraphs[0]!)
+    expect(out).toContain('lang="ja-JP"')
+    expect(out).toContain('altLang="en-US"')
+  })
+})
+
+it('reopens paragraph wrapping settings and keeps a direct default language on its paragraph', () => {
+  const list = '<a:lstStyle><a:lvl1pPr><a:defRPr lang="ja-JP"/></a:lvl1pPr></a:lstStyle>'
+  const { el } = parseOne(
+    '<a:bodyPr/>' +
+      list +
+      '<a:p><a:pPr eaLnBrk="0" latinLnBrk="1" hangingPunct="false"><a:defRPr lang="en-US" altLang="zh-TW"/></a:pPr>' +
+      '<a:r><a:t>字</a:t></a:r><a:r><a:rPr lang="en-US"/><a:t>文</a:t></a:r></a:p>',
+  )
+  const out = generateParagraphXml(el.text!.paragraphs[0]!)
+  const reopened = parseOne('<a:bodyPr/>' + list + out).el.text!.paragraphs[0]!
+  expect(reopened).toMatchObject({ eaLnBrk: false, latinLnBrk: true, hangingPunct: false })
+  expect(reopened.runs.map((r) => [r.eaLang, r.lang])).toEqual([
+    ['tc', undefined],
+    ['none', 'en-US'],
+  ])
 })

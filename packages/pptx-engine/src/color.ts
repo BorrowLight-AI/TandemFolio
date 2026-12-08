@@ -1,10 +1,11 @@
+// Modified by TandemFolio contributors.
 /**
  * Color node resolution (srgbClr/schemeClr/sysClr/prstClr + lumMod/lumOff/tint/shade/alpha modifiers).
  * Extracted from parse.ts into a shared module: used by both parse (run/fill colors) and
  * placeholder (lstStyle defRPr default colors) to avoid a circular dependency.
  */
 import { type Theme, resolveSchemeColor } from './theme'
-import { asXmlNode, type XmlNode } from './xml-utils'
+import { asXmlNode, srgbHexValue, percentFraction, type XmlNode } from './xml-utils'
 
 /**
  * Resolve a color node + modifiers: srgbClr/schemeClr/sysClr, supporting alpha
@@ -21,7 +22,7 @@ export function resolveColorNode(
   let mods: XmlNode | undefined
   if (n['a:srgbClr']) {
     mods = asXmlNode(n['a:srgbClr'])
-    base = '#' + String(mods['@_val']).toUpperCase()
+    base = srgbHexValue(mods['@_val'])
   } else if (n['a:schemeClr']) {
     mods = asXmlNode(n['a:schemeClr'])
     base = resolveSchemeColor(String(mods['@_val']), theme, phClr)
@@ -30,7 +31,11 @@ export function resolveColorNode(
     base = '#' + String(mods['@_lastClr'] ?? '000000').toUpperCase()
   } else if (n['a:prstClr']) {
     mods = asXmlNode(n['a:prstClr'])
-    base = PRESET_COLORS[String(mods['@_val'])]
+    const raw = String(mods['@_val'] ?? '')
+    base =
+      PRESET_COLORS[raw] ??
+      PRESET_COLORS_LOWER.get(raw.toLowerCase()) ??
+      PRESET_COLORS[raw.charAt(0).toLowerCase() + raw.slice(1)]
   }
   if (!base) return undefined
   return applyColorMods(base, mods)
@@ -230,12 +235,16 @@ const PRESET_COLORS: Record<string, string> = {
   yellowGreen: '#9ACD32',
 }
 
+const PRESET_COLORS_LOWER = new Map<string, string>(
+  Object.entries(PRESET_COLORS).map(([k, v]) => [k.toLowerCase(), v]),
+)
+
 /** Apply lumMod/lumOff/tint/shade/satMod/alpha modifiers (percentages, in units of 1/1000%). */
 export function applyColorMods(hex: string, mods: XmlNode | undefined): string {
   let { r, g, b } = hexToRgb(hex)
   const pct = (k: string): number | undefined => {
     const v = asXmlNode(mods?.[k])['@_val']
-    return v != null ? (parseInt(String(v), 10) || 0) / 100000 : undefined
+    return percentFraction(v)
   }
   const lumMod = pct('a:lumMod')
   const lumOff = pct('a:lumOff')
@@ -297,10 +306,10 @@ export function applyColorMods(hex: string, mods: XmlNode | undefined): string {
       .toUpperCase()
   const alpha = pct('a:alpha')
   if (alpha != null && alpha < 1) {
-    out += Math.round(alpha * 255)
-      .toString(16)
-      .padStart(2, '0')
-      .toUpperCase()
+    // Broken input can carry a negative (or non-finite) alpha; clamping keeps the
+    // suffix two hex digits, where Math.round(-2.5 * 255) used to write "-27D".
+    const byte = Math.max(0, Math.min(255, Math.round(alpha * 255)))
+    out += byte.toString(16).padStart(2, '0').toUpperCase()
   }
   return out
 }

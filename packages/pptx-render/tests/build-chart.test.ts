@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors.
 import { describe, it, expect } from 'vitest'
 import type { ChartModel } from '@genoffice/pptx-engine'
 import { buildChartNode } from '../src/build-chart'
@@ -30,6 +31,15 @@ const lineModel: ChartModel = {
 }
 
 describe('buildChartNode', () => {
+  it('draws cell-linked point labels on a cartesian combo series', () => {
+    const model: ChartModel = { ...lineModel, kind: 'bar', series: [
+      { values: [2, 4, 6], plotKind: 'bar', name: 'Bars' },
+      { values: [3, 5, 7], plotKind: 'line', name: 'Line', pointLabels: ['April cell', '', 'June cell'] },
+    ] }
+    const chart = buildChartNode('chart', 'chart', model, box, vp, metrics)!
+    expect(chart.labels.map((label) => label.text)).toEqual(expect.arrayContaining(['April cell', 'June cell']))
+  })
+
   it('builds line chart: polylines within plot, markers, gridlines, legend', () => {
     const node = buildChartNode('r_1', 'el1', lineModel, box, vp, metrics)!
     expect(node.type).toBe('chart')

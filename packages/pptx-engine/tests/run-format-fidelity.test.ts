@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors.
 /**
  * Run-level format fidelity: latin/ea dual fonts kept + underline style not collapsed.
  * Modeled via parseSlide (with latinFont/eaFont/fontImplicit/underlineStyle markers),
@@ -5,7 +6,7 @@
  */
 import { describe, it, expect } from 'vitest'
 import { parseSlide } from '../src/parse'
-import { patchTextElementXml, setElementFont } from '../src/index'
+import { generateParagraphXml, patchTextElementXml, setElementFont } from '../src/index'
 import type { TextElement } from '../src/types'
 
 const slideWith = (sp: string) =>
@@ -409,4 +410,61 @@ describe('text highlight <a:highlight>', () => {
     const out = patchTextElementXml(el, el.anchor.originalXml)
     expect(out).toContain('<a:highlight><a:srgbClr val="FF0000"/></a:highlight>')
   })
+})
+
+describe('recolor replaces non-srgb fills instead of duplicating solidFill', () => {
+  const recolor = (runXml: string) => {
+    const { slide, el } = parseEl(runXml)
+    expect(setElementFont(slide, el.id, { color: '#112233' })).toBe(true)
+    return patchTextElementXml(el, el.anchor.originalXml)
+  }
+
+  it('preset-color run keeps a single solidFill', () => {
+    const out = recolor(
+      '<a:r><a:rPr><a:solidFill><a:prstClr val="red"/></a:solidFill></a:rPr><a:t>x</a:t></a:r>',
+    )
+    expect(out.match(/<a:solidFill>/g)).toHaveLength(1)
+    expect(out).toContain('<a:srgbClr val="112233"/>')
+    expect(out).not.toContain('prstClr')
+  })
+
+  it('system-color run keeps a single solidFill', () => {
+    const out = recolor(
+      '<a:r><a:rPr><a:solidFill><a:sysClr val="windowText"/></a:solidFill></a:rPr><a:t>x</a:t></a:r>',
+    )
+    expect(out.match(/<a:solidFill>/g)).toHaveLength(1)
+    expect(out).toContain('<a:srgbClr val="112233"/>')
+  })
+
+  it('gradient-filled run ends with a single solidFill, not a duplicate pair', () => {
+    const out = recolor(
+      '<a:r><a:rPr><a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs></a:gsLst></a:gradFill></a:rPr><a:t>x</a:t></a:r>',
+    )
+    expect(out.match(/<a:solidFill>/g)).toHaveLength(1)
+    expect(out).toContain('<a:srgbClr val="112233"/>')
+    expect(out).not.toContain('gradFill')
+  })
+
+  it('picture/no-fill runs end with a single solidFill', () => {
+    const blip = recolor(
+      '<a:r><a:rPr><a:blipFill><a:blip r:embed="rId2"/></a:blipFill></a:rPr><a:t>x</a:t></a:r>',
+    )
+    expect(blip.match(/<a:solidFill>/g)).toHaveLength(1)
+    expect(blip).not.toContain('blipFill')
+    const nofill = recolor('<a:r><a:rPr><a:noFill/></a:rPr><a:t>x</a:t></a:r>')
+    expect(nofill.match(/<a:solidFill>/g)).toHaveLength(1)
+    expect(nofill).not.toContain('noFill')
+  })
+})
+
+describe('saved font size bounds', () => {
+  it.each([[NaN, 100], [Infinity, 100], [0.5, 100], [20.5, 2050], [5000, 400000]])(
+    'writes size %s through the existing run patch and paragraph rebuild', (fontSize, expected) => {
+      const { el } = parseEl('<a:r><a:rPr sz="1200"/><a:t>A</a:t></a:r>')
+      const paragraph = el.text!.paragraphs[0]!
+      paragraph.runs[0]!.fontSize = fontSize
+      expect(patchTextElementXml(el, el.anchor.originalXml)).toContain(`sz="${expected}"`)
+      expect(generateParagraphXml(paragraph)).toContain(`sz="${expected}"`)
+    },
+  )
 })

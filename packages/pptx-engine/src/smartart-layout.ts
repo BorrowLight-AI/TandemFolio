@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for native diagram editing. See docs/migration/provenance.md.
 /**
  * SmartArt preset layout math, split from smartart.ts so the renderer can import
  * it for gallery previews without pulling in the archive/XML machinery (Node-only deps).
@@ -6,6 +7,60 @@ import type { EmuRect } from './types'
 
 export type SmartArtLayout =
   'list' | 'process' | 'cycle' | 'hierarchy' | 'pyramid' | 'matrix' | 'venn'
+
+/** PowerPoint default theme accent series (colors picked in order) */
+/** The layouts that are only ever a real diagram: no group of shapes is built for them */
+export const DIAGRAM_ONLY_LAYOUTS = [
+  'verticalBlockList',
+  'horizontalBulletList',
+  'verticalChevronList',
+  'chevronList',
+  'continuousBlockProcess',
+  'pyramidList',
+  'basicTimeline',
+  'targetList',
+  'basicTarget',
+  'hierarchyList',
+  'radialList',
+  'verticalPictureAccentList',
+  'continuousPictureList',
+  'bendingPictureAccentList',
+] as const
+export type DiagramOnlyLayout = (typeof DIAGRAM_ONLY_LAYOUTS)[number]
+
+/** Every layout a diagram can be asked for in */
+export type SmartArtChoice = SmartArtLayout | DiagramOnlyLayout
+
+export const isDiagramOnlyLayout = (layout: unknown): layout is DiagramOnlyLayout =>
+  (DIAGRAM_ONLY_LAYOUTS as readonly unknown[]).includes(layout)
+
+/**
+ * The layouts that exist as a real diagram (a graphic frame with its own
+ * parts) and the diagram layout each one is.
+ */
+export const REAL_DIAGRAM_LAYOUTS = {
+  list: 'verticalBulletList',
+  process: 'basicProcess',
+  cycle: 'basicCycle',
+  matrix: 'basicMatrix',
+  venn: 'basicVenn',
+  pyramid: 'basicPyramid',
+  verticalBlockList: 'verticalBlockList',
+  horizontalBulletList: 'horizontalBulletList',
+  verticalChevronList: 'verticalChevronList',
+  chevronList: 'chevronList',
+  continuousBlockProcess: 'continuousBlockProcess',
+  pyramidList: 'pyramidList',
+  hierarchy: 'organizationChart',
+  basicTimeline: 'basicTimeline',
+  targetList: 'targetList',
+  basicTarget: 'basicTarget',
+  hierarchyList: 'hierarchyList',
+  radialList: 'radialList',
+  verticalPictureAccentList: 'verticalPictureAccentList',
+  continuousPictureList: 'continuousPictureList',
+  bendingPictureAccentList: 'bendingPictureAccentList',
+} as const satisfies Partial<Record<SmartArtChoice, string>>
 
 /** PowerPoint default theme accent series (colors picked in order) */
 export const SMARTART_PALETTE = [
@@ -18,6 +73,13 @@ export const SMARTART_PALETTE = [
   '264478',
   '9E480E',
 ]
+
+/** A node with nested items; a plain string is a node without children. */
+export interface SmartArtNode {
+  text: string
+  children?: SmartArtNode[]
+}
+export type SmartArtItem = string | SmartArtNode
 
 export interface SmartArtChildShape {
   prst: string

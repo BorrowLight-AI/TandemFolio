@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors.
 /**
  * Chart layouter — ChartModel (pptx-engine parse) → ChartRenderNode (draw primitives).
  *
@@ -925,8 +926,9 @@ function buildChartNodeInner(
   const dlBold = !!model.dataLabelBold
   // Data labels (c:dLbls showVal): white centered inside stacked segments, dark gray outside points/bars otherwise
   const dLbl = (si: number, catIdx: number, cx: number, y: number, v: number, inside: boolean) => {
-    if (!(model.series[si]?.dataLabels ?? model.dataLabels)) return
-    const text = composeDataLabel(model, si, catIdx, fmtDataLabel(v, model.dataLabelFmt))
+    const cellLabel = model.series[si]?.pointLabels?.[catIdx]
+    if (!cellLabel && !(model.series[si]?.dataLabels ?? model.dataLabels)) return
+    const text = cellLabel || composeDataLabel(model, si, catIdx, fmtDataLabel(v, model.dataLabelFmt))
     node.labels.push({
       text,
       x: cx - measure(text, dlSize) / 2,
@@ -2247,8 +2249,9 @@ function buildHBarNode(
     v: number,
     inside: boolean,
   ) => {
-    if (!(model.series[si]?.dataLabels ?? model.dataLabels)) return
-    const text = composeDataLabel(model, si, catIdx, fmtDataLabel(v, model.dataLabelFmt))
+    const cellLabel = model.series[si]?.pointLabels?.[catIdx]
+    if (!cellLabel && !(model.series[si]?.dataLabels ?? model.dataLabels)) return
+    const text = cellLabel || composeDataLabel(model, si, catIdx, fmtDataLabel(v, model.dataLabelFmt))
     node.labels.push({
       text,
       x: inside ? x - measure(text, dlSize) / 2 : x,

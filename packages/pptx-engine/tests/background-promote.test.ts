@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors.
 /**
  * promoteSlideBackground: full-page solid shapes at the bottom of z-order become a
  * native <p:bg> (the cloud html→pptx converter misses this when the page container
@@ -76,6 +77,19 @@ describe('promoteSlideBackground', () => {
         ).text?.paragraphs?.flatMap((pg) => pg.runs.map((run) => run.text)) ?? [],
     )
     expect(texts.join(' ')).toContain('CONTENT')
+  })
+
+  it.each(['fill', 'stroke'] as const)('promotes a padded %s color and saves its original RGB', async (field) => {
+    const opened = await openPptx(await deckWithShapes([{ fill: '123456', lineTransparency: 100 }]))
+    const slide = opened.deck.slides[0]!
+    const el = slide.elements[0]!
+    if (el.type !== 'shape' && el.type !== 'text') throw new Error('Expected a full-page shape')
+    const fill = field === 'fill' ? el.fill : el.stroke?.fill
+    if (fill?.type !== 'solid') throw new Error('Expected a solid color')
+    fill.color = ` ${fill.color} `
+    expect(promoteSlideBackground(slide, opened.deck.size)).toBe(true)
+    const reopened = await openPptx(await savePptx(opened))
+    expect(reopened.deck.slides[0]?.background).toEqual({ type: 'solid', color: '#123456' })
   })
 
   it('leaves shapes with a visible border alone', async () => {

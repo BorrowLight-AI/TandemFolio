@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors.
 /**
  * Element insertion — synthesizes a raw <p:sp> fragment and hangs it on
  * slide.elements.
@@ -8,10 +9,11 @@
  * Both change the spTree structure, driving a full-slide rebuild via
  * slide.structureDirty.
  */
+import { wrapMathAnchor } from './math-shape'
 import { cNvPrIdsInXml, pruneTimingForSpids } from './animation'
 import type { EmuRect, Paragraph, PictureElement, Slide, SlideElement, TextElement } from './types'
 import { generateParagraphXml, generateXfrmXml } from './generate'
-import { creationIdXml, escapeXmlAttr } from './xml-utils'
+import { creationIdXml, escapeXmlAttr, maxRelationshipIdNumber } from './xml-utils'
 import { relsPathFor } from './zip'
 import type { OpenedPptx } from './index'
 import { cleanupDeletedElementResources } from './resource-cleanup'
@@ -144,7 +146,8 @@ function buildCxnSpXml(
 export function nextCNvPrId(slide: Slide): number {
   let max = 1
   const scan = (xml: string) => {
-    for (const m of xml.matchAll(/<p:cNvPr\s[^>]*\bid="(\d+)"/g)) {
+    // quote-agnostic: a writer that single-quotes its attributes still owns those ids
+    for (const m of xml.matchAll(/<p:cNvPr\s[^>]*\bid=["'](\d+)["']/g)) {
       max = Math.max(max, Number(m[1]))
     }
   }
@@ -206,7 +209,7 @@ export function addElement(slide: Slide, opts: NewElementOptions): TextElement {
     slide.structureDirty = true
     return el
   }
-  const xml = buildSpXml(slide, opts)
+  const xml = wrapMathAnchor(buildSpXml(slide, opts))
   const el: TextElement = {
     id: `spnew_${(insertCounter++).toString(36)}_${Date.now().toString(36)}`,
     type: opts.kind === 'textbox' ? 'text' : 'shape',
@@ -265,8 +268,8 @@ const DEFAULT_TABLE_STYLE_ID = '{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}'
  */
 export function buildTableXml(slide: Slide, opts: NewTableOptions): string {
   const id = nextCNvPrId(slide)
-  const rows = Math.max(1, Math.floor(opts.rows))
-  const cols = Math.max(1, Math.floor(opts.cols))
+  const rows = clampInt(opts.rows, 1, 50)
+  const cols = clampInt(opts.cols, 1, 50)
   const colW = Math.max(1, Math.floor(opts.offset.cx / cols))
   const rowH = Math.max(1, Math.floor(opts.offset.cy / rows))
   const colWs =
@@ -281,8 +284,10 @@ export function buildTableXml(slide: Slide, opts: NewTableOptions): string {
   const cellXml = (r: number, c: number): string => {
     const p = opts.cellProps?.[r]?.[c]
     const attrs: string[] = []
-    if (p?.gridSpan && p.gridSpan > 1) attrs.push(`gridSpan="${Math.floor(p.gridSpan)}"`)
-    if (p?.rowSpan && p.rowSpan > 1) attrs.push(`rowSpan="${Math.floor(p.rowSpan)}"`)
+    const gridSpan = clampInt(p?.gridSpan ?? 1, 1, cols - c)
+    const rowSpan = clampInt(p?.rowSpan ?? 1, 1, rows - r)
+    if (gridSpan > 1) attrs.push(`gridSpan="${gridSpan}"`)
+    if (rowSpan > 1) attrs.push(`rowSpan="${rowSpan}"`)
     if (p?.hMerge) attrs.push('hMerge="1"')
     if (p?.vMerge) attrs.push('vMerge="1"')
     const tcPr = p?.anchor && p.anchor !== 't' ? `<a:tcPr anchor="${p.anchor}"/>` : '<a:tcPr/>'
@@ -338,14 +343,24 @@ export interface NewTableGridOptions {
   border?: { color: string; widthEmu: number; scope?: 'all' | 'insideV' }
 }
 
+function clampInt(value: number, min: number, max: number): number {
+  return !Number.isFinite(value) ? min : Math.max(min, Math.min(max, Math.floor(value)))
+}
+
 function tableCellXml(
   cell: NewTableCellSpec,
   colIdx: number,
   border: NewTableGridOptions['border'],
+  maxGridSpan: number,
+  maxRowSpan: number,
 ): string {
   const attrs: string[] = []
-  if ((cell.gridSpan ?? 1) > 1) attrs.push(`gridSpan="${Math.floor(cell.gridSpan!)}"`)
-  if ((cell.rowSpan ?? 1) > 1) attrs.push(`rowSpan="${Math.floor(cell.rowSpan!)}"`)
+  // cap a span at the cells remaining right of / below it, as buildTableXml
+  // does: Math.floor alone emits gridSpan="Infinity" for a hostile payload
+  const gridSpan = cell.gridSpan !== undefined ? clampInt(cell.gridSpan, 1, maxGridSpan) : 1
+  const rowSpan = cell.rowSpan !== undefined ? clampInt(cell.rowSpan, 1, maxRowSpan) : 1
+  if (gridSpan > 1) attrs.push(`gridSpan="${gridSpan}"`)
+  if (rowSpan > 1) attrs.push(`rowSpan="${rowSpan}"`)
   if (cell.hMerge) attrs.push('hMerge="1"')
   if (cell.vMerge) attrs.push('vMerge="1"')
   const tcAttrs = attrs.length ? ` ${attrs.join(' ')}` : ''
@@ -399,6 +414,7 @@ function tableCellXml(
  */
 export function buildTableGridXml(slide: Slide, opts: NewTableGridOptions): string {
   const id = nextCNvPrId(slide)
+  const cols = opts.colWidthsEmu.length
   const grid = opts.colWidthsEmu
     .map((w) => `<a:gridCol w="${Math.max(1, Math.round(w))}"/>`)
     .join('')
@@ -406,7 +422,11 @@ export function buildTableGridXml(slide: Slide, opts: NewTableGridOptions): stri
     .map((row, r) => {
       const h = Math.max(1, Math.round(opts.rowHeightsEmu[r] ?? 1))
       // one <a:tc> per grid column (covered columns keep their own hMerge tc)
-      const tcs = row.map((cell, colIdx) => tableCellXml(cell, colIdx, opts.border)).join('')
+      const tcs = row
+        .map((cell, colIdx) =>
+          tableCellXml(cell, colIdx, opts.border, cols - colIdx, opts.cells.length - r),
+        )
+        .join('')
       return `<a:tr h="${h}">${tcs}</a:tr>`
     })
     .join('')
@@ -489,8 +509,7 @@ export function addImageMediaAndRel(
   const rels =
     archive.readText(relsPath) ??
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>'
-  let maxRid = 0
-  for (const m of rels.matchAll(/Id="rId(\d+)"/g)) maxRid = Math.max(maxRid, Number(m[1]))
+  const maxRid = maxRelationshipIdNumber(rels)
   const rid = `rId${maxRid + 1}`
   const relXml = `<Relationship Id="${rid}" Type="${IMAGE_REL_TYPE}" Target="../media/image${maxNum + 1}.${ext}"/>`
   archive.entries.set(

@@ -1,4 +1,5 @@
 /**
+ * Modified by TandemFolio contributors for native motion-path edits.
  * Shape animation (<p:timing>) read/write — the engine layer behind PowerPoint's
  * "Animations" tab.
  *
@@ -19,6 +20,7 @@
  * map to a similar effect in the same class).
  */
 import type { Slide, SlideElement } from './types'
+import { escapeXmlAttr, topLevelChildren } from './xml-utils'
 
 export type AnimEffectKind =
   // Entrance
@@ -95,8 +97,8 @@ export function animClassOf(effect: AnimEffectKind): AnimClass {
 
 /** Extract the element's own <p:cNvPr id> from its raw bytes (the first one is the element itself; group children follow). */
 export function elementSpid(el: SlideElement): number | null {
-  const m = /<p:cNvPr\s[^>]*\bid="(\d+)"/.exec(el.anchor.originalXml)
-  return m ? Number(m[1]) : null
+  const m = /<p:cNvPr\b[^>]*?\bid\s*=\s*(["'])(\d+)\1/.exec(el.anchor.originalXml)
+  return m ? Number(m[2]) : null
 }
 
 // ── Write: SlideAnimation[] → <p:timing> ───────────────────────────────
@@ -237,12 +239,15 @@ function moveAnimXml(
 /** Default motionPath (straight line to the right, 1/4 of the slide width). */
 export const DEFAULT_MOTION_PATH = 'M 0 0 L 0.25 0'
 
+function motionPathAttribute(path: string): string {
+  const p = path.trim() || DEFAULT_MOTION_PATH
+  return escapeXmlAttr(/\bE$/.test(p) ? p : `${p} E`)
+}
+
 /** Move along a path (<p:animMotion>); the path gets the " E" end marker per OOXML convention. */
 function motionAnimXml(gen: IdGen, tgt: string, dur: number, path: string): string {
-  const p = path.trim() || DEFAULT_MOTION_PATH
-  const pathAttr = /\bE$/.test(p) ? p : `${p} E`
   return (
-    `<p:animMotion origin="layout" path="${pathAttr}" pathEditMode="relative">` +
+    `<p:animMotion origin="layout" path="${motionPathAttribute(path)}" pathEditMode="relative">` +
     `<p:cBhvr><p:cTn id="${gen.next()}" dur="${dur}" fill="hold"/>` +
     tgt +
     '<p:attrNameLst><p:attrName>ppt_x</p:attrName><p:attrName>ppt_y</p:attrName></p:attrNameLst>' +
@@ -433,10 +438,14 @@ function effectParXml(gen: IdGen, p: Placed): string {
 /** The two-level <p:par> wrapper of one "click group". */
 function groupParXml(gen: IdGen, g: { auto: boolean; items: Placed[] }): string {
   const effects = g.items.map((p) => effectParXml(gen, p)).join('')
+  return timingGroup(gen, g.auto, effects)
+}
+
+function timingGroup(gen: IdGen, auto: boolean, effects: string): string {
   return (
     '<p:par>' +
     `<p:cTn id="${gen.next()}" fill="hold">` +
-    `<p:stCondLst><p:cond delay="${g.auto ? '0' : 'indefinite'}"/></p:stCondLst>` +
+    `<p:stCondLst><p:cond delay="${auto ? '0' : 'indefinite'}"/></p:stCondLst>` +
     '<p:childTnLst><p:par>' +
     `<p:cTn id="${gen.next()}" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst>` +
     `<p:childTnLst>${effects}</p:childTnLst></p:cTn>` +
@@ -486,17 +495,143 @@ export function buildTimingXml(anims: SlideAnimation[]): string {
   return (
     '<p:timing><p:tnLst><p:par>' +
     `<p:cTn id="${rootId}" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst>` +
-    '<p:seq concurrent="1" nextAc="seek">' +
-    `<p:cTn id="${seqId}" dur="indefinite" nodeType="mainSeq"><p:childTnLst>${groupXml}</p:childTnLst></p:cTn>` +
-    '<p:prevCondLst><p:cond evt="onPrev" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:prevCondLst>' +
-    '<p:nextCondLst><p:cond evt="onNext" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:nextCondLst>' +
-    '</p:seq></p:childTnLst></p:cTn>' +
+    mainSequenceXml(seqId, groupXml) + '</p:childTnLst></p:cTn>' +
     '</p:par></p:tnLst>' +
     `<p:bldLst>${bldPs}</p:bldLst></p:timing>`
   )
 }
 
 const TIMING_RE = /<p:timing\b[^>]*\/>|<p:timing\b[^>]*>[\s\S]*?<\/p:timing>/
+
+function timeTarget(xml: string): number | undefined {
+  const id = /<p:spTgt\b[^>]*\bspid\s*=\s*(["'])(\d+)\1/.exec(xml)?.[2]
+  return id === undefined ? undefined : Number(id)
+}
+
+export function narrationTargets(xml: string): Set<number> {
+  const targets = new Set<number>()
+  for (const match of xml.matchAll(
+    /<p:audio\b[^>]*\bisNarration\s*=\s*(["'])(?:1|true)\1[^>]*>[\s\S]*?<\/p:audio>/g,
+  )) {
+    const spid = timeTarget(match[0])
+    if (spid !== undefined) targets.add(spid)
+  }
+  return targets
+}
+
+const NARRATION_PLAY = /<p:cmd\b[^>]*\bcmd\s*=\s*(["'])playFrom\([^)]*\)\1[^>]*>[\s\S]*?<\/p:cmd>/g
+
+function isNarrationCommand(
+  attrs: string,
+  effectBody: string,
+  targets: ReadonlySet<number>,
+): boolean {
+  return (
+    targets.size > 0 &&
+    /\bpresetClass\s*=\s*(["'])mediacall\1/.test(attrs) &&
+    [...effectBody.matchAll(NARRATION_PLAY)].some((match) =>
+      targets.has(timeTarget(match[0]) ?? -1),
+    )
+  )
+}
+
+function mainSequenceXml(id: number, groups: string): string {
+  return (
+    '<p:seq concurrent="1" nextAc="seek">' +
+    `<p:cTn id="${id}" dur="indefinite" nodeType="mainSeq"><p:childTnLst>${groups}</p:childTnLst></p:cTn>` +
+    '<p:prevCondLst><p:cond evt="onPrev" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:prevCondLst>' +
+    '<p:nextCondLst><p:cond evt="onNext" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:nextCondLst></p:seq>'
+  )
+}
+
+/** Insert into this time node's own child list, preserving all authored siblings. */
+function insertTimeChild(
+  xml: string,
+  type: 'tmRoot' | 'mainSeq',
+  child: string,
+  first = false,
+): string | null {
+  const node = new RegExp(`<p:cTn\\b[^>]*\\bnodeType\\s*=\\s*(["'])${type}\\1[^>]*>`).exec(xml)
+  if (!node) return null
+  const start = node.index + node[0].length
+  const list = '<p:childTnLst>' + child + '</p:childTnLst>'
+  if (node[0].endsWith('/>'))
+    return xml.slice(0, start - 2) + '>' + list + '</p:cTn>' + xml.slice(start)
+  const end = findCTnEnd(xml, start)
+  const children = topLevelChildren(xml, start, end)
+  const target = children.find((n) => n.name === 'p:childTnLst')
+  if (!target) {
+    const at = children.find((n) => n.name === 'p:subTnLst')?.start ?? end
+    return xml.slice(0, at) + list + xml.slice(at)
+  }
+  const openEnd = xml.indexOf('>', target.start) + 1
+  if (xml[openEnd - 2] === '/') {
+    return xml.slice(0, openEnd - 2) + '>' + child + '</p:childTnLst>' + xml.slice(openEnd)
+  }
+  const at = first ? openEnd : xml.lastIndexOf('</p:childTnLst>', target.end - 1)
+  return xml.slice(0, at) + child + xml.slice(at)
+}
+
+/** Native play command plus its media clock. Recording must preserve existing animation XML. */
+export function withNarrationPlayback(suffix: string, spid: number): string | null {
+  const existing = TIMING_RE.exec(suffix)
+  let timing = existing?.[0] ?? ''
+  const gen = makeGenAfterMaxId(timing)
+  if (!timing) timing = '<p:timing/>'
+  if (!/\bnodeType\s*=\s*(["'])tmRoot\1/.test(timing)) {
+    const root =
+      '<p:par><p:cTn id="' +
+      gen.next() +
+      '" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst/></p:cTn></p:par>'
+    const list = /<p:tnLst\b[^>]*>/.exec(timing)
+    if (list) {
+      const open = list[0]
+      timing = timing.replace(
+        open,
+        open.endsWith('/>') ? open.slice(0, -2) + '>' + root + '</p:tnLst>' : open + root,
+      )
+    } else {
+      const nodes = '<p:tnLst>' + root + '</p:tnLst>'
+      timing = timing.replace(/<p:timing\b[^>]*>/, (open) =>
+        open.endsWith('/>') ? open.slice(0, -2) + '>' + nodes + '</p:timing>' : open + nodes,
+      )
+    }
+  }
+  const target = `<p:tgtEl><p:spTgt spid="${spid}"/></p:tgtEl>`
+  const effect =
+    `<p:par><p:cTn id="${gen.next()}" presetID="2" presetClass="mediacall" presetSubtype="0" fill="hold" nodeType="afterEffect">` +
+    '<p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:cmd type="call" cmd="playFrom(0.0)"><p:cBhvr>' +
+    `<p:cTn id="${gen.next()}" dur="1" fill="hold"/>${target}</p:cBhvr></p:cmd></p:childTnLst></p:cTn></p:par>`
+  const group = timingGroup(gen, true, effect)
+  const hasCommand = [...timing.matchAll(NARRATION_PLAY)].some((m) => timeTarget(m[0]) === spid)
+  const sequence = hasCommand
+    ? timing
+    : (insertTimeChild(timing, 'mainSeq', group, true) ??
+      insertTimeChild(timing, 'tmRoot', mainSequenceXml(gen.next(), group), true))
+  if (!sequence) return null
+  const audio =
+    '<p:audio isNarration="1"><p:cMediaNode showWhenStopped="0" vol="80000">' +
+    `<p:cTn id="${gen.next()}" fill="hold" display="0"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst>` +
+    '<p:endCondLst><p:cond evt="onNext" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:endCondLst></p:cTn>' +
+    target +
+    '</p:cMediaNode></p:audio>'
+  const patched = narrationTargets(sequence).has(spid)
+    ? sequence
+    : insertTimeChild(sequence, 'tmRoot', audio)
+  if (!patched) return null
+  if (existing)
+    return (
+      suffix.slice(0, existing.index) + patched + suffix.slice(existing.index + existing[0].length)
+    )
+  const end = suffix.lastIndexOf('</p:sld>')
+  if (end < 0) return null
+  const start = suffix.indexOf('</p:cSld>')
+  const at =
+    topLevelChildren(suffix, start < 0 ? 0 : start + '</p:cSld>'.length, end).find(
+      (node) => node.name === 'p:extLst',
+    )?.start ?? end
+  return suffix.slice(0, at) + patched + suffix.slice(at)
+}
 
 /** Content span of the mainSeq cTn; returns null when there is no main sequence. */
 function mainSeqSpan(timing: string): { start: number; end: number } | null {
@@ -649,6 +784,7 @@ export function readSlideTimingXml(bodySuffix: string): SlideAnimation[] {
   const seq = mainSeqSpan(timing)
   if (!seq) return []
   const out: SlideAnimation[] = []
+  const narrations = narrationTargets(timing)
   const re = /<p:cTn\b([^>]*\bpresetClass="[^"]*"[^>]*)>/g
   re.lastIndex = seq.start
   let m: RegExpExecArray | null
@@ -665,6 +801,7 @@ export function readSlideTimingXml(bodySuffix: string): SlideAnimation[] {
     const bodyEnd = findCTnEnd(timing, re.lastIndex)
     const body = timing.slice(re.lastIndex, bodyEnd)
     re.lastIndex = bodyEnd
+    if (isNarrationCommand(attrs, body, narrations)) continue
 
     const spidM = /<p:spTgt\s[^>]*\bspid="(\d+)"/.exec(body)
     if (!spidM) continue
@@ -742,11 +879,13 @@ function nthEffectParSpan(timing: string, n: number): { start: number; end: numb
   re.lastIndex = seq.start
   let m: RegExpExecArray | null
   let i = 0
+  const narrations = narrationTargets(timing)
   while ((m = re.exec(timing)) !== null && m.index < seq.end) {
-    if (i++ < n) {
-      re.lastIndex = findCTnEnd(timing, re.lastIndex)
-      continue
-    }
+    const end = findCTnEnd(timing, re.lastIndex)
+    const body = timing.slice(re.lastIndex, end)
+    re.lastIndex = end
+    if (isNarrationCommand(m[0], body, narrations)) continue
+    if (!/<p:spTgt\s[^>]*\bspid="\d+"/.test(body) || i++ < n) continue
     const parStart = timing.lastIndexOf('<p:par', m.index)
     if (parStart < 0) return null
     const closeAt = findBalancedClose(timing, parStart, 'p:par')
@@ -754,6 +893,28 @@ function nthEffectParSpan(timing: string, n: number): { start: number; end: numb
     return { start: parStart, end: closeAt + '</p:par>'.length }
   }
   return null
+}
+
+/** Change just the path attribute of one native effect. Ambiguous or implicit paths cannot be reshaped. */
+export function patchSlideMotionPathXml(
+  bodySuffix: string,
+  index: number,
+  path: string,
+): string | null {
+  const timing = TIMING_RE.exec(bodySuffix)
+  if (!timing) return null
+  const span = nthEffectParSpan(timing[0], index)
+  if (!span) return null
+  const block = timing[0].slice(span.start, span.end)
+  const tags = [...block.matchAll(/<p:animMotion\b[^>]*>/g)]
+  if (tags.length !== 1) return null
+  const tag = tags[0]!
+  const value = /\spath="([^"]*)"/.exec(tag[0])
+  if (!value) return null
+  const end = timing.index + span.start + tag.index! + value.index + value[0].length - 1
+  return (
+    bodySuffix.slice(0, end - value[1]!.length) + motionPathAttribute(path) + bodySuffix.slice(end)
+  )
 }
 
 /** Replay the grouping semantics to compute each animation's absolute in-group start (same as placeAnims). */
@@ -778,7 +939,7 @@ function absStarts(anims: SlideAnimation[]): number[] {
 /** Largest numeric id already in the timing; incrementally generated cTn ids continue after it (unique within the slide). */
 function makeGenAfterMaxId(timing: string): IdGen {
   let maxId = 0
-  for (const m of timing.matchAll(/\bid="(\d+)"/g)) maxId = Math.max(maxId, Number(m[1]))
+  for (const m of timing.matchAll(/\bid\s*=\s*(["'])(\d+)\1/g)) maxId = Math.max(maxId, Number(m[2]))
   let c = maxId
   return { next: () => ++c }
 }
@@ -877,6 +1038,13 @@ export function patchSlideTimingIncrementalXml(
     const i = diffIdx[0]!
     const o = old[i]!
     const a = anims[i]!
+    if (
+      a.effect === 'motionPath' &&
+      a.motionPath &&
+      animEq({ ...o, motionPath: a.motionPath }, a)
+    ) {
+      return patchSlideMotionPathXml(bodySuffix, i, a.motionPath)
+    }
     // Trigger/target unchanged (a paragraph change affects the bldP form); no later withPrev/afterPrev chain depends on this item's start/end
     if (o.trigger !== a.trigger || o.spid !== a.spid) return null
     if ((o.paragraph ?? null) !== (a.paragraph ?? null)) return null
@@ -905,9 +1073,15 @@ export function patchSlideTimingIncrementalXml(
  * whole-slide rebuild on save).
  */
 export function setSlideAnimations(slide: Slide, anims: SlideAnimation[]): void {
-  slide.bodySuffix =
+  let next =
     patchSlideTimingIncrementalXml(slide.bodySuffix, anims) ??
     patchSlideTimingXml(slide.bodySuffix, anims)
+  for (const spid of narrationTargets(slide.bodySuffix)) {
+    const complete = withNarrationPlayback(next, spid)
+    if (complete === null) throw new Error('The slide timing cannot retain its narration.')
+    next = complete
+  }
+  slide.bodySuffix = next
   slide.structureDirty = true
 }
 
@@ -977,12 +1151,13 @@ function isTriggerRef(xml: string, at: number): boolean {
  */
 export function pruneTimingForSpids(slide: Slide, spids: ReadonlySet<number>): boolean {
   if (!spids.size) return false
-  const timing = /<p:timing>[\s\S]*?<\/p:timing>/.exec(slide.bodySuffix)?.[0]
+  const timing = TIMING_RE.exec(slide.bodySuffix)?.[0]
   if (!timing) return false
   let xml = timing
   let changed = false
   for (;;) {
-    const hits = [...xml.matchAll(/<p:spTgt spid="(\d+)"/g)].filter((x) => spids.has(Number(x[1])))
+    const targets = /<p:spTgt\b[^>]*?\bspid\s*=\s*(["'])(\d+)\1/g
+    const hits = [...xml.matchAll(targets)].filter(x => spids.has(Number(x[2])))
     let removed = false
     for (const hit of hits) {
       const at = hit.index
@@ -1002,8 +1177,8 @@ export function pruneTimingForSpids(slide: Slide, spids: ReadonlySet<number>): b
         span =
           candidates.find(
             (sp) =>
-              ![...xml.slice(sp.start, sp.end).matchAll(/<p:spTgt spid="(\d+)"/g)].some(
-                (m) => !spids.has(Number(m[1])),
+              ![...xml.slice(sp.start, sp.end).matchAll(targets)].some(
+                (m) => !spids.has(Number(m[2])),
               ),
           ) ?? null
       }
@@ -1048,6 +1223,6 @@ export function pruneTimingForSpids(slide: Slide, spids: ReadonlySet<number>): b
 /** Every cNvPr id inside an element's XML fragment (group children included). */
 export function cNvPrIdsInXml(xml: string): Set<number> {
   const out = new Set<number>()
-  for (const m of xml.matchAll(/<p:cNvPr\b[^>]*?\bid="(\d+)"/g)) out.add(Number(m[1]))
+  for (const m of xml.matchAll(/<p:cNvPr\b[^>]*?\bid\s*=\s*(["'])(\d+)\1/g)) out.add(Number(m[2]))
   return out
 }

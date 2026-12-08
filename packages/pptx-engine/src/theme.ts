@@ -1,12 +1,33 @@
+// Modified by TandemFolio contributors.
 /**
  * Theme reading (read-only, never written back).
  * Provides color scheme and font scheme lookups so inheritance resolution can turn
  * schemeClr / theme fonts into final values.
  */
 import { XMLParser } from 'fast-xml-parser'
-import { asXmlNode, type XmlNode } from './xml-utils'
+import { asXmlNode, srgbHexValue, xmlArray, type XmlNode } from './xml-utils'
 
 const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@_' })
+
+type EastAsianScript = 'ja' | 'ko' | 'sc' | 'tc'
+const eastAsianScripts = { Jpan: 'ja', Hang: 'ko', Hans: 'sc', Hant: 'tc' } as const
+
+export function eastAsianScriptOfLang(tag: unknown): EastAsianScript | undefined {
+  const language = String(tag ?? '').toLowerCase()
+  if (/^ja(?:-|$)/.test(language)) return 'ja'
+  if (/^ko(?:-|$)/.test(language)) return 'ko'
+  if (/^zh-(?:hant|tw|hk|mo)(?:-|$)/.test(language)) return 'tc'
+  if (/^zh(?:-|$)/.test(language)) return 'sc'
+  return undefined
+}
+
+export function lineBreakLanguage(
+  lang: unknown,
+  altLang: unknown,
+): EastAsianScript | 'none' | undefined {
+  if (lang == null && altLang == null) return undefined
+  return eastAsianScriptOfLang(altLang) ?? eastAsianScriptOfLang(lang) ?? 'none'
+}
 
 export interface Theme {
   /** clrScheme: dk1/lt1/dk2/lt2/accent1..6/hlink/folHlink → #RRGGBB */
@@ -22,6 +43,8 @@ export interface Theme {
   /** fontScheme: major / minor East Asian fonts */
   majorEaFont?: string
   minorEaFont?: string
+  majorScriptFonts?: Partial<Record<EastAsianScript, string>>
+  minorScriptFonts?: Partial<Record<EastAsianScript, string>>
   /** fontScheme: major / minor Complex Script fonts (Arabic/Hebrew/Thai/Hindi etc.) */
   majorCsFont?: string
   minorCsFont?: string
@@ -72,7 +95,7 @@ function readColorNode(node: unknown): string | undefined {
   if (!node) return undefined
   const n = asXmlNode(node)
   const srgb = asXmlNode(n['a:srgbClr'])
-  if (n['a:srgbClr']) return '#' + String(srgb['@_val']).toUpperCase()
+  if (n['a:srgbClr']) return srgbHexValue(srgb['@_val'])
   const sys = asXmlNode(n['a:sysClr'])
   if (n['a:sysClr']) return '#' + String(sys['@_lastClr'] ?? '000000').toUpperCase()
   return undefined
@@ -82,6 +105,18 @@ function readColorNode(node: unknown): string | undefined {
 function typeface(scheme: XmlNode, font: string, script: string): string | undefined {
   const v = asXmlNode(asXmlNode(scheme[font])[script])['@_typeface']
   return typeof v === 'string' && v ? v : undefined
+}
+
+function eastAsianFonts(bucket: unknown): Partial<Record<EastAsianScript, string>> | undefined {
+  const fonts: Partial<Record<EastAsianScript, string>> = {}
+  for (const node of xmlArray(asXmlNode(bucket)['a:font'])) {
+    const script = String(node['@_script'])
+    const family = node['@_typeface']
+    if (Object.hasOwn(eastAsianScripts, script) && typeof family === 'string' && family) {
+      fonts[eastAsianScripts[script as keyof typeof eastAsianScripts]] = family
+    }
+  }
+  return Object.keys(fonts).length ? fonts : undefined
 }
 
 export function parseTheme(themeXml: string): Theme {
@@ -127,6 +162,8 @@ export function parseTheme(themeXml: string): Theme {
     minorFont,
     majorEaFont,
     minorEaFont,
+    majorScriptFonts: eastAsianFonts(fontScheme['a:majorFont']),
+    minorScriptFonts: eastAsianFonts(fontScheme['a:minorFont']),
     majorCsFont,
     minorCsFont,
     ...(fillStyles ? { fillStyles } : {}),
@@ -166,6 +203,7 @@ export function themeWithOverride(base: Theme | undefined, overrideXml: string):
 export function resolveFontRef(
   typeface: string | undefined,
   theme: Theme | undefined,
+  script?: EastAsianScript,
 ): string | undefined {
   if (!typeface) return undefined
   if (!typeface.startsWith('+')) return typeface
@@ -175,9 +213,9 @@ export function resolveFontRef(
     case '+mn-lt':
       return theme?.minorFont
     case '+mj-ea':
-      return theme?.majorEaFont ?? theme?.majorFont
+      return theme?.majorEaFont ?? (script && theme?.majorScriptFonts?.[script]) ?? theme?.majorFont
     case '+mn-ea':
-      return theme?.minorEaFont ?? theme?.minorFont
+      return theme?.minorEaFont ?? (script && theme?.minorScriptFonts?.[script]) ?? theme?.minorFont
     case '+mj-cs':
       return theme?.majorCsFont ?? theme?.majorFont
     case '+mn-cs':
@@ -218,8 +256,9 @@ const CLR_MAP_NAMES = [
 function clrMapFromTag(tag: string): Record<string, string> | undefined {
   const out: Record<string, string> = {}
   for (const name of CLR_MAP_NAMES) {
-    const m = new RegExp(`\\b${name}="([^"]+)"`).exec(tag)
-    if (m) out[name] = m[1]
+    // OPC allows single quotes, so match the attribute value either way round
+    const v = new RegExp(`\\b${name}\\s*=\\s*(["'])(.*?)\\1`).exec(tag)?.[2]
+    if (v) out[name] = v
   }
   return Object.keys(out).length ? out : undefined
 }

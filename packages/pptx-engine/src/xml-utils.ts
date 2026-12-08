@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors.
 /** XML escaping utilities (same as docx-engine's, used for patch generation). */
 
 /**
@@ -17,6 +18,21 @@ export function asXmlNode(v: unknown): XmlNode {
 export function xmlArray(v: unknown): XmlNode[] {
   if (Array.isArray(v)) return v.map(asXmlNode)
   return v ? [asXmlNode(v)] : []
+}
+
+/** DrawingML ST_Percentage stores "50%" and "50000" as the same fraction. */
+export function percentFraction(raw: unknown): number | undefined {
+  if (raw == null) return undefined
+  const text = String(raw).trim()
+  const n = Number.parseFloat(text)
+  if (!Number.isFinite(n)) return undefined
+  return text.endsWith('%') ? n / 100 : n / 100000
+}
+
+/** Read a literal DrawingML RGB or RGBA value without inventing a color from malformed input. */
+export function srgbHexValue(raw: unknown): string | undefined {
+  const text = String(raw ?? '').trim()
+  return /^[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(text) ? '#' + text.toUpperCase() : undefined
 }
 
 /** XML 1.0 forbids C0 controls (minus tab/LF/CR), U+FFFE/FFFF and lone
@@ -57,4 +73,62 @@ export function creationIdExtXml(): string {
 
 export function creationIdXml(): string {
   return `<a:extLst>${creationIdExtXml()}</a:extLst>`
+}
+
+/** Largest numeric relationship ID in an OPC relationships part, in either XML quote style. */
+export function maxRelationshipIdNumber(xml: string): number {
+  let max = 0
+  for (const match of xml.matchAll(/\sId\s*=\s*(["'])rId(\d+)\1/g)) {
+    const id = Number(match[2])
+    if (Number.isSafeInteger(id)) max = Math.max(max, id)
+  }
+  return max
+}
+
+export function hasContentTypeOverride(xml: string, path: string): boolean {
+  for (const tag of xml.matchAll(/<Override\b[^>]*>/g)) {
+    if (/\sPartName\s*=\s*(["'])(.*?)\1/.exec(tag[0])?.[2] === `/${path}`) return true
+  }
+  return false
+}
+
+export function hasDefaultFor(xml: string, extension: string): boolean {
+  for (const tag of xml.matchAll(/<Default\b[^>]*>/g)) {
+    if (/\sExtension\s*=\s*(["'])(.*?)\1/.exec(tag[0])?.[2] === extension) return true
+  }
+  return false
+}
+
+/** Scan top-level children (depth 1) in the [from,to) range of an xml fragment, returning {name,start,end}. */
+export function topLevelChildren(
+  xml: string,
+  from: number,
+  to: number,
+): Array<{ name: string; start: number; end: number }> {
+  const out: Array<{ name: string; start: number; end: number }> = []
+  const re = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<(\/?)([^\s/<>!?]+)((?:"[^"]*"|'[^']*'|[^"'>])*?)(\/?)>/g
+  re.lastIndex = from
+  let depth = 0
+  let curStart = -1
+  let curName = ''
+  let m: RegExpExecArray | null
+  while ((m = re.exec(xml)) !== null && m.index < to) {
+    if (!m[2]) continue
+    const closing = m[1] === '/'
+    const selfClose = m[4] === '/'
+    if (!closing && !selfClose) {
+      if (depth === 0) {
+        curStart = m.index
+        curName = m[2]!
+      }
+      depth++
+    } else if (closing) {
+      if (depth === 0) break
+      depth--
+      if (depth === 0) out.push({ name: curName, start: curStart, end: re.lastIndex })
+    } else if (selfClose && depth === 0) {
+      out.push({ name: m[2]!, start: m.index, end: re.lastIndex })
+    }
+  }
+  return out
 }

@@ -1,6 +1,12 @@
+// Modified by TandemFolio contributors.
 import { describe, it, expect } from 'vitest'
-import { HeuristicMetrics, OpentypeMetrics, type OpentypeFontLike } from '../src/metrics'
-import { DEFAULT_INSETS_EMU, layoutText } from '../src/text-layout'
+import {
+  HeuristicMetrics,
+  OpentypeMetrics,
+  type FontMetricsProvider,
+  type OpentypeFontLike,
+} from '../src/metrics'
+import { DEFAULT_INSETS_EMU, layoutText, type TextLayoutInput } from '../src/text-layout'
 import { makeViewport } from '../src/coords'
 import { DEFAULT_BODY_INSETS, type Paragraph, type TextBody } from '@genoffice/pptx-engine'
 
@@ -340,7 +346,11 @@ describe('2.3 text layout', () => {
   it('kinsoku: a closing mark never starts a line (its predecessor is pulled down)', () => {
     // 4 chars fit per line (4 × 24px = 96px); without kinsoku 、would head line 2
     const layout = layoutText({
-      body: body({ paragraphs: [{ runs: [{ text: 'ああああ、いい', fontSize: 24 }] }] }),
+      body: body({
+        paragraphs: [
+          { hangingPunct: false, runs: [{ text: 'ああああ、いい', fontSize: 24, eaLang: 'ja' }] },
+        ],
+      }),
       boxWidthPx: 96,
       boxHeightPx: 3000,
       metrics: new HeuristicMetrics(),
@@ -353,7 +363,11 @@ describe('2.3 text layout', () => {
 
   it('kinsoku: chained closing marks pull the whole tail down', () => {
     const layout = layoutText({
-      body: body({ paragraphs: [{ runs: [{ text: 'あああ。」いい', fontSize: 24 }] }] }),
+      body: body({
+        paragraphs: [
+          { hangingPunct: false, runs: [{ text: 'あああ。」いい', fontSize: 24, eaLang: 'ja' }] },
+        ],
+      }),
       boxWidthPx: 96,
       boxHeightPx: 3000,
       metrics: new HeuristicMetrics(),
@@ -366,7 +380,11 @@ describe('2.3 text layout', () => {
 
   it('kinsoku: an opening bracket never ends a line', () => {
     const layout = layoutText({
-      body: body({ paragraphs: [{ runs: [{ text: 'あああ「いいい', fontSize: 24 }] }] }),
+      body: body({
+        paragraphs: [
+          { hangingPunct: false, runs: [{ text: 'あああ「いいい', fontSize: 24, eaLang: 'ja' }] },
+        ],
+      }),
       boxWidthPx: 96,
       boxHeightPx: 3000,
       metrics: new HeuristicMetrics(),
@@ -1545,6 +1563,80 @@ describe('paragraph marR / tab stops / dash & wide-space wrapping', () => {
   })
 })
 
+describe('hard-break measurement cost (#1007)', () => {
+  const m = new HeuristicMetrics()
+  const style = { fontFamily: 'Arial', fontSizePx: 32, bold: false, italic: false }
+  const w = (t: string) => m.measure(t, style)
+
+  /** HeuristicMetrics plus a tally of how much text the layout asked to measure. */
+  const counting = () => {
+    let calls = 0
+    let chars = 0
+    const provider: FontMetricsProvider = {
+      metrics: (s) => m.metrics(s),
+      measure: (text, s) => {
+        calls++
+        chars += [...text].length
+        return m.measure(text, s)
+      },
+    }
+    return { provider, stats: () => ({ calls, chars }) }
+  }
+
+  const layoutOf = (
+    text: string,
+    boxWidthPx: number,
+    metrics: FontMetricsProvider,
+    para: Partial<Paragraph> = {},
+  ) =>
+    layoutText({
+      body: body({ paragraphs: [{ runs: [{ text, fontSize: 24 }], ...para }] }),
+      boxWidthPx,
+      boxHeightPx: 200_000,
+      metrics,
+      vp,
+    }).lines.map((l) => l.runs.map((r) => r.text).join(''))
+
+  it('measures an over-long word linearly instead of re-measuring the whole buffer', () => {
+    // One word, no spaces, 4000 clusters in a box that holds 100. The old code
+    // re-measured the whole buffer for every grapheme (~40 lines x 1+2+..+100),
+    // so the characters handed to measure grew quadratically; a linear layout
+    // pass measures each line once.
+    const cluster = w('\uac00')
+    const perLine = 100
+    const pattern = '\uac00\uB098\uB2E4\uB77C\uB9C8\uBC14\uC0AC\uC544'
+    const text = pattern.repeat(500)
+    const n = [...text].length
+    expect(n).toBe(4000)
+    const c = counting()
+    const out = layoutOf(text, cluster * perLine, c.provider)
+    expect(out).toHaveLength(n / perLine)
+    expect([...out[0]!].length).toBe(perLine)
+    expect(out.join('')).toBe(text)
+    expect(c.stats().chars).toBeLessThan(n * 10)
+  })
+
+  it('letter spacing on an over-long word also measures linearly', () => {
+    const cluster = w('\uac00')
+    const text = '\uac00\uB098\uB2E4\uB77C'.repeat(1000)
+    const n = [...text].length
+    const c = counting()
+    const out = layoutOf(text, cluster * 100, c.provider, {
+      runs: [{ text, fontSize: 24, letterSpacing: 2 }],
+    })
+    expect(out.length).toBeGreaterThan(1)
+    expect(out.join('')).toBe(text)
+    // the letter-spacing term used to be recomputed over the whole buffer too
+    expect(c.stats().chars).toBeLessThan(n * 10)
+  })
+
+  it('a word that fits on one line is never hard-broken', () => {
+    const text = '\uac00\uB098\uB2E4'
+    const c = counting()
+    expect(layoutOf(text, w(text) + 1, c.provider)).toEqual([text])
+  })
+})
+
 it('first-line tabs land on inset-absolute stops despite a first-line indent', () => {
   const m = new HeuristicMetrics()
   const lines = layoutText({
@@ -1624,4 +1716,122 @@ it('enclosed alphanumerics measure full-width in the missing-glyph fallback', ()
   const style = { fontFamily: 'Century Gothic', fontSizePx: 100, bold: false, italic: false }
   // ⑤ falls back to a CJK font at draw time; measuring it narrow overlaps the next run
   expect(m.measure('⑤', style)).toBeCloseTo(100, 0)
+})
+
+describe('line breaking follows the run language tag (PowerPoint for Mac probe)', () => {
+  const m = new HeuristicMetrics()
+  const style = { fontFamily: 'Arial', fontSizePx: 32, bold: false, italic: false }
+  const w = (t: string) => m.measure(t, style)
+  const lines = (
+    text: string,
+    boxWidthPx: number,
+    run: Partial<Paragraph['runs'][number]>,
+    para: Partial<Paragraph> = {},
+    defaultEaLang?: TextLayoutInput['defaultEaLang'],
+  ) =>
+    layoutText({
+      body: body({ paragraphs: [{ runs: [{ text, fontSize: 24, ...run }], ...para }] }),
+      boxWidthPx,
+      boxHeightPx: 3000,
+      metrics: m,
+      vp,
+      ...(defaultEaLang ? { defaultEaLang } : {}),
+    }).lines.map((l) =>
+      l.runs
+        .map((r) => r.text)
+        .join('')
+        .trim(),
+    )
+  const A4 = '\u3042\u3042\u3042\u3042'
+  const A3 = '\u3042\u3042\u3042'
+  const box = w(A4) + 1
+
+  it('en-US CJK text has no kinsoku: a closing mark may start a line', () => {
+    expect(lines(`${A4}\u3002\u3044`, box, { eaLang: 'none' })).toEqual([A4, '\u3002\u3044'])
+    expect(lines(`${A3}\u300c\u3044\u3044`, box, { eaLang: 'none' })).toEqual([
+      `${A3}\u300c`,
+      '\u3044\u3044',
+    ])
+  })
+
+  it('ja-JP keeps the long-vowel mark off a line start; zh-CN does not', () => {
+    expect(lines(`${A4}\u30fc\u3044`, box, { eaLang: 'ja' })).toEqual([A3, '\u3042\u30fc\u3044'])
+    expect(lines(`${A4}\u30fc\u3044`, box, { eaLang: 'sc' })).toEqual([A4, '\u30fc\u3044'])
+  })
+
+  it('each language hangs its own closing marks: \uff09 hangs in zh-CN, is pulled in ja-JP', () => {
+    expect(lines(`${A4}\uff09\u3044`, box, { eaLang: 'sc' })).toEqual([`${A4}\uff09`, '\u3044'])
+    expect(lines(`${A4}\uff09\u3044`, box, { eaLang: 'ja' })).toEqual([A3, '\u3042\uff09\u3044'])
+  })
+
+  it('ko-KR rules need Hangul: a Hanja-only line keeps none', () => {
+    const han4 = '\u56fd\u56fd\u56fd\u56fd'
+    expect(lines(`${han4}\u3002\u56fd`, box, { eaLang: 'ko' })).toEqual([han4, '\u3002\u56fd'])
+  })
+
+  it('latinLnBrk="1" splits a Latin word mid-word to fill the line', () => {
+    const latinBox = w('aaa bbbb') + 1
+    expect(lines('aaa bbbbbbb', latinBox, {}, { latinLnBrk: true })).toEqual(['aaa bbbb', 'bbb'])
+    // without the flag the word moves down whole
+    expect(lines('aaa bbbbbbb', latinBox, {})).toEqual(['aaa', 'bbbbbbb'])
+  })
+
+  it('latinLnBrk="1" keeps Latin words whole in Korean-tagged text', () => {
+    const latinBox = w('aaa bbbb') + 1
+    expect(lines('aaa bbbbbbb', latinBox, { eaLang: 'ko' }, { latinLnBrk: true })).toEqual([
+      'aaa',
+      'bbbbbbb',
+    ])
+  })
+})
+
+describe('text with no language tag anywhere follows the default editing language', () => {
+  const m = new HeuristicMetrics()
+  const style = { fontFamily: 'Arial', fontSizePx: 32, bold: false, italic: false }
+  const w = (t: string) => m.measure(t, style)
+  const lines = (
+    text: string,
+    boxWidthPx: number,
+    run: Partial<Paragraph['runs'][number]>,
+    defaultEaLang?: TextLayoutInput['defaultEaLang'],
+  ) =>
+    layoutText({
+      body: body({ paragraphs: [{ runs: [{ text, fontSize: 24, ...run }] }] }),
+      boxWidthPx,
+      boxHeightPx: 3000,
+      metrics: m,
+      vp,
+      ...(defaultEaLang ? { defaultEaLang } : {}),
+    }).lines.map((l) =>
+      l.runs
+        .map((r) => r.text)
+        .join('')
+        .trim(),
+    )
+  const A4 = '\u3042\u3042\u3042\u3042'
+  const box = w(A4) + 1
+  const text = `${A4}\u3002\u3044`
+
+  it('an untagged run takes the default language: ja-JP lets the full stop hang', () => {
+    expect(lines(text, box, {}, 'ja')).toEqual([`${A4}\u3002`, '\u3044'])
+  })
+
+  it('without a default, an untagged run has no East Asian rules (an en-US install)', () => {
+    expect(lines(text, box, {})).toEqual([A4, '\u3002\u3044'])
+  })
+
+  it('an explicit non-East-Asian tag is not overridden by the default', () => {
+    expect(lines(text, box, { eaLang: 'none' }, 'ja')).toEqual([A4, '\u3002\u3044'])
+  })
+
+  it("a run's own East Asian tag wins over the default", () => {
+    expect(lines(`${A4}\u30fc\u3044`, box, { eaLang: 'sc' }, 'ja')).toEqual([A4, '\u30fc\u3044'])
+  })
+
+  it('a ko-KR default keeps untagged Hangul words whole', () => {
+    const hangulBox = w('\uac00\ub098\ub2e4 \ub77c') + 1
+    const korean = '\uac00\ub098\ub2e4 \ub77c\ub9c8\ubc14'
+    expect(lines(korean, hangulBox, {}, 'ko')).toEqual(['\uac00\ub098\ub2e4', '\ub77c\ub9c8\ubc14'])
+    expect(lines(korean, hangulBox, {})).toEqual(['\uac00\ub098\ub2e4 \ub77c', '\ub9c8\ubc14'])
+  })
 })

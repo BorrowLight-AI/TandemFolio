@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors.
 /** setElementEffects: <a:effectLst> shadow/glow/softEdge byte surgery. */
 import { describe, it, expect } from 'vitest'
 import { addElement, createBlankPptx, openPptx, setElementEffects } from '../src/index'
@@ -16,6 +17,12 @@ async function shapeSlide() {
 }
 
 describe('setElementEffects', () => {
+  it('writes a padded glow color and preserves its alpha', async () => {
+    const { slide, el } = await shapeSlide()
+    setElementEffects(slide, el.id, { glow: { color: ' #AABBCC66 ', radius: 100 } })
+    expect(el.anchor.originalXml).toContain('<a:srgbClr val="AABBCC"><a:alpha val="40000"/></a:srgbClr>')
+  })
+
   it('writes an outer shadow with alpha color and mirrors the model', async () => {
     const { slide, el } = await shapeSlide()
     expect(

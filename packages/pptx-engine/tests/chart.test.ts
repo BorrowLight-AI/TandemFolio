@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for chart date-system coverage.
 import { describe, it, expect } from 'vitest'
 import { parseChartXml } from '../src/chart'
 import { buildChartSpaceXml } from '../src/chart-insert'
@@ -44,6 +45,19 @@ describe('parseChartXml', () => {
     expect(m.valAxis?.labelSizePt).toBe(12)
   })
 
+  /**
+   * sz="auto" is a legal attribute value that parseInt turns into NaN, and a
+   * NaN labelSizePt is not nullish: the render layer's
+   * `valAxis?.labelSizePt ?? default` takes the NaN and the value axis label
+   * gutter collapses.
+   */
+  it('ignores a non-numeric axis label size instead of storing NaN', () => {
+    const m = parseChartXml(LINE_CHART.replace('sz="1200"', 'sz="auto"'))!
+    expect(m.valAxis?.labelSizePt).toBeUndefined()
+    // the rest of the axis text properties still parse
+    expect(m.valAxis?.labelColor).toBe('#666666')
+  })
+
   it('parses clustered bar chart with fill color and gapWidth', () => {
     const m = parseChartXml(BAR_CHART)!
     expect(m.kind).toBe('bar')
@@ -53,6 +67,29 @@ describe('parseChartXml', () => {
     expect(m.series[0]!.color).toBe('#629BF8')
     expect(m.series[0]!.values).toEqual([30.5, 35])
     expect(m.legendPos).toBeUndefined()
+  })
+
+  it('gapWidth: a valid value is kept, a malformed one falls back to 150 (never NaN)', () => {
+    const withGap = (gap: string) =>
+      parseChartXml(BAR_CHART.replace('<c:gapWidth val="28"/>', gap))!
+
+    // Valid: parsed through untouched
+    expect(withGap('<c:gapWidth val="28"/>').gapWidthPct).toBe(28)
+    expect(withGap('<c:gapWidth val="0"/>').gapWidthPct).toBe(0)
+
+    // Malformed: parseInt yields NaN, which must never reach the chart geometry
+    // (it would be rounded on write-back and make every bar disappear)
+    for (const bad of [
+      '<c:gapWidth val="abc"/>',
+      '<c:gapWidth val=""/>',
+      '<c:gapWidth val="  "/>',
+      '<c:gapWidth/>',
+      '',
+    ]) {
+      const gapWidthPct = withGap(bad).gapWidthPct
+      expect(gapWidthPct).toBe(150)
+      expect(Number.isFinite(gapWidthPct)).toBe(true)
+    }
   })
 
   it('returns null for chart space without recognizable plot', () => {
@@ -174,6 +211,21 @@ describe('parseChartXml', () => {
     expect(m.valAxis?.gridColor).toBe('#E6E6E6')
   })
 
+  it('drops non-finite chart axis bounds instead of poisoning scale math', () => {
+    const HOSTILE = `<c:chartSpace xmlns:c="c" xmlns:a="a"><c:chart><c:plotArea>
+<c:scatterChart><c:scatterStyle val="lineMarker"/>
+<c:ser><c:idx val="0"/>
+  <c:xVal><c:numRef><c:f>x</c:f><c:numCache><c:ptCount val="1"/><c:pt idx="0"><c:v>1</c:v></c:pt></c:numCache></c:numRef></c:xVal>
+  <c:yVal><c:numRef><c:f>y</c:f><c:numCache><c:ptCount val="1"/><c:pt idx="0"><c:v>2</c:v></c:pt></c:numCache></c:numRef></c:yVal>
+</c:ser></c:scatterChart>
+<c:valAx><c:axPos val="b"/><c:scaling><c:min val="Infinity"/><c:max val="NaN"/></c:scaling></c:valAx>
+</c:plotArea></c:chart></c:chartSpace>`
+    const m = parseChartXml(HOSTILE)!
+    expect(m.catAxis?.min).toBeUndefined()
+    expect(m.catAxis?.max).toBeUndefined()
+    expect(m.series[0]!.values).toEqual([2])
+  })
+
   it('parses radar chart: radarStyle + categories', () => {
     const RADAR = `<c:chartSpace xmlns:c="c" xmlns:a="a"><c:chart><c:plotArea>
 <c:radarChart><c:radarStyle val="filled"/>
@@ -189,6 +241,22 @@ describe('parseChartXml', () => {
     expect(m.categories).toEqual(['Listen', 'Speak', 'Read', 'Write'])
     expect(m.series[0]!.color).toBe('#ED7D31')
     expect(m.series[0]!.values).toEqual([3, 4, 5, 2])
+  })
+
+  it('caps hostile ptCount and ignores sparse out-of-range idx', () => {
+    const HOSTILE = `<c:chartSpace xmlns:c="c" xmlns:a="a"><c:chart><c:plotArea>
+<c:barChart><c:barDir val="col"/>
+<c:ser><c:idx val="0"/>
+  <c:cat><c:strRef><c:f>x</c:f><c:strCache><c:ptCount val="1000000000"/><c:pt idx="0"><c:v>A</c:v></c:pt><c:pt idx="999999999"><c:v>Z</c:v></c:pt></c:strCache></c:strRef></c:cat>
+  <c:val><c:numRef><c:f>y</c:f><c:numCache><c:ptCount val="2"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>2</c:v></c:pt></c:numCache></c:numRef></c:val>
+</c:ser></c:barChart>
+</c:plotArea></c:chart></c:chartSpace>`
+    const start = Date.now()
+    const m = parseChartXml(HOSTILE)!
+    expect(Date.now() - start).toBeLessThan(10000)
+    expect(m.categories?.length).toBeLessThanOrEqual(10000)
+    expect(m.categories?.[0]).toBe('A')
+    expect(m.series[0]!.values).toEqual([1, 2])
   })
 
   it('parses bar+line combo: both plots kept, series tagged with plotKind', () => {
@@ -594,6 +662,19 @@ describe('date axis and stacked area', () => {
     expect(m.categories).toEqual(['1/5/2002', '1/6/2002'])
   })
 
+  it('displays Excel serials before March 1900, including its leap-day placeholder', () => {
+    const xml = AREA.replace('37261', '1').replace('37262', '60')
+    expect(parseChartXml(xml)?.categories).toEqual(['1/1/1900', '2/29/1900'])
+  })
+
+  it.each(['<c:date1904 val="1"/>', '<c:date1904 val="true"/>', '<c:date1904/>'])(
+    'formats dates in a chart with the 1904 epoch (%s)',
+    flag => {
+      const xml = AREA.replace('<c:chart>', flag + '<c:chart>').replace('37261', '0').replace('37262', '1')
+      expect(parseChartXml(xml)?.categories).toEqual(['1/1/1904', '1/2/1904'])
+    }
+  )
+
   it('area charts carry their grouping; c:dateAx parses as the category axis', () => {
     const m = parseChartXml(AREA)!
     expect(m.grouping).toBe('stacked')
@@ -916,5 +997,57 @@ describe('colorScheme on line-family kinds (Bugbot: fill-only spPr keeps theme l
       })
       expect(xml, kind).toContain('<a:ln w="28575"><a:solidFill><a:srgbClr val="123456"/>')
     }
+  })
+})
+
+describe('date axis chronological order', () => {
+  const chartXml = (orientation: string, serials: number[]) => {
+    const pts = (vals: Array<number | string>) =>
+      vals.map((v, i) => `<c:pt idx="${i}"><c:v>${v}</c:v></c:pt>`).join('')
+    return `<?xml version="1.0"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/><c:order val="0"/>
+<c:dPt><c:idx val="0"/><c:spPr><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></c:spPr></c:dPt>
+<c:cat><c:numRef><c:numCache><c:formatCode>mmm\\-yy</c:formatCode><c:ptCount val="${serials.length}"/>${pts(serials)}</c:numCache></c:numRef></c:cat>
+<c:val><c:numRef><c:numCache><c:ptCount val="${serials.length}"/>${pts([10, 20, 30])}</c:numCache></c:numRef></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:barChart>
+<c:dateAx><c:axId val="1"/><c:scaling><c:orientation val="${orientation}"/></c:scaling><c:crossAx val="2"/></c:dateAx>
+<c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:crossAx val="1"/></c:valAx>
+</c:plotArea></c:chart></c:chartSpace>`
+  }
+
+  it('sorts descending sheet dates ascending and moves the values and point overrides with them', () => {
+    // 46174 = Jun-26, 46143 = May-26, 46113 = Apr-26 (sheet order newest first)
+    const m = parseChartXml(chartXml('maxMin', [46174, 46143, 46113]))!
+    expect(m.categories).toEqual(['Apr-26', 'May-26', 'Jun-26'])
+    expect(m.series[0]!.values).toEqual([30, 20, 10])
+    // the red point was Jun-26 (sheet index 0) and stays on Jun-26
+    expect(m.series[0]!.pointColors?.[2]).toBe('#FF0000')
+    expect(m.series[0]!.pointColors?.[0]).toBeUndefined()
+    expect(m.catAxis?.reversed).toBe(true)
+  })
+
+  it('reorders a series shorter than the categories by point index', () => {
+    const xml = chartXml('maxMin', [46174, 46143, 46113]).replace(
+      /<c:val>.*?<\/c:val>/s,
+      '<c:val><c:numRef><c:numCache><c:ptCount val="2"/><c:pt idx="0"><c:v>10</c:v></c:pt><c:pt idx="1"><c:v>20</c:v></c:pt></c:numCache></c:numRef></c:val>',
+    )
+    const m = parseChartXml(xml)!
+    // Jun (10) and May (20) keep their dates; Apr has no point
+    expect(m.series[0]!.values).toEqual([null, 20, 10])
+  })
+
+  it('leaves ascending dates and text categories untouched', () => {
+    const m = parseChartXml(chartXml('minMax', [46113, 46143, 46174]))!
+    expect(m.categories).toEqual(['Apr-26', 'May-26', 'Jun-26'])
+    expect(m.series[0]!.values).toEqual([10, 20, 30])
+  })
+
+  it('moves value-from-cells labels with their points', () => {
+    const dlbls = `<c:dLbls><c:extLst><c:ext uri="{CE6537A1-D6FC-4f65-9D91-7224C49458BB}" xmlns:c15="http://schemas.microsoft.com/office/drawing/2012/chart"><c15:showDataLabelsRange val="1"/></c:ext></c:extLst></c:dLbls>`
+    const dlblRange = `<c:extLst><c:ext uri="{02D57815-91ED-43cb-92C2-25804820EDAC}" xmlns:c15="http://schemas.microsoft.com/office/drawing/2012/chart"><c15:datalabelsRange><c15:dlblRangeCache><c:pt idx="0"><c:v>Jun cell</c:v></c:pt><c:pt idx="1"><c:v>May cell</c:v></c:pt><c:pt idx="2"><c:v>Apr cell</c:v></c:pt></c15:dlblRangeCache></c15:datalabelsRange></c:ext></c:extLst>`
+    const xml = chartXml('maxMin', [46174, 46143, 46113])
+      .replace('<c:cat>', `${dlbls}<c:cat>`)
+      .replace('</c:val>', `</c:val>${dlblRange}`)
+    const m = parseChartXml(xml)!
+    // sheet order Jun/May/Apr carries labels Jun/May/Apr: the plot reads Apr/May/Jun
+    expect(m.series[0]!.pointLabels).toEqual(['Apr cell', 'May cell', 'Jun cell'])
   })
 })

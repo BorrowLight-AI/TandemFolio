@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors.
 /// Full-page background normalization. The cloud html→pptx converter encodes the
 /// page background as ordinary bottom-of-z-order full-page shapes when its own
 /// promotion heuristics miss (e.g. a 1px fully-transparent border on the
@@ -36,7 +37,7 @@ function coversPage(t: Transform, size: SlideSize, maxAreaRatio: number): boolea
 }
 
 function isOpaqueColor(c: ResolvedColor): boolean {
-  return /^#?[0-9a-fA-F]{6}$/.test(c) || /^#?[0-9a-fA-F]{6}[fF]{2}$/.test(c)
+  return /^#?[0-9a-f]{6}(?:ff)?$/i.test(c.trim())
 }
 
 /** No stroke, zero width, or a fully transparent stroke color (#RRGGBB00). */
@@ -44,7 +45,7 @@ function strokeInvisible(stroke: Stroke | undefined): boolean {
   if (!stroke || stroke.width === 0 || stroke.fill.type === 'none') return true
   return (
     stroke.fill.type === 'solid' &&
-    (stroke.fill.color === 'none' || /^#?[0-9a-fA-F]{6}00$/.test(stroke.fill.color))
+    (stroke.fill.color === 'none' || /^#?[0-9a-fA-F]{6}00$/.test(stroke.fill.color.trim()))
   )
 }
 
@@ -102,8 +103,9 @@ export function promoteSlideBackground(slide: Slide, size: SlideSize): boolean {
   const fill = leading[leading.length - 1]!.fill
   if (fill?.type !== 'solid') return false
   slide.elements.splice(0, leading.length)
-  slide.bodyPrefix = patchSlideBackgroundXml(slide.bodyPrefix, fill.color)
-  slide.background = { type: 'solid', color: fill.color }
+  const color = fill.color.trim()
+  slide.bodyPrefix = patchSlideBackgroundXml(slide.bodyPrefix, color)
+  slide.background = { type: 'solid', color }
   slide.structureDirty = true
   return true
 }

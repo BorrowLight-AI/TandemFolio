@@ -1,4 +1,5 @@
 /**
+ * Modified by TandemFolio contributors for chart date-system compatibility.
  * Chart parsing (ppt/charts/chartN.xml → ChartModel).
  *
  * Read-only semantic parsing: on a slide a chart is a separate part referenced by
@@ -131,6 +132,10 @@ export interface ChartModel {
   /** Series overlap within a category (% of bar width, c:overlap; negative spreads bars apart) */
   overlapPct?: number
   categories: string[]
+  /** Original cache index of each plotted point when the date axis sorts it. */
+  sourcePointOrder?: number[]
+  /** Numeric category cells in workbook order, including the source display format. */
+  numericCategories?: { values: (number | null)[]; formatCode: string; date1904: boolean }
   series: ChartSeries[]
   /** Legend position (undefined when there is no c:legend) */
   legendPos?: 't' | 'b' | 'l' | 'r' | 'tr'
@@ -268,7 +273,10 @@ export function parseChartXml(
   } catch {
     return null
   }
-  const chart = doc['c:chartSpace']?.['c:chart']
+  const space = doc['c:chartSpace']
+  const chart = space?.['c:chart']
+  const dateFlag = space?.['c:date1904']
+  const date1904 = dateFlag != null && ['1', 'true'].includes(dateFlag['@_val'] ?? 'true')
   const plotArea = chart?.['c:plotArea']
   if (!plotArea) return null
 
@@ -339,6 +347,8 @@ export function parseChartXml(
 
   const series: ChartSeries[] = []
   let categories: string[] = []
+  let categorySerials: number[] | undefined
+  let numericCategories: ChartModel['numericCategories']
   let categoryGroups: Array<{ label: string; start: number }> | undefined
   const parsePlotSeries = (
     plotNode: any,
@@ -369,7 +379,9 @@ export function parseChartXml(
         const sizes = readNumPoints(ser['c:bubbleSize'])
         if (sizes.length) s.bubbleSizes = sizes
       }
-      const name = readStrPoints(ser['c:tx'])[0]
+      const literal = ser['c:tx']?.['c:v']
+      const name =
+        literal != null ? String(literal?.['#text'] ?? literal) : readStrPoints(ser['c:tx'])[0]
       if (name != null) s.name = name
       // Bubble color is the fill (the line is only the outline), unlike line/scatter/radar
       const color = serColor(
@@ -438,7 +450,20 @@ export function parseChartXml(
       }
       series.push(s)
       // Categories: take the first non-empty series' cat
-      if (!categories.length) categories = readStrPoints(ser['c:cat'])
+      if (!categories.length) {
+        categories = readStrPoints(ser['c:cat'], date1904)
+        const cache = ser['c:cat']?.['c:numRef']?.['c:numCache'] ?? ser['c:cat']?.['c:numLit']
+        if (cache) {
+          const serials = readPoints(cache).map((value) => (value?.trim() ? Number(value) : NaN))
+          const fmt = cache['c:formatCode']
+          numericCategories = {
+            values: serials.map((value) => (Number.isFinite(value) ? value : null)),
+            formatCode: typeof fmt === 'string' ? fmt : String(fmt?.['#text'] ?? 'General'),
+            date1904,
+          }
+          if (serials.every(Number.isFinite)) categorySerials = serials
+        }
+      }
       // Multi-level category axis: the outer level groups leaf categories (CA | SF, LA)
       if (!categoryGroups) {
         const multi = ser['c:cat']?.['c:multiLvlStrRef']?.['c:multiLvlStrCache']
@@ -479,6 +504,7 @@ export function parseChartXml(
   }
 
   const model: ChartModel = { kind, categories, series }
+  if (numericCategories) model.numericCategories = numericCategories
   if (categoryGroups) model.categoryGroups = categoryGroups
 
   if (is3D) {
@@ -524,8 +550,11 @@ export function parseChartXml(
   if (kind === 'bar') {
     const dir = plot['c:barDir']?.['@_val']
     model.barDir = dir === 'bar' ? 'bar' : 'col'
-    const gap = plot['c:gapWidth']?.['@_val']
-    model.gapWidthPct = gap != null ? parseInt(gap, 10) : 150
+    // A malformed c:gapWidth (val="abc", an empty element, ...) parses to NaN, which
+    // would flow into the chart geometry and into Math.round on write-back and make
+    // every bar disappear. Guard it like the up/down-bar and chartEx gapWidths do.
+    const gap = parseInt(plot['c:gapWidth']?.['@_val'], 10)
+    model.gapWidthPct = Number.isFinite(gap) ? gap : 150
     const ov = plot['c:overlap']?.['@_val']
     if (ov != null) model.overlapPct = parseInt(ov, 10) || 0
   }
@@ -811,6 +840,7 @@ export function parseChartXml(
     const catAx = parseAxis(pick?.n, theme)
     if (catAx || pick?.date)
       model.catAxis = { ...(catAx ?? {}), ...(pick?.date ? { isDate: true } : {}) }
+      if (pick?.date && categorySerials && !categoryGroups) sortByDate(model, categorySerials)
   }
   // Source-linked data labels inherit the value axis's number format
   if (model.dataLabels && !model.dataLabelFmt && model.valAxis?.numFmt)
@@ -831,8 +861,8 @@ function readNumPoints(node: any): Array<number | null> {
 }
 
 /** String cache (strRef/strCache or the innermost lvl of multiLvlStrRef) → string[]. */
-function readStrPoints(node: any): string[] {
-  const strCache = node?.['c:strRef']?.['c:strCache']
+function readStrPoints(node: any, date1904 = false): string[] {
+  const strCache = node?.['c:strRef']?.['c:strCache'] ?? node?.['c:strLit']
   if (strCache) return readPoints(strCache).map((v) => v ?? '')
   const multi = node?.['c:multiLvlStrRef']?.['c:multiLvlStrCache']
   if (multi) {
@@ -844,7 +874,7 @@ function readStrPoints(node: any): string[] {
     // The innermost (first lvl) holds the leaf categories
     if (lvls.length) return readPoints(lvls[0]).map((v) => v ?? '')
   }
-  const numCache = node?.['c:numRef']?.['c:numCache']
+  const numCache = node?.['c:numRef']?.['c:numCache'] ?? node?.['c:numLit']
   if (numCache) {
     // Date categories: numeric serials + a date formatCode in the cache (PowerPoint
     // displays the formatted date, e.g. 37261 + m/d/yyyy → 1/5/2002)
@@ -855,19 +885,51 @@ function readStrPoints(node: any): string[] {
       if (v == null) return ''
       if (!isDate) return v
       const serial = parseFloat(v)
-      return Number.isFinite(serial) ? formatDateSerial(serial, fmtStr) : v
+      return Number.isFinite(serial) ? formatDateSerial(serial, fmtStr, date1904) : v
     })
   }
   return []
 }
 
-/** Excel date serial (days since 1899-12-30) formatted per the common date codes. */
-function formatDateSerial(serial: number, fmt: string): string {
-  const ms = (serial - 25569) * 86400000 // 25569 = days 1899-12-30 → 1970-01-01
+/** A date axis plots dates chronologically. Cell labels and formatting belong to their original point. */
+function sortByDate(model: ChartModel, serials: number[]): void {
+  if (serials.length !== model.categories.length) return
+  const order = serials.map((_, index) => index).sort((a, b) => serials[a]! - serials[b]!)
+  if (order.every((index, sortedIndex) => index === sortedIndex)) return
+  model.sourcePointOrder = order
+  const reorder = <T>(items: T[]): T[] =>
+    [...order.map((index) => items[index]!), ...items.slice(order.length)]
+  const remap = new Map(order.map((oldIndex, newIndex) => [oldIndex, newIndex]))
+  const sparse = <T>(items: T[] | undefined): T[] | undefined => {
+    if (!items) return undefined
+    const sorted: T[] = []
+    for (const key of Object.keys(items)) {
+      const index = Number(key)
+      sorted[remap.get(index) ?? index] = items[index]!
+    }
+    return sorted
+  }
+  model.categories = reorder(model.categories)
+  for (const series of model.series) {
+    series.values = reorder(series.values).map((value) => value ?? null)
+    if (series.pointLabels) series.pointLabels = reorder(series.pointLabels)
+    series.pointColors = sparse(series.pointColors)
+    series.pointExplosionPct = sparse(series.pointExplosionPct)
+  }
+}
+
+/** Format a date serial using the chart’s selected Excel epoch. */
+function formatDateSerial(serial: number, fmt: string, date1904: boolean): string {
+  const epoch = date1904
+    ? Date.UTC(1904, 0, 1)
+    : serial < 60
+      ? Date.UTC(1899, 11, 31)
+      : Date.UTC(1899, 11, 30)
+  const ms = epoch + serial * 86400000
   const d = new Date(ms)
   const yyyy = d.getUTCFullYear()
   const mNum = d.getUTCMonth() + 1
-  const dayNum = d.getUTCDate()
+  const dayNum = !date1904 && Math.floor(serial) === 60 ? 29 : d.getUTCDate()
   const MONTHS = [
     'Jan',
     'Feb',
@@ -894,14 +956,23 @@ function formatDateSerial(serial: number, fmt: string): string {
 }
 
 /** c:pt list → value array ordered by idx. */
+/** Largest point count honored: a hostile ptCount must not allocate the array. */
+const MAX_CHART_POINTS = 10000
+
 function readPoints(cache: any): Array<string | null> {
   const ptsRaw = cache?.['c:pt']
   const pts: any[] = Array.isArray(ptsRaw) ? ptsRaw : ptsRaw ? [ptsRaw] : []
   const count = cache?.['c:ptCount']?.['@_val']
-  const n = count != null ? parseInt(count, 10) : pts.length
-  const out: Array<string | null> = new Array(Math.max(n, pts.length)).fill(null)
+  const parsed = count != null ? parseInt(count, 10) : pts.length
+  const n = Number.isFinite(parsed) ? Math.min(Math.max(0, parsed), MAX_CHART_POINTS) : pts.length
+  const out: Array<string | null> = new Array(
+    Math.max(n, Math.min(pts.length, MAX_CHART_POINTS)),
+  ).fill(null)
   for (const pt of pts) {
     const idx = parseInt(pt['@_idx'], 10) || 0
+    // A sparse hostile idx would grow the array without bound: ignore
+    // out-of-range entries instead.
+    if (idx < 0 || idx >= out.length) continue
     const v = pt['c:v']
     out[idx] = typeof v === 'string' ? v : v != null ? String(v['#text'] ?? v) : null
   }
@@ -933,7 +1004,9 @@ function parseAxis(ax: any, theme?: Theme): ChartAxisStyle | undefined {
   if (defRPr) {
     const c = resolveColorNode(defRPr['a:solidFill'], theme)
     if (c) out.labelColor = c
-    if (defRPr['@_sz']) out.labelSizePt = parseInt(defRPr['@_sz'], 10) / 100
+    // sz="auto" parses to NaN, and a NaN labelSizePt beats the render default
+    const axSz = parseInt(defRPr['@_sz'], 10)
+    if (Number.isFinite(axSz) && axSz > 0) out.labelSizePt = axSz / 100
     if (defRPr['@_b'] === '1') out.labelBold = true
     // INT_MIN baseline sentinel (Aspose-written): PowerPoint reserves the label space
     // but renders nothing there

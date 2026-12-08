@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors.
 /**
  * Slide → RenderSlide builder — turns the pptx-engine Slide element tree into a
  * RenderTree with pixel geometry, resolved styles, and laid-out text (core of approach A).
@@ -47,7 +48,7 @@ import {
   resolveReflection,
   type MediaResolver,
 } from './fill'
-import { layoutText } from './text-layout'
+import { layoutText, type TextLayoutInput } from './text-layout'
 import { HeuristicMetrics, type FontMetricsProvider } from './metrics'
 import {
   isConnectorPreset,
@@ -66,7 +67,11 @@ import {
   roundRectRing,
 } from './scene3d'
 
+type DefaultEaLang = TextLayoutInput['defaultEaLang']
+
 export interface BuildOptions {
+  /** Optional editing language for source runs without any language tag. */
+  defaultEaLang?: DefaultEaLang
   /** Target canvas width (px); height follows the slide aspect ratio. */
   fitWidthPx: number
   /** Font metrics provider (heuristic by default; the frontend injects exact opentype metrics). */
@@ -126,13 +131,15 @@ function metafileDcColor(
   return alpha > 0 ? { bgColor: cc.to } : undefined
 }
 
+const defaultMetrics = new HeuristicMetrics()
+
 export function buildRenderSlide(
   slide: Slide,
   size: SlideDeck['size'],
   opts: BuildOptions,
 ): RenderSlide {
   const vp = makeViewport(size, opts.fitWidthPx)
-  const metrics = opts.metrics ?? new HeuristicMetrics()
+  const metrics = opts.metrics ?? defaultMetrics
   const subNum =
     opts.slideNo != null
       ? (el: SlideElement) => withSlideNum(el, opts.slideNo!)
@@ -155,7 +162,7 @@ export function buildRenderSlide(
   const nodes: RenderNode[] = []
   // master/layout decoration layer: drawn at the bottom (above the background, below content), read-only
   for (const el of slide.decorations ?? []) {
-    const node = buildNode(sub(el), vp, metrics, opts.media, { x: 0, y: 0 })
+    const node = buildNode(sub(el), vp, metrics, opts.media, opts.defaultEaLang, { x: 0, y: 0 })
     if (node && node.type !== 'placeholder-chip') {
       node.decoration = true
       nodes.push(node)
@@ -172,7 +179,7 @@ export function buildRenderSlide(
     bgLeading += 1
   }
   for (const [i, el] of slide.elements.entries()) {
-    const node = buildNode(sub(el), vp, metrics, opts.media, { x: 0, y: 0 })
+    const node = buildNode(sub(el), vp, metrics, opts.media, opts.defaultEaLang, { x: 0, y: 0 })
     if (node) {
       if (i < bgLeading) node.background = true
       nodes.push(node)
@@ -199,10 +206,11 @@ function buildNode(
   vp: Viewport,
   metrics: FontMetricsProvider,
   media: MediaResolver | undefined,
+  defaultEaLang: DefaultEaLang,
   parentOffset: ParentPlacement,
   parentGroup?: SlideElement,
 ): RenderNode | null {
-  const node = buildNodeInner(el, vp, metrics, media, parentOffset)
+  const node = buildNodeInner(el, vp, metrics, media, defaultEaLang, parentOffset)
   // Durable id attached centrally so every node kind (charts and placeholder
   // chips included) carries it — the AI projection prefers it over sourceId.
   // Group children resolve through the parent's bytes (their creationId lives
@@ -219,19 +227,20 @@ function buildNodeInner(
   vp: Viewport,
   metrics: FontMetricsProvider,
   media: MediaResolver | undefined,
+  defaultEaLang: DefaultEaLang,
   parentOffset: ParentPlacement,
 ): RenderNode | null {
   const box = placeTransform(el.transform, vp, parentOffset)
   switch (el.type) {
     case 'text':
     case 'shape':
-      return buildShape(el as TextElement, box, vp, metrics, media)
+      return buildShape(el as TextElement, box, vp, metrics, media, defaultEaLang)
     case 'picture':
       return buildPicture(el as PictureElement, box, vp, media)
     case 'group':
-      return buildGroup(el as GroupElement, box, vp, metrics, media)
+      return buildGroup(el as GroupElement, box, vp, metrics, media, defaultEaLang)
     case 'table':
-      return buildTable(el as TableElement, box, vp, metrics, media)
+      return buildTable(el as TableElement, box, vp, metrics, media, defaultEaLang)
     case 'chart': {
       const chartEl = el as ChartElement
       const appCreated = chartEl.descr === 'aislides-chart'
@@ -313,7 +322,7 @@ function buildNodeInner(
             cy: by > fy * 1.2 ? by : fy,
           },
         }
-        return buildGroup(pseudo, box, vp, metrics, media)
+        return { ...buildGroup(pseudo, box, vp, metrics, media, defaultEaLang), ...(pt.kind === 'smartart' ? { nativeSmartArt: true } : {}) }
       }
       // OLE read-only preview: the embedded preview image stretches to fill the frame (ignoring the
       // pic's own xfrm) over an opaque white canvas (metafile previews are often transparent)
@@ -371,6 +380,7 @@ function buildShape(
   vp: Viewport,
   metrics: FontMetricsProvider,
   media: MediaResolver | undefined,
+  defaultEaLang: DefaultEaLang,
 ): ShapeRenderNode {
   const node: ShapeRenderNode = {
     id: `r_${el.id}`,
@@ -438,6 +448,7 @@ function buildShape(
   if (el.scene3d) applyScene3D(el, node, vp)
   if (el.text && el.text.paragraphs.length) {
     node.text = layoutText({
+      defaultEaLang,
       body: el.text,
       boxWidthPx: box.w,
       boxHeightPx: box.h,
@@ -563,6 +574,7 @@ function buildPicture(
     ...(el.opacity != null ? { opacity: el.opacity } : {}),
     ...(el.softEdge ? { softEdgePx: emuToPx(el.softEdge, vp.scale) } : {}),
     ...(el.media ? { media: el.media.kind } : {}),
+    ...(el.model3d?.target ? { model3d: { ...el.model3d.rot } } : {}),
     ...(el.name ? { name: el.name } : {}),
     ...(el.descr ? { descr: el.descr } : {}),
     ...(el.fill && el.fill.type !== 'none' ? { fill: resolveFill(el.fill, vp, media) } : {}),
@@ -591,6 +603,7 @@ function buildGroup(
   vp: Viewport,
   metrics: FontMetricsProvider,
   media: MediaResolver | undefined,
+  defaultEaLang: DefaultEaLang,
 ): GroupRenderNode {
   // Child coordinate system: child element EMU coords are based on <a:chOff>/<a:chExt>.
   // The size difference between the group box and the child coordinate system (the group
@@ -620,7 +633,7 @@ function buildGroup(
 
   const children: RenderNode[] = []
   for (const child of el.children ?? []) {
-    const c = buildNode(child, vp, metrics, media, parentOffset, el)
+    const c = buildNode(child, vp, metrics, media, defaultEaLang, parentOffset, el)
     if (c) children.push(c)
   }
   return {
@@ -646,6 +659,7 @@ function buildTable(
   vp: Viewport,
   metrics: FontMetricsProvider,
   media: MediaResolver | undefined,
+  defaultEaLang: DefaultEaLang,
 ): TableRenderNode {
   // a:gridCol w is authoritative in PowerPoint: a stale frame cx (generator tools write
   // placeholder exts) never squeezes the columns — the table renders at its grid width,
@@ -677,6 +691,7 @@ function buildTable(
       const x = colX[cIdx] ?? 0
       const w = (colX[Math.min(cIdx + (cell.gridSpan ?? 1), colX.length - 1)] ?? x) - x
       const probe = layoutText({
+        defaultEaLang,
         body: cell.text,
         boxWidthPx: w,
         boxHeightPx: rowPx[r] ?? 0,
@@ -688,6 +703,35 @@ function buildTable(
       // the line-box sum — with explicit lnSpc the box extends below the ink (18pt probe)
       const needed = (probe.inkBottom ?? probe.contentHeight) + probe.insets.t + probe.insets.b
       if (needed > (rowPx[r] ?? 0)) rowPx[r] = needed
+    })
+  })
+  el.rows.forEach((row, r) => {
+    const gridCols = tableRowGridCols(row)
+    row.forEach((cell, tcIdx) => {
+      const cIdx = gridCols[tcIdx]!
+      const span = cell.rowSpan ?? 1
+      if (cell.merged || span <= 1) return
+      if (!cell.text || !cell.text.paragraphs.length) return
+      const x = colX[cIdx] ?? 0
+      const w = (colX[Math.min(cIdx + (cell.gridSpan ?? 1), colX.length - 1)] ?? x) - x
+      const count = Math.min(span, rowPx.length - r)
+      if (count <= 0) return
+      let cur = 0
+      for (let i = 0; i < count; i++) cur += rowPx[r + i] ?? 0
+      const probe = layoutText({
+        defaultEaLang,
+        body: cell.text,
+        boxWidthPx: w,
+        boxHeightPx: cur,
+        metrics,
+        vp,
+        trimEdgeSpacing: true,
+      })
+      const needed = (probe.inkBottom ?? probe.contentHeight) + probe.insets.t + probe.insets.b
+      if (needed > cur) {
+        const extra = (needed - cur) / count
+        for (let i = 0; i < count; i++) rowPx[r + i] = (rowPx[r + i] ?? 0) + extra
+      }
     })
   })
 
@@ -731,6 +775,7 @@ function buildTable(
       if (Object.keys(borders).length) out.borders = borders
       if (cell.text && cell.text.paragraphs.length) {
         out.text = layoutText({
+          defaultEaLang,
           body: cell.text,
           boxWidthPx: w,
           boxHeightPx: h,
@@ -754,6 +799,7 @@ function buildTable(
     gridY: rowY,
     ...(el.rtl ? { rtl: true } : {}),
     ...(el.styleFlags ? { styleFlags: el.styleFlags } : {}),
+    ...(el.styleId ? { styleId: el.styleId } : {}),
   }
 }
 

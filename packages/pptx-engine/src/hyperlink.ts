@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors.
 /**
  * Element-level hyperlinks — <a:hlinkClick> under <p:cNvPr>.
  *
@@ -9,8 +10,9 @@
  * Implemented via "XML surgery + materialize": edit the cNvPr in the element's
  * current fragment, then reparse the whole slide (same path as appendRawElements).
  */
+import { unescapeXml } from './notes'
 import type { GroupElement, Slide } from './types'
-import { escapeXmlAttr } from './xml-utils'
+import { escapeXmlAttr, maxRelationshipIdNumber } from './xml-utils'
 import { sliceGroupChildXmls } from './parse'
 import { relsPathFor, resolveTarget } from './zip'
 import { cleanupSupersededSlideResources } from './resource-cleanup'
@@ -22,7 +24,9 @@ const SLIDE_REL_TYPE = 'http://schemas.openxmlformats.org/officeDocument/2006/re
 const SLDJUMP_ACTION = 'ppaction://hlinksldjump'
 const R_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 
-export type LinkTarget = { kind: 'url'; url: string } | { kind: 'slide'; slideIndex: number }
+export type LinkTarget =
+  | { kind: 'url'; url: string; tooltip?: string }
+  | { kind: 'slide'; slideIndex: number; tooltip?: string }
 
 const EMPTY_RELS =
   '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>'
@@ -38,8 +42,7 @@ function appendRel(
   const { archive } = opened
   const relsPath = relsPathFor(slide.path)
   const rels = archive.readText(relsPath) ?? EMPTY_RELS
-  let maxRid = 0
-  for (const m of rels.matchAll(/Id="rId(\d+)"/g)) maxRid = Math.max(maxRid, Number(m[1]))
+  const maxRid = maxRelationshipIdNumber(rels)
   const rid = `rId${maxRid + 1}`
   const mode = external ? ' TargetMode="External"' : ''
   const relXml = `<Relationship Id="${rid}" Type="${type}" Target="${escapeXmlAttr(target)}"${mode}/>`
@@ -75,17 +78,18 @@ export function setElementLink(
   let xml = stripHlink(patchedElementXml(el))
 
   if (target) {
+    const tip = target.tooltip ? ` tooltip="${escapeXmlAttr(target.tooltip)}"` : ''
     let hlink: string
     if (target.kind === 'url') {
       const rid = appendRel(opened, slide, HYPERLINK_REL_TYPE, target.url, true)
-      hlink = `<a:hlinkClick xmlns:r="${R_NS}" r:id="${rid}"/>`
+      hlink = `<a:hlinkClick xmlns:r="${R_NS}" r:id="${rid}"${tip}/>`
     } else {
       const dst = opened.deck.slides[target.slideIndex]
       if (!dst) return null
       // Same directory ppt/slides/, so Target is just the file name
       const fileName = dst.path.split('/').pop()!
       const rid = appendRel(opened, slide, SLIDE_REL_TYPE, fileName, false)
-      hlink = `<a:hlinkClick xmlns:r="${R_NS}" r:id="${rid}" action="${SLDJUMP_ACTION}"/>`
+      hlink = `<a:hlinkClick xmlns:r="${R_NS}" r:id="${rid}" action="${SLDJUMP_ACTION}"${tip}/>`
     }
     // Insert into the first cNvPr (hlinkClick is cNvPr's first valid child)
     const cNvPr = /<p:cNvPr\b((?:"[^"]*"|'[^']*'|[^"'>])*?)(\/?)>/.exec(xml)
@@ -212,15 +216,19 @@ export function getRunLinks(
 
 /** Resolve the hlinkClick rId in an element fragment against the slide rels; null if none/unresolvable. */
 function resolveLinkInXml(opened: OpenedPptx, slide: Slide, xml: string): LinkTarget | null {
-  const m = /<a:hlinkClick\b[^>]*\br:id="(rId\d+)"/.exec(xml)
-  if (!m) return null
-  const rel = opened.archive.readRels(slide.path).get(m[1]!)
+  const tag = /<a:hlinkClick\b[^>]*>/.exec(xml)?.[0]
+  if (!tag) return null
+  const rid = /\sr:id\s*=\s*(["'])(rId\d+)\1/.exec(tag)?.[2]
+  if (!rid) return null
+  const tip = /\stooltip\s*=\s*(["'])(.*?)\1/.exec(tag)?.[2]
+  const metadata = tip ? { tooltip: unescapeXml(tip) } : {}
+  const rel = opened.archive.readRels(slide.path).get(rid)
   if (!rel) return null
-  if (rel.type === HYPERLINK_REL_TYPE) return { kind: 'url', url: rel.target }
+  if (rel.type === HYPERLINK_REL_TYPE) return { kind: 'url', url: rel.target, ...metadata }
   if (rel.type === SLIDE_REL_TYPE) {
     const abs = resolveTarget(slide.path, rel.target)
     const idx = opened.deck.slides.findIndex((s) => s.path === abs)
-    if (idx >= 0) return { kind: 'slide', slideIndex: idx }
+    if (idx >= 0) return { kind: 'slide', slideIndex: idx, ...metadata }
   }
   return null
 }
@@ -257,7 +265,7 @@ export function getSlideLinks(
       if (el.type === 'group') {
         // Restrict the group's own match to its nvGrpSpPr header so a child link
         // doesn't make the whole group clickable
-        const own = /<p:nvGrpSpPr>[\s\S]*?<\/p:nvGrpSpPr>/.exec(xml)?.[0] ?? ''
+        const own = /<p:nvGrpSpPr\b[^>]*>[\s\S]*?<\/p:nvGrpSpPr>/.exec(xml)?.[0] ?? ''
         const target = resolveLinkInXml(opened, slide, own)
         if (target) out.push({ elementId: el.id, target })
         // Child fragments are in document order, matching (grp as GroupElement).children

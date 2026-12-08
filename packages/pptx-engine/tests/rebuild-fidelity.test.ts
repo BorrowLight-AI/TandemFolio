@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors.
 /**
  * Fidelity of the rebuildTxBody fallback path: on text-structure changes (run add/remove),
  * explicit paragraph properties (bullet/marL/indent/lnSpc/spcBef/spcAft) and run-level
@@ -178,5 +179,22 @@ describe('in-place patch path: strike toggle', () => {
     const out = patchTextElementXml(el, el.anchor.originalXml)
     const pStart = out.indexOf('<a:p>')
     expect(out.slice(pStart)).not.toContain('sz=')
+  })
+})
+
+describe('rebuild path: run language tags written back', () => {
+  it('a structural edit keeps lang/altLang, which pick the line-breaking rules on reopen', () => {
+    const el = parseEl(
+      '<a:bodyPr/><a:p><a:r><a:rPr lang="ja-JP" altLang="en-US"/><a:t>\u3042\u3044</a:t></a:r></a:p>',
+    )
+    forceRebuild(el)
+    const out = patchTextElementXml(el, el.anchor.originalXml)
+    expect(out).toMatch(/<a:rPr lang="ja-JP" altLang="en-US"\/><a:t>\u3042\u3044<\/a:t>/)
+    const reparsed = parseSlide({
+      path: 'ppt/slides/slide1.xml',
+      slideXml: slideWith(out),
+      ctx: {},
+    }).elements[0] as TextElement
+    expect(reparsed.text!.paragraphs[0]!.runs[0]!.eaLang).toBe('ja')
   })
 })

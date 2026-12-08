@@ -1,9 +1,11 @@
+// Modified by TandemFolio contributors.
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { openPptx, savePptx, addElement, addTable, deleteElement } from '../src/index'
 
+import { nextCNvPrId } from '../src/insert'
 const here = dirname(fileURLToPath(import.meta.url))
 const fx = (name: string) => readFileSync(join(here, 'fixtures', name))
 
@@ -71,6 +73,31 @@ describe('add/delete element', () => {
     const b = addElement(slide, { kind: 'rect', offset: { ...OFF } })
     const idOf = (xml: string) => /<p:cNvPr\s[^>]*\bid="(\d+)"/.exec(xml)![1]
     expect(idOf(a.anchor.originalXml)).not.toBe(idOf(b.anchor.originalXml))
+  })
+
+  /**
+   * nextCNvPrId counted only double-quoted ids, so in a deck that single-quotes
+   * its attributes it saw none of them, returned a low id and minted a shape id
+   * that collided with an existing one.
+   */
+  it('counts single-quoted cNvPr ids so an insert cannot reuse one', async () => {
+    const opened = await openPptx(fx('01_standard_business.pptx'))
+    const slide = opened.deck.slides[0]!
+    const singleQuote = (xml: string) => xml.replace(/\bid="(\d+)"/g, "id='$1'")
+    slide.originalXml = singleQuote(slide.originalXml)
+    for (const el of slide.elements) el.anchor.originalXml = singleQuote(el.anchor.originalXml)
+    const maxId = Math.max(
+      ...[...slide.elements.map((e) => e.anchor.originalXml)].flatMap((xml) =>
+        [...xml.matchAll(/<p:cNvPr\s[^>]*\bid=["'](\d+)["']/g)].map((m) => Number(m[1])),
+      ),
+    )
+    expect(maxId).toBeGreaterThan(2)
+
+    expect(nextCNvPrId(slide)).toBe(maxId + 1)
+    const added = addElement(slide, { kind: 'rect', offset: { ...OFF } })
+    const newId = Number(/<p:cNvPr\s[^>]*\bid=["'](\d+)["']/.exec(added.anchor.originalXml)![1])
+    expect(newId).toBe(maxId + 1)
+    expect(newId).toBeGreaterThan(maxId)
   })
 
   it('delete element persists through save → reopen', async () => {
@@ -197,5 +224,22 @@ describe('addTable explicit grid options (genpptx parity)', () => {
     })!
     const el: any = opened.deck.slides[0]!.elements.find((e) => e.id === r.elementId)
     expect(el.anchor.originalXml).toContain('<a:gridCol w="1000000"/>'.repeat(3))
+  })
+
+  it('clamps hostile dims and spans instead of throwing or emitting NaN', async () => {
+    const opened = await openPptx(fx('01_standard_business.pptx'))
+    const start = Date.now()
+    const r = addTable(opened, 0, {
+      rows: NaN,
+      cols: Infinity,
+      offset: { x: 0, y: 0, cx: 3000000, cy: 1000000 },
+      cellProps: [[{ gridSpan: Infinity }]],
+    })!
+    expect(Date.now() - start).toBeLessThan(10000)
+    const xml = (opened.deck.slides[0]!.elements.find((e) => e.id === r.elementId) as any).anchor
+      .originalXml as string
+    expect(xml).not.toContain('NaN')
+    expect(xml).not.toContain('Infinity')
+    expect(xml.match(/<a:tr /g)?.length).toBeLessThanOrEqual(50)
   })
 })

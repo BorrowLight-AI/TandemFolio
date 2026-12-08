@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors.
 /**
  * 2.3 Text layout — replicates PPT text-box layout: wrapping / line spacing /
  * paragraph spacing / vertical alignment / autofit.
@@ -23,6 +24,7 @@ import type { TextBody, Paragraph, TextRun } from '@genoffice/pptx-engine'
 import type { RenderTextLayout, TextLine, GlyphRun } from './render-tree'
 import bidiFactory from 'bidi-js'
 import { graphemes, isWideChar, type FontMetricsProvider, type RunStyle } from './metrics'
+import { equationFontFamily, layoutEquation, restyledEquationXml, type EquationBox } from './equation'
 import { emuToPx, ptToPx, type Viewport } from './coords'
 
 const DEFAULT_FONT = 'Arial'
@@ -33,7 +35,15 @@ const DEFAULT_SIZE_PT = 18
  *  renderer bundle, so a test asserts the two stay equal instead. */
 export const DEFAULT_INSETS_EMU = { l: 91440, t: 45720, r: 91440, b: 45720 }
 
+/** A run's resolved East Asian line-breaking language ('none' = tagged non-East-Asian). */
+type EaLang = Exclude<NonNullable<TextRun['eaLang']>, 'none'>
+
 interface Token {
+  /** The run's East Asian language: selects the kinsoku/hanging rules (none when absent) */
+  eaLang?: EaLang
+  /** Latin word that may split mid-word at a line end (<a:pPr latinLnBrk="1">, non-Korean run) */
+  midBreak?: boolean
+
   text: string
   style: RunStyle
   color: string
@@ -77,6 +87,8 @@ interface Token {
   reflection?: boolean
   /** Run hyperlink (TextRun.hyperlink encoding) */
   link?: string
+  eq?: EquationBox
+  eqXml?: string
 }
 
 /** Alpha of a #RRGGBB(AA) color as 0..1 (1 when opaque or unset). */
@@ -296,10 +308,17 @@ function symbolRunText(text: string): string {
 }
 
 /** Splits a paragraph's runs into a breakable token stream (whitespace / single CJK chars / Latin words). */
-function tokenizeParagraph(p: Paragraph, scale: number, fontScale: number): Token[] {
+function tokenizeParagraph(
+  p: Paragraph,
+  scale: number,
+  fontScale: number,
+  metrics: FontMetricsProvider,
+  breakWidthPx?: number,
+): Token[] {
   const tokens: Token[] = []
   p.runs.forEach((run, srcRun) => {
     const style = runStyle(run, scale, fontScale)
+    const eaLang = run.eaLang === 'none' ? undefined : run.eaLang
     const color = run.color ?? '#000000'
     const underline = !!run.underline
     const ls = run.letterSpacing ? ptToPx(run.letterSpacing, scale) * fontScale : 0
@@ -311,6 +330,7 @@ function tokenizeParagraph(p: Paragraph, scale: number, fontScale: number): Toke
       underline,
       ls,
       srcRun,
+      ...(eaLang ? { eaLang } : {}),
       ...(run.fontFamily ? { srcFont: run.fontFamily } : {}),
       ...(run.hyperlink ? { link: run.hyperlink } : {}),
       ...(run.strike ? { strike: true } : {}),
@@ -363,6 +383,45 @@ function tokenizeParagraph(p: Paragraph, scale: number, fontScale: number): Toke
           }
         : {}),
     }
+    // a run recoloured or resized since it was read is drawn the way it will be saved
+    const eqXml =
+      run.rawXml && run.text === run.originalMathText &&
+      restyledEquationXml(run.rawXml, {
+        ...(run.color && !run.colorInherited && !run.colorFollowsTheme
+          ? { color: run.color.replace(/^#/, '').slice(0, 6) }
+          : {}),
+        ...(run.fontSize != null ? { sz: Math.round(run.fontSize * 100) } : {}),
+        ...(run.fontSizeImplicit ? { sizeImplicit: true } : {}),
+      })
+    const eq =
+      eqXml
+        ? layoutEquation(
+            eqXml,
+            equationFontFamily(run.fontFamily),
+            style.fontSizePx,
+            color,
+            metrics,
+            breakWidthPx,
+          )
+        : null
+    if (eq) {
+      tokens.push({
+        style,
+        color,
+        underline: false,
+        ls: 0,
+        srcRun,
+        ...(run.fontFamily ? { srcFont: run.fontFamily } : {}),
+        ...(run.highlight ? { highlight: run.highlight } : {}),
+        text: run.text,
+        breakable: true,
+        isSpace: false,
+        wOverride: eq.widthPx,
+        eq,
+        eqXml: run.rawXml,
+      })
+      return
+    }
     let buf = ''
     const flushWord = () => {
       if (!buf) return
@@ -372,7 +431,15 @@ function tokenizeParagraph(p: Paragraph, scale: number, fontScale: number): Toke
           tokens.push({ ...base, text: s.segment, breakable: true, isSpace: false })
         }
       } else {
-        tokens.push({ ...base, text: buf, breakable: false, isSpace: false })
+        tokens.push({
+          ...base,
+          text: buf,
+          breakable: false,
+          isSpace: false,
+          // latinLnBrk="1" lets Latin words split mid-word, except in Korean-tagged runs
+          // (there it splits Hangul words instead): "Internationalization characteris|tically"
+          ...(p.latinLnBrk && eaLang !== 'ko' ? { midBreak: true } : {}),
+        })
       }
       buf = ''
     }
@@ -398,7 +465,7 @@ function tokenizeParagraph(p: Paragraph, scale: number, fontScale: number): Toke
         // width (fonts like Carlito have no U+00A0 glyph → the missing-glyph
         // fallback would badly over-measure it)
         buf += ' '
-      } else if (isWideChar(cp)) {
+      } else if (isWideChar(cp) && (!isHangul(cp) || p.latinLnBrk || eaLang !== 'ko')) {
         flushWord()
         tokens.push({ ...base, text: ch, breakable: true, isSpace: false })
       } else if (BREAK_AFTER_DASH.has(cp) && buf) {
@@ -503,15 +570,81 @@ function symbolBulletText(font: string | undefined, char: string): string | unde
   return cp >= 0x20 && cp <= 0xff ? String.fromCodePoint(0xf000 + cp) : char
 }
 
-// ── East-Asian kinsoku (PowerPoint default rules) ───────────────────
-// Closing marks / small kana must not begin a line; opening brackets must not end one.
-// Only single-grapheme tokens participate (CJK tokenization emits one token per wide char).
-const KINSOKU_NO_START = new Set(
-  '、。々,.!?:;)]}%，．！？：；）］｝％〉》」』】〕〟｡｣､･ｰﾞﾟ・ーぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶ゛゜ゝゞヽヾ',
-)
-const KINSOKU_NO_END = new Set('([{$（［｛＄〈《「『【〔〝｢£¥￡￥')
-const kinsokuNoStart = (t: Token) => KINSOKU_NO_START.has(t.text)
-const kinsokuNoEnd = (t: Token) => KINSOKU_NO_END.has(t.text)
+// ── East-Asian kinsoku (PowerPoint default rules, per language) ─────
+// PowerPoint picks the rule set by the run's East Asian language tag (TextRun.eaLang), not by
+// the characters: en-US text has no kinsoku and no hanging punctuation at all.
+// Sets probed per character on PowerPoint for Mac 16.66 (Yu Gothic / Malgun Gothic, 14pt):
+// - hang: may overhang the right margin at a line end (also never starts a line);
+// - noStart: never starts a line — the preceding character moves down with it;
+// - noEnd: never ends a line — it moves down to the next one.
+interface KinsokuRules {
+  hang: ReadonlySet<string>
+  noStart: ReadonlySet<string>
+  noEnd: ReadonlySet<string>
+}
+function kinsokuRules(hang: string, pull: string, noEnd: string): KinsokuRules {
+  return { hang: new Set(hang), noStart: new Set(hang + pull), noEnd: new Set(noEnd) }
+}
+const KINSOKU: Record<EaLang, KinsokuRules> = {
+  ja: kinsokuRules(
+    '、。,.，．',
+    '々!?:;)]}%！？：；）］｝％〉》」』】〕｡｣､･ｰﾞﾟ・ーぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ゛゜ゝゞヽヾ°’”‰′″℃￠',
+    '([{$（［｛＄〈《「『【〔｢￡￥‘“',
+  ),
+  sc: kinsokuRules(
+    '、。,.!?:;)]}，！？：；）］｝〉》」』】〕〗’”',
+    '々．〃＂＇｀｜～·ˇ‖…',
+    '([{（［｛〈《「『【〔‘“〖',
+  ),
+  tc: kinsokuRules(
+    '、。,.!?:;)]}，！？：；）〉》」』】〕’”',
+    '．′〞｜·…‥–﹐﹒﹔﹕﹖﹗︰︱︳︴︶︸︺︼︾﹀﹂﹄﹚﹜﹞﹏',
+    '([{（〈《「『【〔〝‘“︵︷︹︻︽︿﹁﹃﹙﹛﹝',
+  ),
+  // Korean rules hold between Hangul (probe: Malgun ko-KR); Hanja-only lines kept no rules
+  ko: kinsokuRules(
+    '、。,.!?:;)]}，．！？：；）］｝〉》」』】〕’”',
+    '%％°℃￠',
+    '([{$（［｛＄〈《「『【〔￡￥‘“',
+  ),
+}
+/**
+ * The rule set a paragraph applies to a token. Rules need East Asian text in the paragraph
+ * (Latin-only paragraphs never hang, whatever their tag), and the Korean set needs Hangul
+ * (probe: ko-KR lines of Hanja kept no rules at all, ko-KR Hangul lines did).
+ */
+function kinsokuRulesFor(p: Paragraph): (t: Token) => KinsokuRules | undefined {
+  const eastAsian = p.runs.some((r) => hasWideChar(r.text))
+  const hangul = p.runs.some((r) => [...r.text].some((c) => isHangul(c.codePointAt(0) ?? 0)))
+  return (t) =>
+    eastAsian && t.eaLang && (t.eaLang !== 'ko' || hangul) ? KINSOKU[t.eaLang] : undefined
+}
+
+function isHangul(cp: number): boolean {
+  return (
+    (cp >= 0xac00 && cp <= 0xd7a3) ||
+    (cp >= 0x1100 && cp <= 0x11ff) ||
+    (cp >= 0x3130 && cp <= 0x318f) ||
+    (cp >= 0xa960 && cp <= 0xa97f) ||
+    (cp >= 0xd7b0 && cp <= 0xd7ff)
+  )
+}
+function hasWideChar(text: string): boolean {
+  return [...text].some((c) => isWideChar(c.codePointAt(0) ?? 0))
+}
+
+/** Width a token's trailing closing mark may overhang the right margin, from the token's
+ *  language set (probe on ko-KR Malgun text: `)` hangs by its 3.6pt advance, `）` by 10pt,
+ *  a trailing Hangul syllable not at all; rIns does not change the allowance). */
+function hangingTailWidth(
+  tok: Token,
+  rules: KinsokuRules | undefined,
+  metrics: FontMetricsProvider,
+): number {
+  const last = [...tok.text].pop()
+  if (!last || !rules?.hang.has(last)) return 0
+  return tokenWidth({ ...tok, text: last, wOverride: undefined }, metrics)
+}
 
 /** Dashes that allow a break after them (U+2011 non-breaking hyphen intentionally absent). */
 const BREAK_AFTER_DASH = new Set([0x2d, 0x2010, 0x2012, 0x2013, 0x2014])
@@ -536,7 +669,7 @@ let bidiApi: ReturnType<typeof bidiFactory> | null = null
  * each line once formed.
  */
 function applyBidi(tokens: Token[], baseRtl?: boolean): Token[] {
-  const text = tokens.map((t) => t.text).join('')
+  const text = tokens.map((t) => t.eq ? '\uFFFC' : t.text).join('')
   // An explicit RTL base still needs analysis for pure-LTR text (neutrals move to the left edge)
   if (!RTL_RE.test(text) && !baseRtl) return tokens
   bidiApi ??= bidiFactory()
@@ -547,6 +680,10 @@ function applyBidi(tokens: Token[], baseRtl?: boolean): Token[] {
   const out: Token[] = []
   let off = 0
   for (const tok of tokens) {
+    if (tok.eq) {
+      out.push({ ...tok, level: levels[off++] ?? 0 })
+      continue
+    }
     const end = off + tok.text.length
     let segStart = off
     for (let i = off + 1; i <= end; i++) {
@@ -639,7 +776,7 @@ function layoutParagraph(
    *  originPx = the line's x offset (marL) in that same space. */
   tabs?: { stopsPx: number[]; defaultPx: number; originPx: number },
 ): LaidLine[] {
-  const tokens = applyBidi(tokenizeParagraph(p, scale, fontScale), p.rtl).map(
+  const tokens = applyBidi(tokenizeParagraph(p, scale, fontScale, metrics, wrap ? availWidth : undefined), p.rtl).map(
     (tok, logicalOrder) => ({
       ...substituteKerning(tok, metrics),
       logicalOrder,
@@ -715,8 +852,10 @@ function layoutParagraph(
     lines.push(line)
   }
 
+  const hangingOn = p.hangingPunct !== false
+  const rulesOf = kinsokuRulesFor(p)
   let endedWithBreak = false
-  for (const tok of tokens) {
+  for (let tok of tokens) {
     // <a:br/> forced break: breaks regardless of wrap; record the sentinel run index for editor round-trips
     if (tok.isBreak) {
       pushLine(cur)
@@ -736,18 +875,32 @@ function layoutParagraph(
         0,
       )
     }
-    const w = tokenWidth(tok, metrics)
+    let w = tokenWidth(tok, metrics)
     // The first line loses firstLineShrinkPx to the overflowing bullet glyph; evaluated
     // lazily because the soft wrap right below can end line 0 for this same token
     const lineAvail = () => (lines.length === 0 ? availWidth - firstLineShrinkPx : availWidth)
-    if (wrap && cur.length && curW + w > lineAvail() && !tok.isSpace) {
+    // latinLnBrk="1": an overflowing Latin word fills the rest of the line and continues on
+    // the next one (PowerPoint: "Internationalization characteris|tically")
+    while (wrap && tok.midBreak && cur.length && curW + w > lineAvail()) {
+      const split = splitToFit(tok, lineAvail() - curW, metrics)
+      if (!split) break
+      cur.push(split[0])
+      pushLine(cur)
+      cur = []
+      curW = 0
+      tok = split[1]
+      w = tokenWidth(tok, metrics)
+    }
+    const hangW = hangingOn && !tok.isSpace ? hangingTailWidth(tok, rulesOf(tok), metrics) : 0
+    if (wrap && cur.length && curW + w - hangW > lineAvail() && !tok.isSpace) {
       // Kinsoku: pull the predecessor down when the new line would start with a closing
       // mark, push an opening bracket down when it would end the old line.
       const carry: Token[] = []
       while (cur.length > 1) {
         const head = carry[0] ?? tok
         const last = cur[cur.length - 1]!
-        if (last.isSpace || (!kinsokuNoStart(head) && !kinsokuNoEnd(last))) break
+        if (last.isSpace || p.eaLnBrk === false) break
+        if (!rulesOf(head)?.noStart.has(head.text) && !rulesOf(last)?.noEnd.has(last.text)) break
         carry.unshift(cur.pop()!)
       }
       pushLine(cur)
@@ -755,7 +908,7 @@ function layoutParagraph(
       curW = carry.reduce((s, t) => s + tokenWidth(t, metrics), 0)
     }
     // Hard-break over-long words (a single token wider than the line)
-    if (wrap && !cur.length && w > lineAvail() && tok.text.length > 1 && !tok.isSpace) {
+    if (wrap && !cur.length && w > lineAvail() && tok.text.length > 1 && !tok.isSpace && !tok.eq) {
       for (const seg of hardBreak(tok, lineAvail(), metrics)) {
         pushLine([seg])
       }
@@ -769,6 +922,36 @@ function layoutParagraph(
   else if (endedWithBreak) pushLine([])
   if (!lines.length) pushLine([])
   return lines
+}
+
+/**
+ * Splits a token at the last grapheme boundary that fits `room`; null when not even one fits.
+ * Sums per-cluster widths (cached like hardBreak) so a long word stays linear.
+ */
+function splitToFit<T extends Token>(
+  tok: T,
+  room: number,
+  metrics: FontMetricsProvider,
+): [T, T] | null {
+  const gs = graphemes(tok.text)
+  const clusterW = new Map<string, number>()
+  let n = 0
+  let w = 0
+  for (; n < gs.length - 1; n++) {
+    const g = gs[n]!
+    let cw = clusterW.get(g)
+    if (cw === undefined) {
+      cw = tokenWidth({ ...tok, text: g }, metrics)
+      clusterW.set(g, cw)
+    }
+    if (w + cw > room) break
+    w += cw
+  }
+  if (n === 0) return null
+  return [
+    { ...tok, text: gs.slice(0, n).join('') },
+    { ...tok, text: gs.slice(n).join('') },
+  ]
 }
 
 function hardBreak(tok: Token, availWidth: number, metrics: FontMetricsProvider): Token[] {
@@ -799,6 +982,8 @@ function buildLine(
   let ascent = 0
   let descent = 0
   let sizeM = 0
+  let eqAscent = 0
+  let eqDescent = 0
   const runs: GlyphRun[] = []
   // Lines with RTL levels are reordered into visual order before laying out x (break in logical order → draw in visual order)
   for (const tok of visualOrder(toks)) {
@@ -836,17 +1021,33 @@ function buildLine(
       ...(tok.link ? { link: tok.link } : {}),
       ...(tok.logicalOrder != null ? { logicalOrder: tok.logicalOrder } : {}),
       ascentPx: m.ascent,
+      ...(tok.eq
+        ? {
+            image: tok.eq.image,
+            ascentPx: tok.eq.ascentPx,
+            equation: { descentPx: tok.eq.descentPx, xml: tok.eqXml ?? '' },
+          }
+        : {}),
     })
+    if (tok.eq) {
+      eqAscent = Math.max(eqAscent, tok.eq.ascentPx)
+      eqDescent = Math.max(eqDescent, tok.eq.descentPx)
+    }
     x += w
   }
   const box = lineH(p, sizeM, scale, lnSpcRed)
-  const leadAbove = baselineOff(p, box, descent) - ascent
+  const baseline = baselineOff(p, box, descent)
+  // A line grows to hold an equation taller than its text; exact spacing stays exact
+  const grow = p.lineExact == null
+  const above = grow ? Math.max(eqAscent - baseline, 0) : 0
+  const below = grow ? Math.max(eqDescent - (box - baseline), 0) : 0
+  const leadAbove = baseline + above - ascent
   return {
     runs,
-    height: box,
+    height: box + above + below,
     ...(leadAbove ? { leadAbove } : {}),
     ascent,
-    descent,
+    descent: Math.max(descent, eqDescent),
     singleH: PPT_SINGLE * sizeM,
   }
 }
@@ -893,6 +1094,23 @@ export interface TextLayoutInput {
   /** Re-run the autofit ladder below a stored fontScale (edit flows only): plain rendering
       honors the cache as-is like PowerPoint on open. */
   refitAutofit?: boolean
+  /** Line-breaking language for runs with no language tag anywhere in their inheritance
+      chain. Unset = no East Asian rules, which is what PowerPoint for Mac did with such text
+      even under a Korean UI; a host that knows better (e.g. an explicit editing-language
+      setting) can pass one. */
+  defaultEaLang?: EaLang
+}
+
+/** Gives runs with no language tag anywhere the default editing language (same body when none apply). */
+function withDefaultEaLang(body: TextBody, ea: EaLang | undefined): TextBody {
+  if (!ea || !body.paragraphs.some((p) => p.runs.some((r) => r.eaLang === undefined))) return body
+  return {
+    ...body,
+    paragraphs: body.paragraphs.map((p) => ({
+      ...p,
+      runs: p.runs.map((r) => (r.eaLang === undefined ? { ...r, eaLang: ea } : r)),
+    })),
+  }
 }
 
 /**
@@ -935,6 +1153,9 @@ function flowIntoColumns(
 
 /** Main entry: TextBody → RenderTextLayout (including autofit shrink stepping). */
 export function layoutText(input: TextLayoutInput): RenderTextLayout {
+  const tagged = withDefaultEaLang(input.body, input.defaultEaLang)
+  if (tagged !== input.body) return layoutText({ ...input, body: tagged })
+
   const { body, boxWidthPx, boxHeightPx, metrics, vp } = input
   const insets = {
     l: emuToPx(body.insets?.l ?? DEFAULT_INSETS_EMU.l, vp.scale),
@@ -1153,7 +1374,7 @@ function layoutTextRotated(input: TextLayoutInput, vert: 'vert' | 'vert270'): Re
   const lines = h.lines.map((ln) => ({
     ...ln,
     runs: ln.runs.map((r) => {
-      const topOff = 0.8 * r.fontSizePx
+      const topOff = r.equation ? (r.ascentPx ?? 0) : 0.8 * r.fontSizePx
       return vert === 'vert'
         ? { ...r, x: wc - (r.baselineY - topOff), baselineY: r.x + topOff, rotate90: true }
         : { ...r, x: r.baselineY - topOff, baselineY: hc - r.x + topOff, rotate270: true }
@@ -1277,6 +1498,37 @@ function layoutTextVertical(
       curH += adv
     }
 
+    // An equation is one unit in the column: turned with the line as a Latin word is, or
+    // upright where every glyph stands upright (wordArtVert). Along the column it takes its
+    // width (its height when upright); across, the column widens to hold it.
+    const pushEquation = (tok: Token) => {
+      const eq = tok.eq!
+      const tall = eq.ascentPx + eq.descentPx
+      const upright = vert === 'wordArtVert'
+      const adv = upright ? tall : eq.widthPx
+      if (wrap && cur.length && curH + adv > availHeight) finishCol()
+      agg = { ...agg, size: Math.max(agg.size, (upright ? eq.widthPx : tall) / 1.2) }
+      cur.push({
+        text: tok.text,
+        x: 0,
+        baselineY: curH + eq.ascentPx,
+        fontFamily: tok.style.fontFamily,
+        ...(tok.srcFont ? { srcFontFamily: tok.srcFont } : {}),
+        fontSizePx: tok.style.fontSizePx,
+        color: tok.color,
+        bold: false,
+        italic: false,
+        underline: false,
+        widthPx: eq.widthPx,
+        image: eq.image,
+        ascentPx: eq.ascentPx,
+        equation: { descentPx: eq.descentPx, xml: tok.eqXml ?? '' },
+        ...(upright ? {} : { rotate90: true }),
+        srcRunIdx: tok.srcRun,
+      })
+      curH += adv
+    }
+
     // Latin words rotate 90° as whole words: vertical advance = word width (vertical length after rotation), column width contribution = line box height
     const pushRotated = (tok: Token) => {
       const m = metrics.metrics(tok.style)
@@ -1352,10 +1604,14 @@ function layoutTextVertical(
       )
     }
 
-    for (const rawTok of tokenizeParagraph(p, scale, fontScale)) {
+    for (const rawTok of tokenizeParagraph(p, scale, fontScale, metrics)) {
       const tok = substituteKerning(rawTok, metrics)
       if (tok.isBreak) {
         finishCol(tok.srcRun)
+        continue
+      }
+      if (tok.eq) {
+        pushEquation(tok)
         continue
       }
       // Latin/digit words (no wide chars) rotate 90° whole per PowerPoint vertical-writing
@@ -1420,7 +1676,9 @@ function layoutTextVertical(
       runs: c.runs.map((r) => ({
         ...r,
         // Rotated word anchor = column center shifted right by half the font size (after 90° clockwise the text box lands back on the column center)
-        x: r.rotate90 ? colX + (c.colW + r.fontSizePx) / 2 : colX + (c.colW - r.widthPx) / 2,
+        x: r.rotate90
+          ? colX + (c.colW + (r.equation ? (r.ascentPx ?? 0) + r.equation.descentPx : r.fontSizePx)) / 2
+          : colX + (c.colW - r.widthPx) / 2,
         baselineY: r.baselineY + dy,
       })),
       top: dy,
@@ -1541,7 +1799,7 @@ function layoutAll(
         wrap &&
         li < laid.length - 1 &&
         ln.softBreakAfter == null &&
-        ln.runs.length
+        ln.runs.length && !ln.runs.some(r => r.equation)
       ) {
         const extra = avail - firstShift - bulletShift - lineWidth
         // line-trailing spaces get no share (nothing follows them)

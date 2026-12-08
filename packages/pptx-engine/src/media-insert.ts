@@ -1,4 +1,5 @@
 /**
+ * Modified by TandemFolio contributors for browser-hosted chart workbooks.
  * Audio/video / 3D model insertion — media part surgery.
  *
  * Video/audio: the modern PowerPoint dual-relationship form —
@@ -6,17 +7,25 @@
  *   both relationships pointing at the same embedded ppt/media/mediaN.ext part;
  *   blipFill is the poster frame.
  *
- * 3D models (simplified): glb bytes embedded in the package + a poster placeholder
- * image element (cNvPr descr records the model part path so it is recoverable);
- * no am3d extension XML is written (the schema is complex and easily triggers
- * repair); shows as the poster image in PowerPoint.
+ * Native GLB models have an am3d Choice and a picture Fallback. The description
+ * marker remains readable for files saved by earlier versions.
  */
 import { zlibSync } from 'fflate'
 import type { EmuRect, Slide } from './types'
-import { creationIdXml, escapeXmlAttr } from './xml-utils'
-import { relsPathFor } from './zip'
-import { appendRawElements, type OpenedPptx } from './index'
+import { creationIdXml, escapeXmlAttr, maxRelationshipIdNumber, hasDefaultFor } from './xml-utils'
+import { relsPathFor, resolveTarget } from './zip'
+import { elementSpid } from './animation'
+import { appendRawElements, replacePictureBytes, type OpenedPptx } from './index'
 import { nextCNvPrId } from './insert'
+import { glbBounds, glbJson } from './glb-bounds'
+import {
+  GLB_CONTENT_TYPE,
+  MODEL3D_REL_TYPE,
+  model3dXml,
+  setModel3dRotationXml,
+  syncModel3dFrame,
+  type Model3dRotation,
+} from './model3d'
 
 const R_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 const IMAGE_REL_TYPE = `${R_NS}/image`
@@ -96,16 +105,37 @@ export function solidPng(w: number, h: number, rgb: [number, number, number]): B
 
 // ── Shared part / rels surgery ─────────────────────────────────────────
 
-function ensureDefaultContentType(opened: OpenedPptx, ext: string, mime: string): void {
+export function ensureDefaultContentType(opened: OpenedPptx, ext: string, mime: string): void {
   const ctPath = '[Content_Types].xml'
   const ct = opened.archive.readText(ctPath)
-  if (ct && !new RegExp(`<Default Extension="${ext}"`).test(ct)) {
+  if (ct && !hasDefaultFor(ct, ext)) {
     const dflt = `<Default Extension="${ext}" ContentType="${mime}"/>`
     opened.archive.entries.set(
       ctPath,
       Buffer.from(ct.replace('</Types>', `${dflt}</Types>`), 'utf8'),
     )
   }
+}
+
+/** Some older files declare a different default for .glb. Keep it for their other parts. */
+function ensureNativeModelContentType(opened: OpenedPptx, part: string): void {
+  const path = '[Content_Types].xml'
+  const xml = opened.archive.readText(path)
+  if (!xml) return
+  const override = xml
+    .match(/<Override\b[^>]*>/g)
+    ?.find((tag) => /\sPartName\s*=\s*(["'])([^"']+)\1/.exec(tag)?.[2] === '/' + part)
+  const defaultTag = xml
+    .match(/<Default\b[^>]*>/g)
+    ?.find((tag) => /\sExtension\s*=\s*(["'])glb\1/i.test(tag))
+  const type = (override ?? defaultTag)?.match(/\sContentType\s*=\s*(["'])([^"']+)\1/)?.[2]
+  if (type === GLB_CONTENT_TYPE) return
+  if (!override && !defaultTag) return ensureDefaultContentType(opened, 'glb', GLB_CONTENT_TYPE)
+  const tag = `<Override PartName="/${escapeXmlAttr(part)}" ContentType="${GLB_CONTENT_TYPE}"/>`
+  const updated = override
+    ? xml.replace(override, () => tag)
+    : xml.replace('</Types>', () => tag + '</Types>')
+  opened.archive.entries.set(path, Buffer.from(updated, 'utf8'))
 }
 
 /** New media part: ppt/media/{prefix}N.ext, numbered max + 1 across the whole media dir. */
@@ -130,8 +160,7 @@ function appendRels(
   let xml =
     opened.archive.readText(relsPath) ??
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>'
-  let maxRid = 0
-  for (const m of xml.matchAll(/Id="rId(\d+)"/g)) maxRid = Math.max(maxRid, Number(m[1]))
+  let maxRid = maxRelationshipIdNumber(xml)
   const rids: string[] = []
   for (const rel of rels) {
     const rid = `rId${++maxRid}`
@@ -217,7 +246,7 @@ export function addMedia(
   return r ? { slide: r.slide, elementId: r.elementIds[r.elementIds.length - 1]! } : null
 }
 
-// ── 3D models (simplified) ─────────────────────────────────────────────
+// ── 3D models ──────────────────────────────────────────────────────────
 
 export interface NewModel3dOptions {
   bytes: Uint8Array
@@ -227,13 +256,10 @@ export interface NewModel3dOptions {
   poster?: { bytes: Uint8Array; ext: string }
   offset: EmuRect
   name?: string
+  rot?: Model3dRotation
 }
 
-/**
- * Embed a 3D model: model bytes go into the package (PowerPoint preserves unknown
- * parts) + a poster placeholder image element; descr records
- * `aislides-3d:{partPath}` for recognition on reopen. No am3d extension is written.
- */
+/** Insert a model and the poster used by readers without a 3D renderer. */
 export function addModel3d(
   opened: OpenedPptx,
   slideIndex: number,
@@ -242,11 +268,12 @@ export function addModel3d(
   const slide = opened.deck.slides[slideIndex]
   if (!slide) return null
   const ext = opts.ext.toLowerCase()
-  const mime = MEDIA_MIME[ext]
-  if (!mime) return null
+  if (ext !== 'glb' && ext !== 'gltf') return null
+  const native = ext === 'glb' && glbJson(opts.bytes) !== null
 
   const modelPath = newMediaPart(opened, 'media', ext, opts.bytes)
-  ensureDefaultContentType(opened, ext, mime)
+  if (native) ensureNativeModelContentType(opened, modelPath)
+  else ensureDefaultContentType(opened, ext, MEDIA_MIME[ext]!)
 
   const poster = opts.poster ?? { bytes: solidPng(16, 9, [58, 58, 66]), ext: 'png' }
   const posterExt = poster.ext.toLowerCase()
@@ -257,26 +284,100 @@ export function addModel3d(
     posterExt === 'jpg' || posterExt === 'jpeg' ? 'image/jpeg' : 'image/png',
   )
 
-  const [ridPoster] = appendRels(opened, slide, [
+  const [ridPoster, modelRId] = appendRels(opened, slide, [
     { type: IMAGE_REL_TYPE, target: `../media/${posterPath.split('/').pop()}` },
-  ]) as [string]
+    ...(native
+      ? [{ type: MODEL3D_REL_TYPE, target: `../media/${modelPath.split('/').pop()}` }]
+      : []),
+  ])
 
   const id = nextCNvPrId(slide)
   const name = opts.name ?? `3D Model ${id}`
   const o = opts.offset
-  const xml =
-    `<p:pic><p:nvPicPr><p:cNvPr id="${id}" name="${escapeXmlAttr(name)}" descr="${escapeXmlAttr(`aislides-3d:${modelPath}`)}">${creationIdXml()}</p:cNvPr>` +
-    '<p:cNvPicPr/><p:nvPr/></p:nvPicPr>' +
-    `<p:blipFill><a:blip r:embed="${ridPoster}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>` +
-    `<p:spPr><a:xfrm><a:off x="${o.x}" y="${o.y}"/><a:ext cx="${o.cx}" cy="${o.cy}"/></a:xfrm>` +
-    '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>'
+  const xml = native
+    ? model3dXml({
+        id,
+        name,
+        offset: o,
+        modelRId: modelRId!,
+        posterRId: ridPoster!,
+        bounds: glbBounds(opts.bytes),
+        rot: opts.rot,
+      })
+    : `<p:pic><p:nvPicPr><p:cNvPr id="${id}" name="${escapeXmlAttr(name)}" descr="${escapeXmlAttr(`aislides-3d:${modelPath}`)}">${creationIdXml()}</p:cNvPr>` +
+      '<p:cNvPicPr/><p:nvPr/></p:nvPicPr>' +
+      `<p:blipFill><a:blip r:embed="${ridPoster}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>` +
+      `<p:spPr><a:xfrm><a:off x="${o.x}" y="${o.y}"/><a:ext cx="${o.cx}" cy="${o.cy}"/></a:xfrm>` +
+      '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>'
 
   const r = appendRawElements(opened, slideIndex, [xml])
   return r ? { slide: r.slide, elementId: r.elementIds[r.elementIds.length - 1]! } : null
 }
 
-/** Check whether a picture element is a 3D model placeholder (for render-layer badges). */
-export function model3dPartOf(el: { descr?: string }): string | null {
+/** Replace the model view and its rendering within this picture's own frame. */
+export function setModel3dView(
+  opened: OpenedPptx,
+  slide: Slide,
+  id: string,
+  view: { rot: Model3dRotation; poster: { bytes: Uint8Array; ext: string } },
+): boolean {
+  const el = slide.elements.find((e) => e.id === id)
+  if (
+    el?.type !== 'picture' ||
+    !el.model3d?.target ||
+    !Object.values(view.rot).every(Number.isSafeInteger)
+  )
+    return false
+  const target = el.model3d.target
+  const bytes = opened.archive.readBytes(target)
+  const spid = elementSpid(el)
+  if (!bytes || spid == null) return false
+  if (el.model3d.legacy) {
+    if (!glbJson(bytes)) return false
+  } else if (!/<am3d:trans\b/.test(el.anchor.originalXml)) return false
+  if (
+    !replacePictureBytes(opened, slide, id, view.poster.bytes, view.poster.ext, {
+      keepSrcRect: true,
+    })
+  )
+    return false
+  if (el.model3d.legacy) {
+    const fallbackPicture = el.anchor.originalXml.replace(/\sdescr=(["'])aislides-3d:[^"']*\1/, '')
+    const posterRId = /<a:blip\b[^>]*\br:embed="([^"]+)"/.exec(fallbackPicture)![1]!
+    const existing = [...opened.archive.readRels(slide.path).values()].find(
+      (rel) =>
+        rel.type === MODEL3D_REL_TYPE &&
+        rel.targetMode !== 'External' &&
+        resolveTarget(slide.path, rel.target) === target,
+    )
+    const modelRId =
+      existing?.id ??
+      appendRels(opened, slide, [{ type: MODEL3D_REL_TYPE, target: '/' + target }])[0]!
+    ensureNativeModelContentType(opened, target)
+    el.anchor.originalXml = syncModel3dFrame(
+      model3dXml({
+        id: spid,
+        name: el.name ?? '3D Model',
+        offset: el.transform.offset,
+        modelRId,
+        posterRId,
+        bounds: glbBounds(bytes),
+        rot: view.rot,
+        fallbackPicture,
+      }),
+    )
+    delete el.descr
+  } else {
+    el.anchor.originalXml = setModel3dRotationXml(el.anchor.originalXml, view.rot)
+  }
+  el.model3d = { target, rot: { ...view.rot } }
+  slide.structureDirty = true
+  return true
+}
+
+/** Native model target or the description marker in older presentations. */
+export function model3dPartOf(el: { descr?: string; model3d?: { target?: string } }): string | null {
+  if (el.model3d?.target) return el.model3d.target
   const m = el.descr && /^aislides-3d:(.+)$/.exec(el.descr)
   return m ? m[1]! : null
 }

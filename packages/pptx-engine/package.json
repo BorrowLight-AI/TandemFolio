@@ -7,6 +7,7 @@
   "description": "pptx parsing (Slide element tree with byte anchors + inheritance resolution), OOXML fragment generation, element-patch save",
   "exports": {
     ".": "./src/index.ts",
+    "./model3d": "./src/model3d.ts",
     "./node-file": "./src/node-file.ts",
     "./table-grid": "./src/table-grid.ts",
     "./identity": "./src/identity.ts",

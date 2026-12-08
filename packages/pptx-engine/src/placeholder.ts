@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors.
 /**
  * Placeholder geometry inheritance (Phase 2, filling a gap left by Phase 1).
  *
@@ -17,14 +18,14 @@
  */
 import { XMLParser } from 'fast-xml-parser'
 import type { Transform, TextAlign } from './types'
-import { type Theme, resolveFontRef } from './theme'
+import { type Theme, lineBreakLanguage, resolveFontRef } from './theme'
 import { resolveColorNode } from './color'
-import { asXmlNode, xmlArray, type XmlNode } from './xml-utils'
+import { asXmlNode, percentFraction, xmlArray, type XmlNode } from './xml-utils'
 
 const phParser = new XMLParser({
   ignoreAttributes: false,
   attributeNamePrefix: '@_',
-  isArray: (name) => ['p:sp'].includes(name),
+  isArray: (name) => ['p:sp', 'p:graphicFrame', 'p:pic'].includes(name),
 })
 
 /** Default run/paragraph style for one indent level (from lstStyle's lvlNpPr/defRPr). */
@@ -38,6 +39,9 @@ export interface LevelTextStyle {
   color?: string
   /** <a:defRPr><a:effectLst><a:outerShdw> (rare; e.g. watermark text boxes) */
   shadow?: import('./types').ShadowEffect
+  /** Line-breaking language of a level whose defRPr carries lang/altLang: its East Asian
+   *  script, or 'none' for a non-East-Asian tag (so an inherited en-US still counts as a tag) */
+  eaLang?: ReturnType<typeof lineBreakLanguage>
   latinFont?: string
   eaFont?: string
   csFont?: string
@@ -106,6 +110,23 @@ export interface PlaceholderMap {
 
 const TITLE_TYPES = new Set(['title', 'ctrTitle'])
 const BODY_TYPES = new Set(['body', 'subTitle', 'obj', ''])
+/** Placeholders a slide never renders text into. They can still carry a lstStyle, so the
+ *  idx-only step below must skip them — a master's `dt idx="2"` must not hand its date
+ *  style to a body placeholder that merely shares idx="2". */
+const FUNCTION_TYPES = new Set([
+  'dt',
+  'ftr',
+  'sldNum',
+  'sldImg',
+  'hdr',
+  'clipArt',
+  'dgm',
+  'media',
+  'oleObj',
+  'chart',
+  'tbl',
+  'pic',
+])
 
 const ANCHOR_MAP: Record<string, PlaceholderGeom['anchor']> = {
   t: 'top',
@@ -149,19 +170,36 @@ export function parsePlaceholderMap(layoutOrMasterXml: string, theme?: Theme): P
   } catch {
     return { entries }
   }
-  // Path: p:sldLayout / p:sldMaster → p:cSld → p:spTree → p:sp[]
+  // Path: p:sldLayout / p:sldMaster → p:cSld → p:spTree → p:sp[] + p:graphicFrame[] + p:pic[]
   const root = asXmlNode(doc['p:sldLayout'] ?? doc['p:sldMaster'])
   const spTreeRaw = asXmlNode(root['p:cSld'])['p:spTree']
   if (!spTreeRaw) return { entries }
   const spTree = asXmlNode(spTreeRaw)
-  for (const sp of xmlArray(spTree['p:sp'])) {
-    const phRaw = asXmlNode(asXmlNode(sp['p:nvSpPr'])['p:nvPr'])['p:ph']
+  const shapes: Array<{ node: XmlNode; nvKey: string; frame: boolean }> = [
+    ...xmlArray(spTree['p:sp']).map((node) => ({
+      node: asXmlNode(node),
+      nvKey: 'p:nvSpPr',
+      frame: false,
+    })),
+    ...xmlArray(spTree['p:graphicFrame']).map((node) => ({
+      node: asXmlNode(node),
+      nvKey: 'p:nvGraphicFramePr',
+      frame: true,
+    })),
+    ...xmlArray(spTree['p:pic']).map((node) => ({
+      node: asXmlNode(node),
+      nvKey: 'p:nvPicPr',
+      frame: false,
+    })),
+  ]
+  for (const { node: sp, nvKey, frame } of shapes) {
+    const phRaw = asXmlNode(asXmlNode(sp[nvKey])['p:nvPr'])['p:ph']
     if (!phRaw) continue
     const ph = asXmlNode(phRaw)
     const type = String(ph['@_type'] ?? 'body')
     const idx = ph['@_idx'] != null ? String(ph['@_idx']) : ''
     const spPr = asXmlNode(sp['p:spPr'])
-    const transform = parseXfrmNode(spPr['a:xfrm'])
+    const transform = frame ? parseXfrmNode(sp['p:xfrm']) : parseXfrmNode(spPr['a:xfrm'])
     const textStyle = parseLstStyleLevels(asXmlNode(sp['p:txBody'])['a:lstStyle'], theme)
     const bodyPrNode = asXmlNode(asXmlNode(sp['p:txBody'])['a:bodyPr'])
     const anchor = ANCHOR_MAP[String(bodyPrNode['@_anchor'] ?? '')]
@@ -223,7 +261,8 @@ function decodeAttrCharRefs(s: string): string {
 /** <a:spcPct val="150000"/> → 150 (%). */
 function spcPctVal(node: unknown): number | undefined {
   const v = asXmlNode(asXmlNode(node)['a:spcPct'])['@_val']
-  return v != null ? parseInt(String(v), 10) / 1000 : undefined
+  const ratio = percentFraction(v)
+  return ratio == null ? undefined : ratio * 100
 }
 
 /** <a:spcPts val="2400"/> → 24 (pt). */
@@ -273,7 +312,8 @@ function parseLvlPPr(pPrRaw: unknown, theme?: Theme): LevelTextStyle | undefined
     const buColor = resolveColorNode(pPr['a:buClr'], theme)
     if (buColor) out.bullet.color = buColor
     const buSz = asXmlNode(pPr['a:buSzPct'])['@_val']
-    if (buSz != null) out.bullet.sizePct = (parseInt(String(buSz), 10) || 0) / 1000
+    const ratio = percentFraction(buSz)
+    if (ratio != null) out.bullet.sizePct = ratio * 100
   }
   if (pPr['@_marL'] != null) {
     const v = parseInt(String(pPr['@_marL']), 10)
@@ -286,7 +326,10 @@ function parseLvlPPr(pPrRaw: unknown, theme?: Theme): LevelTextStyle | undefined
   const defRPrRaw = pPr['a:defRPr']
   if (defRPrRaw && typeof defRPrRaw === 'object') {
     const defRPr = asXmlNode(defRPrRaw)
-    if (defRPr['@_sz']) out.fontSize = parseInt(String(defRPr['@_sz']), 10) / 100
+    const eaLang = lineBreakLanguage(defRPr['@_lang'], defRPr['@_altLang'])
+    if (eaLang) out.eaLang = eaLang
+    const size = Number.parseInt(String(defRPr['@_sz']), 10)
+    if (Number.isFinite(size)) out.fontSize = size / 100
     if (defRPr['@_b'] != null) out.bold = defRPr['@_b'] === '1' || defRPr['@_b'] === 'true'
     if (defRPr['@_i'] != null) out.italic = defRPr['@_i'] === '1' || defRPr['@_i'] === 'true'
     if (defRPr['@_cap'] != null) out.cap = String(defRPr['@_cap'])
@@ -308,7 +351,12 @@ function parseLvlPPr(pPrRaw: unknown, theme?: Theme): LevelTextStyle | undefined
     }
     const latin = resolveFontRef(typefaceAttr(defRPr['a:latin']), theme)
     if (latin) out.latinFont = latin
-    const ea = resolveFontRef(typefaceAttr(defRPr['a:ea']), theme)
+    const eaRef = typefaceAttr(defRPr['a:ea'])
+    // Script-specific East Asian theme fonts depend on the language of the eventual run.
+    const deferEa =
+      (eaRef === '+mj-ea' && theme?.majorScriptFonts) ||
+      (eaRef === '+mn-ea' && theme?.minorScriptFonts)
+    const ea = deferEa ? eaRef : resolveFontRef(eaRef, theme)
     if (ea) out.eaFont = ea
     const cs = resolveFontRef(typefaceAttr(defRPr['a:cs']), theme)
     if (cs) out.csFont = cs
@@ -363,7 +411,12 @@ export function parseMasterTextStyles(masterXml: string, theme?: Theme): MasterT
   }
 }
 
-/** Find the lstStyle in a layer's map by placeholder (type, idx). Same match order as geometry inheritance. */
+/** Find the lstStyle in a layer's map by placeholder (type, idx). The idx-only step is
+ *  what ECMA's idx matching needs for legacy decks (slide `<p:ph idx="1"/>` vs layout
+ *  `<p:ph type="obj" idx="1"/>`), so it stays — but it skips FUNCTION_TYPES, since those
+ *  never render slide text and would otherwise donate their style by index collision.
+ *  findInMap's geometry step applies the same skip, so style and geometry resolve to the
+ *  same placeholder. */
 function findStyleInMap(
   map: PlaceholderMap | undefined,
   type: string | undefined,
@@ -374,16 +427,16 @@ function findStyleInMap(
   const i = idx ?? ''
   const styled = map.entries.filter((e) => e.textStyle)
   let hit = styled.find((e) => e.type === t && e.idx === i)
-  if (!hit && i !== '') hit = styled.find((e) => e.idx === i)
+  if (!hit && i !== '') hit = styled.find((e) => e.idx === i && !FUNCTION_TYPES.has(e.type))
   if (!hit) hit = styled.find((e) => e.type === t)
   if (!hit && TITLE_TYPES.has(t)) hit = styled.find((e) => TITLE_TYPES.has(e.type))
   if (!hit && BODY_TYPES.has(t)) hit = styled.find((e) => BODY_TYPES.has(e.type))
   return hit?.textStyle
 }
 
-/** Find the bodyPr anchor in a layer's map by placeholder (type, idx). Unlike
- *  findStyleInMap there is no idx-only step: master placeholders reuse idx values
- *  across types (a dt idx="2" must not anchor a body idx="2" to the bottom). */
+/** Find the bodyPr anchor in a layer's map by placeholder (type, idx). No idx-only
+ *  step: master placeholders reuse idx values across types (a dt idx="2" must not
+ *  anchor a body idx="2" to the bottom). */
 function findAnchorInMap(
   map: PlaceholderMap | undefined,
   type: string | undefined,
@@ -520,6 +573,7 @@ export function mergeTextStyleChain(
     if (out.cap == null && lvl.cap != null) out.cap = lvl.cap
     if (out.color == null && lvl.color != null) out.color = lvl.color
     if (out.shadow == null && lvl.shadow != null) out.shadow = lvl.shadow
+    if (out.eaLang == null && lvl.eaLang != null) out.eaLang = lvl.eaLang
     if (out.latinFont == null && lvl.latinFont != null) out.latinFont = lvl.latinFont
     if (out.eaFont == null && lvl.eaFont != null) out.eaFont = lvl.eaFont
     if (out.csFont == null && lvl.csFont != null) out.csFont = lvl.csFont
@@ -570,9 +624,10 @@ function findInMap(
   // 1. Exact (type, idx)
   let hit = geo.find((e) => e.type === t && e.idx === i)
   if (hit) return hit.transform!
-  // 2. By idx (when idx is non-empty)
+  // 2. By idx (when idx is non-empty), skipping function placeholders so style and
+  //    geometry agree — see findStyleInMap
   if (i !== '') {
-    hit = geo.find((e) => e.idx === i)
+    hit = geo.find((e) => e.idx === i && !FUNCTION_TYPES.has(e.type))
     if (hit) return hit.transform!
   }
   // 3. By type

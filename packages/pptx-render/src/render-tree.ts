@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors. See docs/migration/provenance.md.
 /**
  * RenderTree — a data-driven abstract draw list (the render layer's core asset).
  *
@@ -10,7 +11,7 @@
  * All geometry units = px (absolute target-canvas coordinates), with viewport
  * scale and nested group offsets already applied.
  */
-import type { Fill, Stroke } from '@genoffice/pptx-engine'
+import type { Fill, Stroke, TableElement } from '@genoffice/pptx-engine'
 import type { PlacedBox } from './coords'
 import type { ExtrusionFaceRender } from './scene3d'
 
@@ -143,6 +144,9 @@ export interface RenderShadow {
 
 /** A laid-out text glyph block (one contiguous same-format span within a line). */
 export interface GlyphRun {
+  /** Native Office Math is one inline image anchored at its own baseline. */
+  image?: string
+  equation?: { descentPx: number; xml: string }
   text: string
   /** px coordinate relative to the text box top-left (baseline left endpoint) */
   x: number
@@ -315,6 +319,7 @@ export interface ShapeRenderNode extends RenderNodeBase {
 
 export interface PictureRenderNode extends RenderNodeBase {
   type: 'picture'
+  model3d?: { ax: number; ay: number; az: number }
   dataUrl?: string
   /** Opaque backdrop behind the image (OLE previews render on a white canvas; metafiles are often transparent) */
   bgColor?: string
@@ -347,6 +352,7 @@ export interface PictureRenderNode extends RenderNodeBase {
 }
 
 export interface GroupRenderNode extends RenderNodeBase {
+  nativeSmartArt?: boolean
   type: 'group'
   /** children boxes are in group-local coords (relative to the group top-left); ext/chExt scaling is baked into the geometry */
   children: RenderNode[]
@@ -395,7 +401,8 @@ export interface TableRenderNode extends RenderNodeBase {
   /** tblPr rtl="1": cell geometry is mirrored (logical column 1 rendered rightmost) */
   rtl?: boolean
   /** tblPr header-row / banded-row toggles (for the Ribbon "Table Design" display) */
-  styleFlags?: { firstRow: boolean; bandRow: boolean }
+  styleFlags?: TableElement['styleFlags']
+  styleId?: string
 }
 
 // ── Charts (precomputed draw primitives, coordinates relative to the chart box top-left, px) ──

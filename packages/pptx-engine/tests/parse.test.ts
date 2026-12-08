@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors.
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -694,6 +695,26 @@ describe('table (p:graphicFrame a:tbl) parsing', () => {
     expect(el.rows[1][1].merged).toBe(true)
   })
 
+  it('keeps a bare a14:m equation a producer wrote without mc:AlternateContent', () => {
+    // WPS/Aspose table cells carry the equation directly, with no Fallback run
+    const math =
+      '<a14:m><m:oMathPara xmlns:m="m"><m:oMath>' +
+      '<m:r><m:t>E</m:t></m:r><m:r><m:t>=</m:t></m:r>' +
+      '<m:sSup><m:e><m:r><m:t>mc</m:t></m:r></m:e>' +
+      '<m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup>' +
+      '</m:oMath></m:oMathPara></a14:m>'
+    const withMath = tableXml.replace('<a:r><a:t>H2</a:t></a:r>', math)
+    const slide = parseSlide({
+      path: 'ppt/slides/slide1.xml',
+      slideXml: slideXml.replace(tableXml, withMath),
+      ctx: {},
+    })
+    const run = (slide.elements[0] as any).rows[0][1].text.paragraphs[0].runs[0]
+    // the m:t tokens are the display text, and the block rides in rawXml for save
+    expect(run.text).toBe('E=mc^2')
+    expect(run.rawXml).toContain('<m:sup><m:r><m:t>2</m:t></m:r></m:sup>')
+  })
+
   it('table element keeps byte fidelity (originalXml passthrough on save)', () => {
     const slide = parseSlide({ path: 'ppt/slides/slide1.xml', slideXml, ctx: {} })
     expect(reassembleSlideXml(slide)).toBe(slideXml)
@@ -759,6 +780,24 @@ describe('group (p:grpSp) parsing', () => {
     expect(c1.text.paragraphs[0].runs[0].text).toBe('InGroup')
     expect(c2.type).toBe('picture')
     expect(c2.transform.offset.x).toBe(2000)
+  })
+
+  it('keeps deeply nested groups as byte-preserving passthroughs', () => {
+    let group = '<p:sp><p:nvSpPr/><p:spPr/></p:sp>'
+    for (let i = 0; i < 2_000; i++) {
+      group = `<p:grpSp><p:nvGrpSpPr/><p:grpSpPr/>${group}</p:grpSp>`
+    }
+    const slideXml =
+      '<?xml version="1.0"?><p:sld xmlns:p="p" xmlns:a="a"><p:cSld><p:spTree>' +
+      '<p:nvGrpSpPr/><p:grpSpPr/>' +
+      group +
+      '</p:spTree></p:cSld></p:sld>'
+
+    const slide = parseSlide({ path: 'ppt/slides/slide1.xml', slideXml, ctx: {} })
+
+    expect(slide.elements).toHaveLength(1)
+    expect(slide.elements[0]?.type).toBe('passthrough')
+    expect(reassembleSlideXml(slide)).toBe(slideXml)
   })
 
   it('group emits original bytes on reassemble (fidelity: no child roundtrip)', () => {
