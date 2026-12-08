@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors. See docs/migration/provenance.md.
 import JSZip from 'jszip'
 import { describe, expect, it } from 'vitest'
 import {
@@ -28,14 +29,14 @@ const FOOTNOTE_P =
 const FOOTNOTES_REL =
   '<Relationship Id="rId40" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/>'
 
-async function buildFootnoteDocx(): Promise<Uint8Array> {
+async function buildFootnoteDocx(footnotesXml = FOOTNOTES_XML): Promise<Uint8Array> {
   return buildDocx({
     bodyXml: FOOTNOTE_P,
     extraRels: FOOTNOTES_REL,
     extraParts: [
       {
         path: 'word/footnotes.xml',
-        xml: FOOTNOTES_XML,
+        xml: footnotesXml,
         contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml',
       },
     ],
@@ -46,6 +47,101 @@ const originalOrder = (doc: Awaited<ReturnType<typeof parseDocx>>): SaveBlock[] 
   doc.blocks
     .filter((b) => !b.hidden && b.docxIndex !== null)
     .map((b) => ({ kind: 'original', docxIndex: b.docxIndex! }))
+
+describe('Word note-part round trips', () => {
+  it('keeps an East Asian note font confined to its original script slot on export', async () => {
+    const doc = await parseDocx(await buildFootnoteDocx())
+    const bytes = await saveDocx(doc, originalOrder(doc), {
+      footnotes: [...doc.footnotes, { id: '3', text: 'A来源',
+        richParas: [[{ text: 'A来源', font: '宋体', link: { href: 'https://example.org/source' } }]],
+      }],
+    })
+    const xml = await (await JSZip.loadAsync(bytes)).file('word/footnotes.xml')!.async('string')
+    expect(xml.match(/<w:rFonts\b[^>]+>/)?.[0]).toBe('<w:rFonts w:eastAsia="宋体"/>')
+  })
+
+  it('adds a linked note to an imported part while preserving its existing relationships', async () => {
+    const zip = await JSZip.loadAsync(await buildFootnoteDocx())
+    const relPath = 'word/_rels/footnotes.xml.rels'
+    const existing = "<Relationship Id='rId1' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/image' Target='../media/stamp.png'/>"
+    zip.file(relPath, '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + existing + '</Relationships>')
+    const doc = await parseDocx(await zip.generateAsync({ type: 'uint8array' }))
+    const bytes = await saveDocx(doc, originalOrder(doc), {
+      footnotes: [...doc.footnotes, {
+        id: '3', text: 'Evidence', richParas: [[{ text: 'Evidence', link: { href: 'https://example.org/$&' } }]],
+      }],
+    })
+    const saved = await JSZip.loadAsync(bytes)
+    const part = await saved.file('word/footnotes.xml')!.async('string')
+    expect(part).toContain('xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"')
+    const linkId = part.match(/<w:hyperlink\b[^>]* r:id="([^"]+)"/)?.[1]
+    expect(linkId).toBeTruthy()
+    expect(linkId).not.toBe('rId1')
+    const rels = await saved.file(relPath)!.async('string')
+    expect(rels).toContain(existing)
+    expect(rels).toContain(`Id="${linkId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.org/$&amp;"`)
+  })
+
+  it('honours disabled and expanded run properties when displaying Word notes', async () => {
+    const part = FOOTNOTES_XML.replace(
+      '<w:t>这是脚注正文</w:t>',
+      "<w:rPr><w:b w:val='Off'/><w:i></w:i><w:strike w:val='FALSE'/></w:rPr><w:t>Quoted flags</w:t>",
+    )
+    const parsed = await parseDocx(await buildFootnoteDocx(part))
+    expect(parsed.footnotes[0]?.richParas).toEqual([[{ text: 'Quoted flags', italic: true }]])
+  })
+
+  it('keeps empty paragraphs, numeric characters and surrounding run formatting when editing a note', async () => {
+    const text =
+      '<w:p><w:r><w:footnoteRef/></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>&#x41; &amp;lt; &#38;gt;</w:t></w:r></w:p><w:p /><w:p><w:r><w:rPr><w:i/></w:rPr><w:t>&#66;</w:t></w:r></w:p>'
+    const part =
+      XML_DECL +
+      '<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+      '<w:footnote w:id="2">' +
+      text +
+      '</w:footnote></w:footnotes>'
+    const parsed = await parseDocx(await buildFootnoteDocx(part))
+    expect(parsed.footnotes[0]?.text).toBe('A &lt; &gt;\n\nB')
+    const saved = await saveDocx(parsed, originalOrder(parsed), {
+      footnotes: [{ id: '2', text: 'A &lt; &gt;\n\nB!' }],
+    })
+    const reopened = await parseDocx(saved)
+    expect(reopened.footnotes[0]?.richParas).toMatchObject([
+      [{ bold: true, text: 'A &lt; &gt;' }],
+      [],
+      [{ italic: true, text: 'B!' }],
+    ])
+    const xml = await (await JSZip.loadAsync(saved)).file('word/footnotes.xml')!.async('string')
+    expect(xml).toContain('&#x41; &amp;lt; &#38;gt;')
+  })
+
+  it('preserves an empty note, separator and adjacent single-quoted note when editing the part', async () => {
+    const separator =
+      "<w:footnote w:type='separator' w:id='-1'><w:p><w:r><w:separator/></w:r></w:p></w:footnote>"
+    const empty = "<w:footnote w:id='1' />"
+    const part =
+      XML_DECL +
+      '<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+      separator +
+      empty +
+      "<w:footnote w:id='2'><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t>Second</w:t></w:r></w:p></w:footnote></w:footnotes>"
+    const parsed = await parseDocx(await buildFootnoteDocx(part))
+    expect(parsed.footnotes.map((note) => [note.id, note.text])).toEqual([
+      ['1', ''],
+      ['2', 'Second'],
+    ])
+    const saved = await saveDocx(parsed, originalOrder(parsed), {
+      footnotes: [parsed.footnotes[0]!, { ...parsed.footnotes[1]!, text: 'Revised' }],
+    })
+    const reopened = await parseDocx(saved)
+    expect(reopened.footnotes.map((note) => [note.id, note.text])).toEqual([
+      ['1', ''],
+      ['2', 'Revised'],
+    ])
+    const xml = await (await JSZip.loadAsync(saved)).file('word/footnotes.xml')!.async('string')
+    expect(xml).toContain(separator + empty)
+  })
+})
 
 describe('footnotes / endnotes', () => {
   it('parses word/footnotes.xml and keeps the reference paragraph editable', async () => {
@@ -327,7 +423,7 @@ describe('rich-text footnote display runs', () => {
     const notes = parseNotesXml(xml, 'footnote')
     expect(notes[0]!.text).toBe('small note tail')
     expect(notes[0]!.richParas?.[0]).toEqual([
-      { text: 'small note', bold: true, sizeHalfPoints: 16 },
+      { text: 'small note', bold: true, sizeHalfPoints: 16, fontAscii: 'Arial' },
       { text: ' tail', color: '1F4E79', sizeHalfPoints: 16 },
     ])
   })

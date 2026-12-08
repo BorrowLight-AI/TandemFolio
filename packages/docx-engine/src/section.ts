@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors. See docs/migration/provenance.md.
 import type { ParsedDoc, SectionInfo, SectionSettings, DocGrid } from './types'
 
 /** US Letter, portrait, 1-inch margins */
@@ -153,16 +154,21 @@ export function xmlFlagOn(xml: string, tag: string): boolean {
   return false
 }
 
-function hfRefs(
-  xml: string,
-  kind: 'header' | 'footer',
-): Partial<Record<'default' | 'first' | 'even', string>> {
-  const refs: Partial<Record<'default' | 'first' | 'even', string>> = {}
-  for (const ref of xml.match(new RegExp(`<w:${kind}Reference[^>]*/>`, 'g')) ?? []) {
-    const type = /w:type="(default|first|even)"/.exec(ref)?.[1] ?? 'default'
-    const rId = /r:id="([^"]+)"/.exec(ref)?.[1]
-    if (rId) refs[type as 'default' | 'first' | 'even'] = rId
+/** Explicit variants win over the omitted/odd default found in some Word files. */
+export function headerFooterRefs(xml: string, kind: 'header' | 'footer'): SectionInfo['headerRefs'] {
+  const refs: SectionInfo['headerRefs'] = {}
+  let odd: string | undefined
+  let untyped: string | undefined
+  for (const match of xml.matchAll(new RegExp(`<w:${kind}Reference(?=[\\s/>])[^>]*>`, 'g'))) {
+    const type = /\sw:type\s*=\s*(["'])(.*?)\1/.exec(match[0])?.[2]
+    const id = /\sr:id\s*=\s*(["'])(.*?)\1/.exec(match[0])?.[2]
+    if (!id) continue
+    if (type === 'default' || type === 'first' || type === 'even') refs[type] ??= id
+    else if (type === 'odd') odd ??= id
+    else if (type === undefined) untyped ??= id
   }
+  const fallback = odd ?? untyped
+  if (fallback) refs.default ??= fallback
   return refs
 }
 
@@ -185,8 +191,8 @@ function sectionFromSectPr(
     titlePg: xmlFlagOn(sectPrXml, 'w:titlePg'),
     ...(pgNumStart !== undefined ? { pageNumberStart: parseInt(pgNumStart, 10) } : {}),
     ...(pgNumFmt !== undefined ? { pageNumberFmt: pgNumFmt } : {}),
-    headerRefs: hfRefs(sectPrXml, 'header'),
-    footerRefs: hfRefs(sectPrXml, 'footer'),
+    headerRefs: headerFooterRefs(sectPrXml, 'header'),
+    footerRefs: headerFooterRefs(sectPrXml, 'footer'),
   }
 }
 

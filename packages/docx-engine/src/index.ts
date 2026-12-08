@@ -1,11 +1,14 @@
+// Modified by TandemFolio contributors: resolve Word paragraph-mark revisions through the mounted editor.
 export * from './types'
+export { applyTrackedChangesXml, readTrackedChangeRecords, type TrackedChangeRecord } from './revision-xml'
 export { parseFontTable } from './font-table'
-export { parseDocx, styleRunFormat, type ParseExtras } from './parse'
+export { hfContentFromXml, parseDocx, styleRunFormat, type ParseExtras } from './parse'
 export {
   saveDocx,
   findChartWorkbookPath,
   readDocxPartBase64,
   type SaveBlock,
+  type SaveNote,
   type SaveOptions,
   type StyleUpsert,
   type ParsedDocFull,
@@ -24,11 +27,13 @@ export {
   generateIndexFieldXml,
   generateParagraphXml,
   generateTableModelXml,
+  nextBookmarkIdAllocator,
   generateTableXml,
   generateTocFieldXml,
   mergePPrFormat,
   setPPrChange,
   stripPPrChange,
+  setParagraphMarkRevision,
   patchFieldParagraphXml,
   patchImageParagraphXml,
   patchMathTokens,
@@ -43,7 +48,11 @@ export {
   LINE_KINDS,
   type TextboxSizePatch,
   type CellParaPatch,
+  type CellParagraphReview,
   type CellTextsPatch,
+  type ReviewedTableRows,
+  clearRowRevision,
+  patchReviewedRows,
   type FieldTextPatch,
   type GenerateContext,
   type ImagePatch,
@@ -90,7 +99,7 @@ export {
   readSectionSettings,
   sectionSettingsFromXml,
 } from './section'
-export { nextNoteId, parseNotesXml, type NoteKind } from './notes'
+export { nextNoteId, parseNotesXml, noteRevisions, reviewedNotes, comparisonNotes, type NoteKind } from './notes'
 export { readWatermarkText } from './watermark'
 export {
   INK_NAME_PREFIX,
@@ -113,3 +122,6 @@ export {
   type ListItemRef,
   type ListMarkerInfo,
 } from './list-markers'
+
+export { compareDocuments, comparisonBlockText, comparisonParagraphPairs, comparisonTextMoves, type CompareOptions, type CompareGranularity, type CompareIgnore } from './compare'
+export { applyHeaderFooterDecisions, headerFooterSlots, headerFooterRevisions, sectionReferenceEdits, sectionStoryPairs, type HeaderFooterRevision, type HeaderFooterSlot } from './header-footer-review'

@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for native DOCX editing and round-trip fidelity.
 import JSZip from 'jszip'
 
 /**
@@ -34,10 +35,16 @@ function tocStyle(level: number): string {
   )
 }
 
-function headingStyle(level: number, sizeHalfPoints: number): string {
+export function headingStyle(
+  level: number,
+  sizeHalfPoints = [32, 28, 26, 24][level - 1] ?? 22,
+  styleId = `Heading${level}`,
+  defaultStyleId: string | null = 'Normal',
+): string {
   return (
-    `<w:style w:type="paragraph" w:styleId="Heading${level}"><w:name w:val="heading ${level}"/>` +
-    '<w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/>' +
+    `<w:style w:type="paragraph" w:styleId="${escAttr(styleId)}"><w:name w:val="heading ${level}"/>` +
+    (defaultStyleId ? `<w:basedOn w:val="${escAttr(defaultStyleId)}"/><w:next w:val="${escAttr(defaultStyleId)}"/>` : '') +
+    '<w:qFormat/>' +
     `<w:pPr><w:keepNext/><w:spacing w:before="${level <= 2 ? 240 : 160}" w:after="120"/><w:outlineLvl w:val="${level - 1}"/></w:pPr>` +
     `<w:rPr><w:b/><w:sz w:val="${sizeHalfPoints}"/><w:szCs w:val="${sizeHalfPoints}"/></w:rPr></w:style>`
   )

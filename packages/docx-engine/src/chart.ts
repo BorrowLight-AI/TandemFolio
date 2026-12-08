@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for native DOCX editing and round-trip fidelity.
 import JSZip from 'jszip'
 import type { ChartDisplay, ChartSeries, NewChart, ThemeColors } from './types'
 import {
@@ -208,6 +209,7 @@ function solidFillHex(spPr: XNode | undefined, theme?: ThemeColors | null): stri
       const slot = SCHEME_SLOTS[attrsOf(clr)['val'] ?? '']
       base = slot ? theme?.[slot] : undefined
     }
+    base = base?.trim()
     if (!base || !/^[0-9A-Fa-f]{6}$/.test(base)) continue
     return applyColorMods(base.toUpperCase(), clr)
   }
@@ -338,7 +340,7 @@ function chartPalette(
     theme?.accent4,
     theme?.accent5,
     theme?.accent6,
-  ]
+  ].map((color) => color?.trim())
   if (accents.some((a) => !a || !/^[0-9A-Fa-f]{6}$/.test(a))) return undefined
   const list = accents.map((a) => a!.toUpperCase())
   if (pos === 2) return list
@@ -536,7 +538,16 @@ const _XLSX_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.spread
 export const CHART_WORKBOOK_REL_TYPE =
   'http://schemas.openxmlformats.org/officeDocument/2006/relationships/package'
 
-const colLetter = (i: number) => String.fromCharCode(66 + i) // B, C, D...
+const colLetter = (seriesIndex: number): string => {
+  let column = seriesIndex + 2 // Column A holds category labels.
+  let letters = ''
+  while (column > 0) {
+    column--
+    letters = String.fromCharCode(65 + column % 26) + letters
+    column = Math.floor(column / 26)
+  }
+  return letters
+}
 
 function strCacheXml(values: string[], f: string): string {
   return (
@@ -796,8 +807,6 @@ function innerTextRanges(
 
 const XML_DECL = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
 
-/** Excel column letter: A, B, C... */
-const xlsxColLetter = (i: number) => String.fromCharCode(65 + i)
 
 /**
  * Build a minimal but valid xlsx file containing one Sheet1 with the chart
@@ -829,7 +838,7 @@ export async function buildChartWorkbookXlsxBase64(
   // A1: empty label cell
   headerCells.push(`<c r="A1" t="s"><v>${si('')}</v></c>`)
   for (let j = 0; j < serCount; j++) {
-    headerCells.push(`<c r="${xlsxColLetter(j + 1)}1" t="s"><v>${si(series[j].name)}</v></c>`)
+    headerCells.push(`<c r="${colLetter(j)}1" t="s"><v>${si(series[j].name)}</v></c>`)
   }
   const dataRows: string[] = []
   for (let i = 0; i < rows; i++) {
@@ -839,7 +848,7 @@ export async function buildChartWorkbookXlsxBase64(
     for (let j = 0; j < serCount; j++) {
       const val = series[j].values[i]
       if (val !== null && val !== undefined) {
-        cells.push(`<c r="${xlsxColLetter(j + 1)}${rowNum}"><v>${val}</v></c>`)
+        cells.push(`<c r="${colLetter(j)}${rowNum}"><v>${val}</v></c>`)
       }
     }
     dataRows.push(`<row r="${rowNum}">${cells.join('')}</row>`)
@@ -938,7 +947,7 @@ export async function patchChartWorkbookXlsxBase64(
       `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${escapeXmlText(text)}</t></is></c>`
     const headerCells = [inlineStr('A1', '')]
     for (let j = 0; j < series.length; j++) {
-      headerCells.push(inlineStr(`${xlsxColLetter(j + 1)}1`, series[j].name))
+      headerCells.push(inlineStr(`${colLetter(j)}1`, series[j].name))
     }
     const dataRows: string[] = []
     for (let i = 0; i < categories.length; i++) {
@@ -947,7 +956,7 @@ export async function patchChartWorkbookXlsxBase64(
       for (let j = 0; j < series.length; j++) {
         const val = series[j].values[i]
         if (val !== null && val !== undefined) {
-          cells.push(`<c r="${xlsxColLetter(j + 1)}${rowNum}"><v>${val}</v></c>`)
+          cells.push(`<c r="${colLetter(j)}${rowNum}"><v>${val}</v></c>`)
         }
       }
       dataRows.push(`<row r="${rowNum}">${cells.join('')}</row>`)
@@ -960,7 +969,7 @@ export async function patchChartWorkbookXlsxBase64(
       /<sheetData\/>|<sheetData[^>]*>[\s\S]*?<\/sheetData>/,
       newSheetData,
     )
-    const lastRef = `${xlsxColLetter(series.length)}${categories.length + 1}`
+    const lastRef = `${series.length ? colLetter(series.length - 1) : 'A'}${categories.length + 1}`
     updatedSheet = updatedSheet.replace(/<dimension[^>]*\/>/, `<dimension ref="A1:${lastRef}"/>`)
 
     zip.file('xl/worksheets/sheet1.xml', updatedSheet)

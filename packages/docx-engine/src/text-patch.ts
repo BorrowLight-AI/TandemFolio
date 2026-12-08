@@ -1,3 +1,5 @@
+// Modified by TandemFolio contributors for note and comment text preservation.
+import { decodeEntities } from './parse-xml-text'
 import { escapeXmlText } from './xml-utils'
 
 /**
@@ -65,7 +67,7 @@ interface ParaSlice {
   xml: string
 }
 
-function paragraphSlices(xml: string): ParaSlice[] {
+export function paragraphSlices(xml: string): ParaSlice[] {
   // depth-aware scan: a paragraph may legally nest more <w:p> inside embedded
   // textbox content (w:txbxContent), so a lazy open-to-first-close match would
   // truncate the outer paragraph
@@ -120,19 +122,10 @@ function tSlices(paraXml: string): TSlice[] {
   return out
 }
 
-function decodedTextOf(paraXml: string): string {
+export function decodedTextOf(paraXml: string): string {
   return tSlices(paraXml)
     .map((t) => t.text)
     .join('')
-}
-
-function decodeEntities(s: string): string {
-  return s
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, '&')
 }
 
 function patchOneParagraph(paraXml: string, newText: string, skipLeading: boolean): string | null {
@@ -186,27 +179,17 @@ function patchOneParagraph(paraXml: string, newText: string, skipLeading: boolea
     return null
   }
 
-  // Rewrite [first..last]: first takes the prefix remainder + replacement text + last's
-  // suffix remainder; the rest are emptied
-  const newInner: string[] = []
-  for (let i = first; i <= last; i++) {
-    if (i === first) {
-      const head = slices[i].text.slice(0, changeStart - bounds[i].start)
-      const tail = slices[last].text.slice(changeEnd - bounds[last].start)
-      newInner.push(escapeXmlText(head + replacement + tail))
-    } else {
-      newInner.push('')
-    }
-  }
-
-  // Replace back-to-front so offsets stay valid; changed w:t all get xml:space="preserve"
+  // Keep the surviving suffix in its own run, which may belong to another link.
   let out = paraXml
   for (let i = last; i >= first; i--) {
     const s = slices[i]
+    const head = i === first ? s.text.slice(0, changeStart - bounds[i].start) + replacement : ''
+    const tail = i === last ? s.text.slice(changeEnd - bounds[i].start) : ''
+    if (head + tail === s.text) continue
     const closeEnd = s.innerEnd + '</w:t>'.length
     out =
       out.slice(0, s.tagStart) +
-      `<w:t xml:space="preserve">${newInner[i - first]}</w:t>` +
+      `<w:t xml:space="preserve">${escapeXmlText(head + tail)}</w:t>` +
       out.slice(closeEnd)
   }
   return out

@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for native DOCX editing and round-trip fidelity.
 import { describe, expect, it } from 'vitest'
 import {
   patchTextboxHeights,
@@ -6,7 +7,10 @@ import {
   type TextboxParaPatch,
 } from '../src/generate'
 import { parseDocx } from '../src/parse'
+import { compareDocuments } from '../src/compare'
+import { saveDocx } from '../src/patch'
 import { buildDocx } from './helpers/build-docx'
+import { packageXmlProblems } from './helpers/strict-xml'
 
 const TXBX_CONTENT =
   '<w:txbxContent>' +
@@ -37,6 +41,33 @@ const TEXTBOX_PARAGRAPH =
 const para = (patch: TextboxParaPatch): TextboxParaPatch => patch
 
 describe('textbox editing', () => {
+  it('compares editable text in both representations of an anchored box and can keep the revised box without tracking', async () => {
+    const original = await parseDocx(await buildDocx({ bodyXml: TEXTBOX_PARAGRAPH }))
+    const revised = await parseDocx(await buildDocx({ bodyXml: TEXTBOX_PARAGRAPH.replaceAll('CRITICAL', 'Critical notice') }))
+    const compared = await parseDocx((await compareDocuments(original, revised, { compareTextBoxes: true })).bytes)
+    const boxes = [...compared.internal.documentXml.matchAll(/<w:txbxContent>([\s\S]*?)<\/w:txbxContent>/g)]
+    expect(boxes).toHaveLength(2)
+    expect([...boxes[0]![1]!.matchAll(/<w:(?:ins|del) w:id="(\d+)"/g)].map(m => m[1])).toEqual([...boxes[1]![1]!.matchAll(/<w:(?:ins|del) w:id="(\d+)"/g)].map(m => m[1]))
+    for (const [, xml] of boxes) {
+      expect(xml).toContain('<w:delText')
+      expect(xml).toContain('CRITICAL')
+      expect(xml).toContain('Critical notice')
+    }
+    const ignored = await compareDocuments(original, revised, { compareTextBoxes: false })
+    const reopened = await parseDocx(ignored.bytes)
+    expect(reopened.internal.documentXml).not.toContain('<w:del ')
+    expect(reopened.internal.documentXml.match(/Critical notice/g)).toHaveLength(2)
+  })
+  it('compares a completely renamed box and adjacent body text independently', async () => {
+    const template = TEXTBOX_PARAGRAPH.replace(TXBX_CONTENT, '<w:txbxContent><w:p><w:r><w:t>Draft</w:t></w:r></w:p></w:txbxContent>').replace(TXBX_CONTENT, '<w:txbxContent><w:p><w:r><w:t>Draft</w:t></w:r></w:p></w:txbxContent>')
+    const before = await parseDocx(await buildDocx({bodyXml:template.replace('<w:p>','<w:p><w:r><w:t>Old label</w:t></w:r>')}))
+    const after = await parseDocx(await buildDocx({bodyXml:template.replaceAll('Draft','Final').replace('<w:p>','<w:p><w:r><w:t>New label</w:t></w:r>')}))
+    const result = await parseDocx((await compareDocuments(before,after,{compareTextBoxes:false})).bytes)
+    expect(result.internal.documentXml).toContain('<w:delText')
+    expect(result.internal.documentXml).toContain('Old')
+    expect(result.internal.documentXml).toContain('New')
+    expect(result.internal.documentXml).not.toContain('Draft')
+  })
   it('extracts the box size from the shape extent', async () => {
     const doc = await parseDocx(await buildDocx({ bodyXml: TEXTBOX_PARAGRAPH }))
     const box = doc.blocks[0].textboxes?.[0]
@@ -402,6 +433,28 @@ describe('textbox patch addressing', () => {
     })
     expect(noBodyPr).toContain('</w:txbxContent></wps:txbx><wps:bodyPr anchor="ctr"/></wps:wsp>')
   })
+
+  describe.each([undefined, '<wps:bodyPr anchor="t"/>'])(
+    'literal first shape text with bodyPr %s',
+    (bodyPr) => {
+      it.each(['Budget $$', 'Budget $$$$', 'Budget $&', 'Budget $`', "Budget $'", 'Budget 10'])(
+        'preserves %s through injection and package reopen',
+        async (text) => {
+          const source = drawingParagraph([wspShape({ id: '5', bodyPr })])
+          const out = patchTextboxParas(source, {
+            inject: [{ shapeId: '5', paras: [{ runs: [{ text }] }] }],
+          })
+          expect(out).toContain(text.replaceAll('&', '&amp;'))
+          const doc = await parseDocx(await buildDocx({ bodyXml: out }))
+          expect(doc.blocks[0].textboxes?.[0].paras[0].runs[0].text).toBe(text)
+          const saved = await saveDocx(doc, [{ kind: 'original', docxIndex: 0 }])
+          expect(await packageXmlProblems(saved)).toEqual([])
+          const reopened = await parseDocx(saved)
+          expect(reopened.blocks[0].textboxes?.[0].paras[0].runs[0].text).toBe(text)
+        },
+      )
+    },
+  )
 
   it('inject onto a shape that already has a txbx rewrites its content instead', () => {
     const out = patchTextboxParas(drawingParagraph([wspShape({ id: '5', txbx: HELLO_TXBX })]), {

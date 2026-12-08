@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for single-pass XML entity decoding.
 // Text and unit primitives shared by every parse-* module: entity decoding,
 // plain-text extraction, on/off and measurement attribute readers.
 import { attrsOf, findChild, type XNode } from './xml-utils'
@@ -100,14 +101,14 @@ export function decodeNumericCharRefs(text: string): string {
   )
 }
 
-/** Full decode, for raw XML slices that never passed through the parser. */
+const XML_ENTITIES: Record<string, string> = { lt: '<', gt: '>', quot: '"', apos: "'", amp: '&' }
+
+/** Decode original XML references exactly once, including a numeric escape for a literal ampersand. */
 export function decodeEntities(text: string): string {
-  return decodeNumericCharRefs(text)
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, '&')
+  if (!text.includes('&')) return text
+  return text.replace(/&(lt|gt|quot|apos|amp|#(?:[xX][\da-fA-F]+|\d+));/g, (entity, name: string) =>
+    name.startsWith('#') ? decodeNumericCharRefs(entity) : XML_ENTITIES[name]!,
+  )
 }
 
 export const EMU_PER_PX = 9525

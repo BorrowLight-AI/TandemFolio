@@ -1,6 +1,7 @@
+// Modified by TandemFolio contributors for part-relative media relationships.
 import { describe, expect, it } from 'vitest'
-import { parseDocx, saveDocx } from '../src/index'
-import { buildDocx } from './helpers/build-docx'
+import { parseDocx, readSections, saveDocx } from '../src/index'
+import { buildDocx, TINY_PNG_BASE64 } from './helpers/build-docx'
 
 const HEADER_XML =
   '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
@@ -46,6 +47,59 @@ async function buildHeaderLogoDocx(headerXml: string = HEADER_XML): Promise<Uint
 }
 
 describe('header/footer images (display-only Logo)', () => {
+  it('inserts a new inline picture while preserving the original header, its field and its part-local logo relationship', async () => {
+    const field = '<w:p w:rsidR="00112233"><w:fldSimple w:instr=" PAGE "><w:r><w:t>2</w:t></w:r></w:fldSimple></w:p>'
+    const original = HEADER_XML.replace('docPr id="1"', 'docPr id="9002"').replace('</w:hdr>', field + '</w:hdr>')
+    const doc = await parseDocx(await buildHeaderLogoDocx(original))
+    const saved = await saveDocx(doc, [{ kind: 'original', docxIndex: 0 }], {
+      header: { text: doc.headerText ?? '', preserveContent: true,
+        picturesToInsert: [{ base64: TINY_PNG_BASE64, mime: 'image/png', widthPx: 64, heightPx: 32, align: 'right' }] },
+    })
+    const reopened = await parseDocx(saved)
+    expect(reopened.headerImages?.map(im => [im.widthPx, im.heightPx, im.align])).toEqual([[64, 32, 'right'], [40, 20, undefined]])
+    const xml = reopened.hfParts!.rId20!.source!.xml
+    const drawingIds = [...xml.matchAll(/<wp:docPr id="(\d+)"/g)].map(match => match[1])
+    expect(new Set(drawingIds).size).toBe(2)
+    expect(xml).toContain(field)
+    expect(xml).toContain(original.slice(original.indexOf('<w:p>')))
+    const { default: JSZip } = await import('jszip')
+    const zip = await JSZip.loadAsync(saved)
+    const rels = await zip.file('word/_rels/header1.xml.rels')!.async('string')
+    const id = xml.match(/r:embed="([^"]+)"/)![1]!
+    expect(id).not.toBe('rId1')
+    expect(rels).toContain('Id="' + id + '"')
+    expect(rels).toContain('Target="media/image1.png"')
+    expect((await zip.file('word/_rels/document.xml.rels')!.async('string'))).not.toContain('aidocs')
+  })
+
+  it('inserts into an inherited section header with a copy of its fields, text and relative logo, leaving the earlier section intact', async () => {
+    const { default: JSZip } = await import('jszip')
+    const source = await JSZip.loadAsync(await buildHeaderLogoDocx())
+    const document = await source.file('word/document.xml')!.async('string')
+    const ref = '<w:headerReference w:type="default" r:id="rId20"/>'
+    source.file('word/document.xml', document.replace(ref, '').replace('<w:body>', '<w:body><w:p><w:pPr><w:sectPr>' + ref + '</w:sectPr></w:pPr></w:p>'))
+    const relPath = 'word/_rels/document.xml.rels'
+    source.file(relPath, (await source.file(relPath)!.async('string')).replace('Target="header1.xml"', 'Target="stories/head.xml"'))
+    source.file('word/stories/head.xml', HEADER_XML)
+    source.file('word/stories/_rels/head.xml.rels', HEADER_RELS.replace('media/image1.png', '../media/image1.png'))
+    source.file('[Content_Types].xml', (await source.file('[Content_Types].xml')!.async('string')).replace('/word/header1.xml', '/word/stories/head.xml'))
+    source.remove('word/header1.xml')
+    source.remove('word/_rels/header1.xml.rels')
+    const imported = await parseDocx(await source.generateAsync({ type: 'uint8array' }))
+    const saved = await saveDocx(imported, imported.blocks.filter(b => !b.hidden).map(b => ({ kind: 'original', docxIndex: b.docxIndex! })), {
+      header: { text: 'Confidential', preserveContent: true,
+        picturesToInsert: [{ base64: TINY_PNG_BASE64, mime: 'image/png', widthPx: 64, heightPx: 32 }] },
+    })
+    const out = await parseDocx(saved), sections = readSections(out)
+    expect(sections).toHaveLength(2)
+    const before = out.hfParts![sections[0]!.headerRefs.default!]!, after = out.hfParts![sections[1]!.headerRefs.default!]!
+    expect(before.source!.xml).toBe(HEADER_XML)
+    expect(before.images?.map(im => im.widthPx)).toEqual([40])
+    expect(after.images?.map(im => im.widthPx)).toEqual([64, 40])
+    expect(after.source!.xml).toContain(HEADER_XML.slice(HEADER_XML.indexOf('<w:p>')))
+    expect(after.text).toBe('Confidential')
+  })
+
   it('parses header images with size, text paragraphs unaffected', async () => {
     const doc = await parseDocx(await buildHeaderLogoDocx())
     expect(doc.headerImages).toHaveLength(1)
@@ -380,4 +434,34 @@ describe('layout-table cell images (header logo in a w:tbl cell)', () => {
       .map((b) => ({ kind: 'original' as const, docxIndex: b.docxIndex! }))
     expect(await saveDocx(doc, blocks)).toEqual(bytes)
   })
+})
+
+it('loads a nested header logo relative to its own XML part and keeps it across a body edit', async () => {
+  const source = await buildDocx({
+    bodyXml: '<w:p><w:r><w:t>Body</w:t></w:r></w:p>',
+    withImage: true,
+    extraRels:
+      '<Relationship Id="rId20" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="stories/header1.xml"/>',
+    sectPrExtra: '<w:headerReference w:type="default" r:id="rId20"/>',
+    extraParts: [
+      {
+        path: 'word/stories/header1.xml',
+        xml: HEADER_XML,
+        contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml',
+      },
+      {
+        path: 'word/stories/_rels/header1.xml.rels',
+        xml: HEADER_RELS.replace('media/image1.png', '../media/image1.png'),
+        contentType: 'application/vnd.openxmlformats-package.relationships+xml',
+      },
+    ],
+  })
+  const original = await parseDocx(source)
+  expect(original.headerImages?.[0]?.dataUrl).toMatch(/^data:image\/png;base64,/)
+  const reopened = await parseDocx(
+    await saveDocx(original, [
+      { kind: 'generated', block: { type: 'paragraph', runs: [{ text: 'Edited body' }] } },
+    ]),
+  )
+  expect(reopened.headerImages?.[0]?.dataUrl).toBe(original.headerImages?.[0]?.dataUrl)
 })

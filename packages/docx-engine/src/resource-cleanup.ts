@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for part-relative media relationships.
 import type JSZip from 'jszip'
 
 /**
@@ -113,7 +114,7 @@ function normalizePartPath(path: string): string | null {
   return parts.join('/')
 }
 
-function resolveTargetPath(sourcePath: string, target: string): string | null {
+export function resolveTargetPath(sourcePath: string, target: string): string | null {
   const withoutFragment = target.split('#', 1)[0]
   if (!withoutFragment || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(withoutFragment)) return null
   const decoded = decodePartUri(withoutFragment)
@@ -204,12 +205,13 @@ function addReachableOwnedParts(
  * Prune resources made unreachable by the final main-document XML.
  *
  * The pass is intentionally narrow:
- * - only known drawing/hyperlink relationship kinds are pruned at the document root;
+ * - drawing/hyperlink relationships and explicitly discarded section stories can be pruned;
  * - only owned Word resource directories are recursively removed;
  * - inbound references from any surviving part retain a shared target and its dependencies;
  * - unknown/custom parts are never selected for deletion.
  */
-export async function cleanupDocxOwnedResources(zip: JSZip, documentPath: string): Promise<void> {
+export async function cleanupDocxOwnedResources(zip: JSZip, documentPath: string, previousXml?: string,
+  discardedStoryIds?: ReadonlySet<string>): Promise<void> {
   const documentFile = zip.file(documentPath)
   const relsPath = relationshipPartPath(documentPath)
   const relsFile = zip.file(relsPath)
@@ -217,16 +219,19 @@ export async function cleanupDocxOwnedResources(zip: JSZip, documentPath: string
 
   const documentXml = await documentFile.async('string')
   const referencedIds = referencedRelationshipIds(documentXml)
+  const previousIds = previousXml === undefined ? undefined : referencedRelationshipIds(previousXml)
   const candidateRoots = new Set<string>()
   const relsXml = await relsFile.async('string')
   const cleanedRelsXml = relsXml.replace(RELATIONSHIP_TAG_RE, (tag) => {
     const id = xmlAttr(tag, 'Id')
     const type = xmlAttr(tag, 'Type')
+    const discardedStory = !!id && discardedStoryIds?.has(id) && !!type && /\/(?:header|footer)$/.test(type)
     if (
       !id ||
       !type ||
       referencedIds.has(id) ||
-      !DOCUMENT_OWNED_REL_TYPES.has(relationshipTypeName(type))
+      (previousIds && !previousIds.has(id)) ||
+      (!discardedStory && !DOCUMENT_OWNED_REL_TYPES.has(relationshipTypeName(type)))
     ) {
       return tag
     }
@@ -234,7 +239,7 @@ export async function cleanupDocxOwnedResources(zip: JSZip, documentPath: string
     const target = xmlAttr(tag, 'Target')
     if (!external && target) {
       const targetPath = resolveTargetPath(documentPath, target)
-      if (targetPath && isOwnedPart(targetPath)) candidateRoots.add(targetPath)
+      if (targetPath && (discardedStory || isOwnedPart(targetPath))) candidateRoots.add(targetPath)
     }
     return ''
   })

@@ -1,8 +1,19 @@
+// Modified by TandemFolio contributors to exercise native Word table grids during review.
 import JSZip from 'jszip'
 
 /** 1x1 red PNG */
 export const TINY_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+
+/** Inserting the tax column grows a merged heading across the same position. */
+export function spanningQuoteTable(withTax: boolean): string {
+  const widths = withTax ? [1800, 720, 1300] : [1800, 1300]
+  const cell = (text: string, span = 1) => '<w:tc>' + (span > 1 ? '<w:tcPr><w:gridSpan w:val="' + span + '"/></w:tcPr>' : '') +
+    '<w:p><w:r><w:t>' + text + '</w:t></w:r></w:p></w:tc>'
+  return '<w:tbl><w:tblPr><w:tblW w:type="auto" w:w="0"/></w:tblPr><w:tblGrid>' +
+    widths.map(w => '<w:gridCol w:w="' + w + '"/>').join('') + '</w:tblGrid><w:tr>' + cell('Travel', widths.length) +
+    '</w:tr><w:tr>' + cell('Rail') + (withTax ? cell('Tax') : '') + cell(withTax ? '25' : '20') + '</w:tr></w:tbl>'
+}
 
 export interface BuildDocxOptions {
   /** raw XML of <w:body> children (without w:sectPr; one is appended automatically) */

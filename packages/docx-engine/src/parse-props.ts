@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for native DOCX editing and round-trip fidelity.
 // Pure XML -> value readers for paragraph, run and table-cell properties
 // (no document context, no recursion into block builders).
 import {
@@ -77,14 +78,19 @@ export function crossParaCommentMarkers(xml: string): {
 }
 
 /** user bookmark names starting in this paragraph; Word internals (_Toc/_Ref/_GoBack…) split out as hiddenBookmarks */
-export function bookmarkNamesOf(xml: string): {
+export function bookmarkNamesOf(xml: string, runs?: Run[]): {
   bookmarks: string[] | undefined
   hiddenBookmarks: string[] | undefined
 } {
   const names: string[] = []
   const hidden: string[] = []
+  let noteBookmarks: Set<string> | undefined
   for (const m of xml.matchAll(/<w:bookmarkStart [^>]*w:name="([^"]+)"/g)) {
     const name = decodeEntities(m[1])
+    if (runs && name.startsWith('_')) {
+      noteBookmarks ??= new Set(runs.flatMap(run => run.noteRef?.bookmark?.name ?? []))
+      if (noteBookmarks.has(name)) continue
+    }
     // A _ prefix marks Word internal bookmarks (_Ref/_Toc/_Hlk): hidden from the UI, but
     // they must be re-emitted when the paragraph rebuilds, otherwise REF cross-references
     // and TOC anchors pointing at them break
@@ -338,7 +344,7 @@ export function ptabDisplayStops(pNode: XNode): import('./types').TabStop[] {
 /** paragraphs whose only fields are XE / REF stay editable (extractRuns round-trips them) */
 /** Simple instructions foldable into an editable inline-field run (the cached result is the display text) */
 export const SIMPLE_INLINE_FIELD_RE =
-  /^\s*(DATE|TIME|CREATEDATE|SAVEDATE|NUMPAGES|FILENAME|AUTHOR|PAGE)\b/
+  /^\s*(DATE|TIME|CREATEDATE|SAVEDATE|NUMPAGES|FILENAME|AUTHOR|PAGE)\b|^\s*NOTEREF\s+\w+(?:\s+\\[hf])*\s*$/
 
 /** HYPERLINK "url" (optional \o "tip"): the only field form folded into an editable link run;
  * any other switch (\l bookmark, \t frame...) keeps the protected-passthrough path */
@@ -360,9 +366,38 @@ export function onlyOleFields(xml: string): boolean {
   )
 }
 
+/** A deleted field can be reviewed as one run only when the same revision
+ * contains its instruction, cached value and complete field boundaries. */
+function wholeDeletedFields(xml: string): boolean {
+  let instructions = 0
+  for (const match of xml.matchAll(/<w:del(?:\s[^>]*)?(?<!\/)>[\s\S]*?<\/w:del>/g)) {
+    if (!match[0].includes('<w:delInstrText')) continue
+    let instruction: string | null = null
+    for (const token of match[0].matchAll(/<w:fldChar\b[^>]*>|<w:delInstrText\b[^>]*>([\s\S]*?)<\/w:delInstrText>/g)) {
+      if (token[1] !== undefined) {
+        if (instruction === null) return false
+        instruction += decodeEntities(token[1])
+        instructions++
+      } else {
+        const type = /\bw:fldCharType=["']([^"']+)["']/.exec(token[0])?.[1]
+        if (type === 'begin') {
+          if (instruction !== null) return false
+          instruction = ''
+        } else if (type === 'end') {
+          if (!instruction || !(/^\s*REF\s/.test(instruction) || SIMPLE_INLINE_FIELD_RE.test(instruction))) return false
+          instruction = null
+        } else if (type === 'separate' && instruction === null) return false
+      }
+    }
+    if (instruction !== null) return false
+  }
+  return instructions === (xml.match(/<w:delInstrText\b/g) ?? []).length
+}
+
 export function onlyXeFields(xml: string): boolean {
   if (xml.includes('<w:fldSimple')) return false
-  const instrs = xml.match(/<w:instrText[^>]*>[\s\S]*?<\/w:instrText>/g) ?? []
+  if (xml.includes('<w:delInstrText') && !wholeDeletedFields(xml)) return false
+  const instrs = xml.match(/<w:(?:instrText|delInstrText)\b[^>]*>[\s\S]*?<\/w:(?:instrText|delInstrText)>/g) ?? []
   if (instrs.length === 0) return false
   let checkboxInstrs = 0
   const ok = instrs.every((fragment) => {
@@ -748,6 +783,11 @@ function sameStyle(a: Run, b: Run): boolean {
     a.vertAlign === b.vertAlign &&
     (a.link?.href ?? '') === (b.link?.href ?? '') &&
     (a.link?.rId ?? '') === (b.link?.rId ?? '') &&
+    a.link?.anchor === b.link?.anchor &&
+    a.link?.history === b.link?.history &&
+    a.link?.targetFrame === b.link?.targetFrame &&
+    a.link?.docLocation === b.link?.docLocation &&
+    a.link?.tooltip === b.link?.tooltip &&
     (a.commentIds ?? []).join(',') === (b.commentIds ?? []).join(',') &&
     sameRevision(a.ins, b.ins) &&
     sameRevision(a.del, b.del)

@@ -1,6 +1,10 @@
+// Modified by TandemFolio contributors: resolve Word paragraph-mark revisions through the mounted editor.
 /** author/date of one tracked change (a w:ins or w:del wrapper). */
 export interface RevisionInfo {
   author: string
+  /** Name shared by the source and destination ranges of a tracked move. */
+  move?: string
+  moveRangeId?: string
   /** ISO timestamp from w:date */
   date?: string
   /** original w:id, kept so an edited paragraph re-emits stable ids */
@@ -66,7 +70,17 @@ export interface Run {
   /** East Asian emphasis mark (w:em). Display only; saving is kept faithful by rawRPr */
   em?: 'dot' | 'comma' | 'circle' | 'underDot'
   /** hyperlink info; rId references an existing relationship in the original docx */
-  link?: { href: string; rId?: string; tooltip?: string }
+  link?: {
+    href: string
+    rId?: string
+    /** Original external relationship target, kept separate from a Word bookmark. */
+    externalTarget?: string
+    anchor?: string
+    history?: string
+    targetFrame?: string
+    docLocation?: string
+    tooltip?: string
+  }
   /**
    * ids of comments whose range covers this run. Only set when the whole
    * commentRangeStart..End pair lives inside the same paragraph, so an edited
@@ -82,7 +96,7 @@ export interface Run {
    * w:endnoteReference). `text` holds the display number; the marker itself
    * is what saves (Word renumbers automatically).
    */
-  noteRef?: { kind: 'footnote' | 'endnote'; id: string }
+  noteRef?: { kind: 'footnote' | 'endnote'; id: string; bookmark?: { id: string; name: string } }
   /**
    * An index entry (XE) field attached AFTER this run's text. Invisible in
    * Word; kept in the run model so marked paragraphs stay editable.
@@ -307,6 +321,12 @@ export interface ParaFormat {
    *  writes the matching `*Chars="0"` for them (mergePPrFormat), or Word keeps
    *  preferring the character indent over the new twips value on reload. */
   charIndents?: CharIndents
+  /** the character-unit indents the paragraph's OWN w:ind declares (style-chain
+   *  chars excluded, explicit zeros included). The editor maps these to its
+   *  direct-formatting model and the save path writes them back as `*Chars`
+   *  attributes; an indent the style chain alone provides must not become
+   *  direct formatting (issue #1892). */
+  directCharIndents?: CharIndents
   /** space above the paragraph in twips (w:spacing w:before) */
   spaceBefore?: number
   /** space below the paragraph in twips (w:spacing w:after) */
@@ -540,6 +560,10 @@ export interface NumberingDef {
 
 /** Content for the default page header / footer. */
 export interface HeaderFooter {
+  /** New inline pictures, in reading order before the existing story content. */
+  picturesToInsert?: NewImage[]
+  /** A picture-only edit keeps the source part's existing field, table and drawing XML. */
+  preserveContent?: boolean
   text: string
   /** append an automatic page number (PAGE field), footer only */
   pageNumber?: boolean
@@ -559,6 +583,10 @@ export const PAGE_MARK = '\uE001'
 
 /** display-only image in a header/footer part (logos etc.; saving preserves the part's bytes) */
 export interface HfImage {
+  /** Inline pictures sharing this source paragraph occupy the same line. */
+  paragraphOffset?: number
+  /** Review record owning this picture in its header/footer part. */
+  revisionId?: string
   dataUrl: string
   widthPx?: number
   heightPx?: number
@@ -590,6 +618,8 @@ export interface HfImage {
 
 /** Parsed content of one header/footer part (any w:type variant). */
 export interface HfPartInfo {
+  /** Original part for a section reference; used by surgical comparison and review. */
+  source?: { path: string; xml: string; tableMedia?: Map<string, string> }
   /** plain text, PAGE fields shown as PAGE_MARK, NUMPAGES as TOTAL_PAGES_MARK */
   text: string
   hasPageNumber: boolean
@@ -601,6 +631,7 @@ export interface HfPartInfo {
 /** One display run of footnote/endnote body text (for page-bottom rendering; editing still uses plain text) */
 export interface NoteRun {
   text: string
+  link?: { href: string }
   bold?: boolean
   italic?: boolean
   underline?: boolean
@@ -608,9 +639,9 @@ export interface NoteRun {
   /** hex without '#' */
   color?: string
   sizeHalfPoints?: number
-  /** Latin font (w:ascii / w:hAnsi) — save-side only, parse does not recover it */
+  /** Latin font (w:ascii / w:hAnsi) */
   fontAscii?: string
-  /** East-Asian font (w:eastAsia) — save-side only, parse does not recover it */
+  /** East-Asian font (w:eastAsia) */
   font?: string
   /** w:caps ('all') / w:smallCaps ('small') display transform, 'none' = explicit off */
   caps?: 'all' | 'small' | 'none'
@@ -618,6 +649,8 @@ export interface NoteRun {
 
 /** One footnote or endnote (display/edit model; separators are preserved separately). */
 export interface NoteInfo {
+  /** Source entry for outstanding native revisions in this note. */
+  revisionXml?: string
   /** original w:id, unique within its part */
   id: string
   /** plain text, paragraphs joined with \n */
@@ -776,9 +809,15 @@ export interface NewChart {
 
 /** Editable interchange model of one table cell (type === 'table' blocks). */
 export interface TableParagraph extends ParaFormat {
+  paraMarkIns?: RevisionInfo
+  paraMarkDel?: RevisionInfo
   runs: Run[]
   /** w:pStyle of the cell paragraph (style CSS: fonts/spacing reach cell content) */
   styleId?: string
+  /** bookmark names whose w:bookmarkStart/End sit in the cell paragraph (REF/TOC anchors) */
+  bookmarks?: string[]
+  /** _-prefixed Word-internal bookmark names (_Ref/_Toc/_Hlk), re-emitted for the same reason */
+  hiddenBookmarks?: string[]
   /** list paragraph inside the cell (w:numPr) */
   list?: { kind: 'bullet' | 'ordered'; numId: string; ilvl: number }
 }
@@ -1208,13 +1247,19 @@ export interface Block {
   /** Top-level block insertion/deletion wrapper (w:ins/w:del around w:p or w:tbl). */
   blockRevision?: { kind: 'ins' | 'del' } & RevisionInfo
   /** Tracked deletion of the paragraph mark (w:pPr/w:rPr/w:del): Word joins the paragraph into the next one. */
-  paraMarkDel?: { author: string; date?: string; id?: string }
+  paraMarkDel?: RevisionInfo
+  /** Tracked insertion of the paragraph mark in w:pPr/w:rPr. */
+  paraMarkIns?: RevisionInfo
 }
 
 /** one paragraph inside an anchored textbox */
 export interface TextboxParaDisplay extends ParaFormat {
   /** w:pStyle id, rendered as data-style so the document style CSS applies */
   styleId?: string
+  /** Native paragraph-property change inside an editable textbox. */
+  pPrChangeInfo?: RevisionInfo
+  pPrChangeOld?: ParaFormat & { styleId?: string }
+  pPrResolved?: 'accept' | 'reject'
   runs: Run[]
 }
 
@@ -1369,6 +1414,9 @@ export interface GeneratedBlock {
    * applyRawPPr then strips <w:pPrChange> from rawPPr so the saved file is clean.
    */
   pPrChange?: string | null
+  /** Native editor paragraph-mark records; null clears the corresponding source record on save. */
+  paraMarkDel?: string | null
+  paraMarkIns?: string | null
   /** Used by editor dirty detection; SaveBlock carries the actual wrapper metadata. */
   blockRevision?: ({ kind: 'ins' | 'del' } & RevisionInfo) | null
 }

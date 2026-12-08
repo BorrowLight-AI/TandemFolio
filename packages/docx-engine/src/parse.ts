@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors: resolve Word paragraph-mark revisions through the mounted editor.
 import JSZip from 'jszip'
 import { parseCustGeom } from '@genoffice/pptx-engine/custgeom'
 import { parseChartPartXml } from './chart'
@@ -8,12 +9,14 @@ import { ommlFragmentsOf, ommlToLatex, ommlToMathML } from './math'
 import { splitXmlChildren } from './generate'
 import { NOTE_PART_PATH, parseNotesXml } from './notes'
 import { scanBody, type BodyElement } from './scan'
-import { sectionSettingsFromXml, xmlFlagOn } from './section'
+import { headerFooterRefs, sectionSettingsFromXml, xmlFlagOn } from './section'
 import { findSourcesPart, parseSourcesXml } from './sources'
 import { decodeSymbolChar, decodeSymbolText } from './symbol-fonts'
 import { FONT_TABLE_PART_PATH, parseFontTable } from './font-table'
 import { DEFAULT_THEME_COLORS, THEME_PART_PATH, readThemeColors, readThemeFonts } from './theme'
 import { PAGE_MARK, TOTAL_PAGES_MARK } from './types'
+import { storyRevisionSpans } from './header-footer-review'
+import { resolveTargetPath } from './resource-cleanup'
 import { assertZipWithinLimits, loadDocxZip } from './zip-load'
 import type {
   Block,
@@ -226,7 +229,7 @@ function contentTypesOf(zip: JSZip) {
  * Mime for an image part: extension table first, then [Content_Types].xml
  * Override/Default — covers parts with opaque extensions (media/*.bin).
  */
-async function imagePartMime(zip: JSZip, path: string): Promise<string | undefined> {
+export async function imagePartMime(zip: JSZip, path: string): Promise<string | undefined> {
   const ext = path.split('.').pop()?.toLowerCase() ?? ''
   const fromExt = IMAGE_MIME[ext]
   if (fromExt) return fromExt
@@ -378,74 +381,22 @@ export async function parseDocx(bytes: Uint8Array): Promise<ParsedDoc & { extras
   normalizeImageZOrders(blocks)
   applyProtectedLeadingBreaks(blocks)
 
-  const header = await readHeaderFooterPart(
-    zip,
-    documentXml,
-    rels,
-    'header',
-    'default',
-    theme.colors,
-    styles,
-  )
-  const footer = await readHeaderFooterPart(
-    zip,
-    documentXml,
-    rels,
-    'footer',
-    'default',
-    theme.colors,
-    styles,
-  )
-  const headerFirst = await readHeaderFooterPart(
-    zip,
-    documentXml,
-    rels,
-    'header',
-    'first',
-    theme.colors,
-    styles,
-  )
-  const footerFirst = await readHeaderFooterPart(
-    zip,
-    documentXml,
-    rels,
-    'footer',
-    'first',
-    theme.colors,
-    styles,
-  )
-  const headerEven = await readHeaderFooterPart(
-    zip,
-    documentXml,
-    rels,
-    'header',
-    'even',
-    theme.colors,
-    styles,
-  )
-  const footerEven = await readHeaderFooterPart(
-    zip,
-    documentXml,
-    rels,
-    'footer',
-    'even',
-    theme.colors,
-    styles,
-  )
+  const hfParts = await parseAllHfParts(zip, docPath, rels, styles, theme.colors)
+  const references = {
+    header: headerFooterRefs(documentXml, 'header'),
+    footer: headerFooterRefs(documentXml, 'footer'),
+  }
+  const part = (kind: 'header' | 'footer', variant: 'default' | 'first' | 'even') =>
+    hfParts[references[kind][variant] ?? ''] ?? null
+  const header = part('header', 'default')
+  const footer = part('footer', 'default')
   const titlePg = xmlFlagOn(documentXml, 'w:titlePg')
   const evenAndOddHeaders = await parseEvenAndOddHeaders(zip)
   const compatibilityMode = await parseCompatibilityMode(zip)
   const layoutSettings = await parseLayoutSettings(zip)
-  const hfParts = await parseAllHfParts(zip, rels, styles, theme.colors)
   if (layoutSettings.balanceDbcsSpacing) {
     const hfGroups: Array<Run[] | undefined> = []
-    for (const part of [header, footer, headerFirst, footerFirst, headerEven, footerEven]) {
-      for (const para of part?.paras ?? []) {
-        hfGroups.push(para.runs)
-        for (const cell of para.cells ?? []) hfGroups.push(...cell.paras)
-      }
-    }
-    for (const part of Object.values(hfParts ?? {})) {
+    for (const part of Object.values(hfParts)) {
       for (const para of part.paras) {
         hfGroups.push(para.runs)
         for (const cell of para.cells ?? []) hfGroups.push(...cell.paras)
@@ -485,7 +436,7 @@ export async function parseDocx(bytes: Uint8Array): Promise<ParsedDoc & { extras
     themeFonts: theme.fonts,
     themeColors: theme.colors,
     ...(fontTable.length > 0 ? { fontTable } : {}),
-    watermarkText: header?.watermark ?? null,
+    watermarkText: header?.source ? readWatermarkText(header.source.xml) : null,
     headerText: header?.text ?? null,
     headerParas: header?.paras ?? null,
     footerParas: footer?.paras ?? null,
@@ -498,10 +449,10 @@ export async function parseDocx(bytes: Uint8Array): Promise<ParsedDoc & { extras
     evenAndOddHeaders,
     compatibilityMode,
     ...layoutSettings,
-    headerFirst: hfPartInfo(headerFirst),
-    footerFirst: hfPartInfo(footerFirst),
-    headerEven: hfPartInfo(headerEven),
-    footerEven: hfPartInfo(footerEven),
+    headerFirst: part('header', 'first'),
+    footerFirst: part('footer', 'first'),
+    headerEven: part('header', 'even'),
+    footerEven: part('footer', 'even'),
     hfParts,
     styles,
     docDefaults,
@@ -519,6 +470,7 @@ export async function parseDocx(bytes: Uint8Array): Promise<ParsedDoc & { extras
 }
 
 interface BuildContext {
+  openMoves?: Array<{ id: string; name: string; from: boolean }>
   zip: JSZip
   styles: Map<string, StyleInfo>
   rels: Map<string, RelInfo>
@@ -822,7 +774,8 @@ async function buildBlock(
   // moveFrom / moveTo are now parsed as editable with move-revision markers.
   // Only run-level revision constructs the run model cannot round-trip stay
   // protected: run-property changes, deleted field instructions, table-cell ins/del.
-  if (/<w:(delInstrText|cellIns|cellDel)[ />]/.test(detect)) {
+  if (/<w:(cellIns|cellDel)[ />]/.test(detect) ||
+      (detect.includes('<w:delInstrText') && !onlyXeFields(detect))) {
     return {
       ...base,
       type: 'passthrough',
@@ -1349,7 +1302,21 @@ function withCharIndents(
     ),
     // the save path cancels these when it rebuilds w:ind in twips
     charIndents: chars,
+    // the editor's direct-formatting mirror: only what the paragraph's own
+    // w:ind declares (an indent the style chain provides must not become
+    // direct formatting on a round trip)
+    ...(direct ? { directCharIndents: direct } : {}),
   }
+}
+
+function paragraphMarkOf(pPr: XNode | undefined, kind: 'ins' | 'del'): RevisionInfo | undefined {
+  const properties = pPr && findChild(pPr, 'w:rPr')
+  const record = properties && findChild(properties, 'w:' + kind)
+  if (!record) return undefined
+  const attrs = attrsOf(record)
+  return { author: attrs['w:author'] ?? '',
+    ...(attrs['w:date'] ? { date: attrs['w:date'] } : {}),
+    ...(attrs['w:id'] ? { id: attrs['w:id'] } : {}) }
 }
 
 function buildTextParagraph(
@@ -1466,7 +1433,7 @@ function buildTextParagraph(
       }
     }
   }
-  const { bookmarks, hiddenBookmarks } = bookmarkNamesOf(stripTextboxes(xml))
+  const { bookmarks, hiddenBookmarks } = bookmarkNamesOf(stripTextboxes(xml), runs)
   const { commentStarts, commentEnds } = crossParaCommentMarkers(stripTextboxes(xml))
 
   // --- move revision detection ---
@@ -1518,18 +1485,8 @@ function buildTextParagraph(
     }
   }
 
-  // --- deleted paragraph mark (w:pPr/w:rPr/w:del) ---
-  let paraMarkDel: Block['paraMarkDel']
-  {
-    const pRPr = pPr ? findChild(pPr, 'w:rPr') : undefined
-    const delEl = pRPr ? findChild(pRPr, 'w:del') : undefined
-    if (delEl) {
-      const a = attrsOf(delEl)
-      paraMarkDel = { author: a['w:author'] ?? '' }
-      if (a['w:date']) paraMarkDel.date = a['w:date']
-      if (a['w:id']) paraMarkDel.id = a['w:id']
-    }
-  }
+  const paraMarkDel = paragraphMarkOf(pPr, 'del')
+  const paraMarkIns = paragraphMarkOf(pPr, 'ins')
 
   // list item?
   const listRef = listRefOf(ctx, pPr, styleId)
@@ -1539,6 +1496,7 @@ function buildTextParagraph(
     ...(moveRevision ? { moveRevision } : {}),
     ...(pPrChangeInfo ? { pPrChangeInfo } : {}),
     ...(paraMarkDel ? { paraMarkDel } : {}),
+    ...(paraMarkIns ? { paraMarkIns } : {}),
   }
   if (listRef) {
     const kind = listKindOf(ctx, listRef.numId, listRef.ilvl)
@@ -1683,6 +1641,23 @@ function txbxContentParas(
         ),
       )
       if (styleId) para.styleId = styleId
+      const change = pPr && findChild(pPr, 'w:pPrChange')
+      if (change) {
+        const attrs = attrsOf(change)
+        para.pPrChangeInfo = {
+          author: attrs['w:author'] ?? '',
+          id: attrs['w:id'],
+          date: attrs['w:date'],
+        }
+        const old = findChild(change, 'w:pPr')
+        if (old) {
+          const oldStyleId = attrsOf(findChild(old, 'w:pStyle') ?? {})['w:val']
+          para.pPrChangeOld = {
+            ...extractParaFormat(old),
+            ...(oldStyleId ? { styleId: oldStyleId } : {}),
+          }
+        }
+      }
       out.push(para)
     } else if (name === 'w:tbl') {
       out.push(...txbxTableParas(child, ctx))
@@ -2846,7 +2821,8 @@ function extractRuns(
               )
             }
           } else if (SIMPLE_INLINE_FIELD_RE.test(fieldInstr)) {
-            pushRun({ text: fieldCached || ' ', instrField: fieldInstr.trim() }, rev)
+            const noteStyle = /^\s*NOTEREF\s/.test(fieldInstr) ? fieldCachedRuns[0] : undefined
+            pushRun({ ...noteStyle, text: fieldCached || ' ', instrField: fieldInstr.trim() }, rev)
           } else if (fieldCachedRuns.length > 0) {
             // any other field (HYPERLINK with switches, MERGEFIELD mail-merge
             // labels...): the cached result is still the visible text — keep it
@@ -2867,7 +2843,7 @@ function extractRuns(
     if (fieldDepth > 0) {
       // keep the fragment index aligned even for ruby inside a field cache
       if (findChild(node, 'w:ruby')) rubyIndex++
-      const instr = findChild(node, 'w:instrText')
+      const instr = findChild(node, 'w:instrText') ?? findChild(node, 'w:delInstrText')
       if (instr) fieldInstr += textOf(instr)
       else if (fieldSeparated && fieldDepth === 1) {
         // REF/HYPERLINK cached result is the display text; other fields' caches are dropped
@@ -2942,7 +2918,8 @@ function extractRuns(
     }
   }
   const walk = (nodes: XNode[], link?: Run['link'], rev?: RevCtx) => {
-    for (const node of nodes) {
+    for (let index = 0; index < nodes.length; index++) {
+      const node = nodes[index]
       const name = nameOf(node)
       if (name === 'w:commentRangeStart' || name === 'w:commentRangeEnd') {
         const id = attrsOf(node)['w:id']
@@ -2957,6 +2934,13 @@ function extractRuns(
         if (attrs['w:id']) info.id = attrs['w:id']
         const next: RevCtx = name === 'w:ins' ? { ...rev, ins: info } : { ...rev, del: info }
         walk(childrenOf(node), link, next)
+      } else if (name === 'w:moveFromRangeStart' || name === 'w:moveToRangeStart') {
+        const attrs = attrsOf(node)
+        if (attrs['w:id'] && attrs['w:name'])
+          (ctx.openMoves ??= []).push({ id: attrs['w:id'], name: attrs['w:name'], from: name === 'w:moveFromRangeStart' })
+      } else if (name === 'w:moveFromRangeEnd' || name === 'w:moveToRangeEnd') {
+        const i = ctx.openMoves?.findIndex(m => m.id === attrsOf(node)['w:id'] && m.from === (name === 'w:moveFromRangeEnd'))
+        if (i !== undefined && i >= 0) ctx.openMoves!.splice(i, 1)
       } else if (name === 'w:moveFrom' || name === 'w:moveTo') {
         // Treat moveFrom like del (content was moved away) and moveTo like ins (content arrived here).
         // This allows the existing accept/reject mechanism to handle moves via del/ins marks.
@@ -2964,10 +2948,24 @@ function extractRuns(
         const info: RevisionInfo = { author: attrs['w:author'] ?? '' }
         if (attrs['w:date']) info.date = attrs['w:date']
         if (attrs['w:id']) info.id = attrs['w:id']
+        const range = ctx.openMoves?.slice().reverse().find(m => m.from === (name === 'w:moveFrom'))
+        if (range) { info.move = range.name; info.moveRangeId = range.id }
+        else if (attrs['w:name']) info.move = attrs['w:name']
         const next: RevCtx = name === 'w:moveFrom' ? { ...rev, del: info } : { ...rev, ins: info }
         walk(childrenOf(node), link, next)
       } else if (name === 'w:r') {
+        const before = runs.length
         handleRun(node, link, rev)
+        const note = runs[before]?.noteRef
+        if (note && index > 0 && index + 1 < nodes.length) {
+          const start = nodes[index - 1]
+          const end = nodes[index + 1]
+          if (nameOf(start) === 'w:bookmarkStart' && nameOf(end) === 'w:bookmarkEnd') {
+            const { 'w:name': name, 'w:id': id } = attrsOf(start)
+            if (name?.startsWith('_') && id && attrsOf(end)['w:id'] === id)
+              note.bookmark = { name, id }
+          }
+        }
       } else if (name === 'm:oMath') {
         // atomic inline formula; the raw fragment saves verbatim on regeneration
         const omml = mathFragments[mathIndex++]
@@ -2977,9 +2975,19 @@ function extractRuns(
         const rId = attrs['r:id']
         const anchor = attrs['w:anchor']
         const tooltip = attrs['w:tooltip']
-        const href = rId ? (ctx.rels.get(rId)?.target ?? '') : anchor ? `#${anchor}` : ''
-        walk(childrenOf(node), { href, rId, ...(tooltip ? { tooltip } : {}) }, rev)
-      } else if (name === 'w:smartTag' || name === 'w:sdt' || name === 'w:sdtContent') {
+        const rel = rId ? ctx.rels.get(rId) : undefined
+        const target = rel?.target ?? ''
+        const href = anchor && !target.includes('#') ? `${target}#${anchor}` : target
+        walk(childrenOf(node), {
+          href, rId,
+          ...(rel?.targetMode === 'External' && rel.type.endsWith('/hyperlink') ? { externalTarget: target } : {}),
+          ...(rId && anchor !== undefined ? { anchor } : {}),
+          ...(attrs['w:history'] !== undefined ? { history: attrs['w:history'] } : {}),
+          ...(attrs['w:tgtFrame'] !== undefined ? { targetFrame: attrs['w:tgtFrame'] } : {}),
+          ...(attrs['w:docLocation'] !== undefined ? { docLocation: attrs['w:docLocation'] } : {}),
+          ...(tooltip ? { tooltip } : {}),
+        }, rev)
+      } else if (name === 'w:smartTag' || name === 'w:customXml' || name === 'w:dir' || name === 'w:bdo' || name === 'w:sdt' || name === 'w:sdtContent') {
         walk(childrenOf(node), link, rev)
       } else if (name === 'w:fldSimple') {
         // single-element field form: the children are the cached result runs
@@ -3277,9 +3285,7 @@ function extractTable(xml: string, ctx: BuildContext, docOffset?: number): Table
     if (!tbl) return undefined
     const model = extractTableModel(tbl, ctx, 1, docOffset)
     if (!model) return undefined
-    const rawTrPrs: Array<string | null> = model.rows.map(() => null)
-    attachRawTablePr(xml, model.rows, rawTrPrs)
-    if (rawTrPrs.some((r) => r !== null)) model.rawTrPrs = rawTrPrs
+    attachRawTablePr(xml, model)
     return model
   } catch {
     return undefined
@@ -3703,7 +3709,9 @@ function rowRevisionOf(trPr: XNode): ({ kind: 'ins' | 'del' } & RevisionInfo) | 
  * not misalign; gives up when row/column counts disagree with the parse result
  * (conservative — never attach to the wrong cell).
  */
-function attachRawTablePr(xml: string, rows: TableCell[][], rawTrPrs: Array<string | null>): void {
+function attachRawTablePr(xml: string, model: TableModel): void {
+  const rows = model.rows
+  const rawTrPrs: Array<string | null> = rows.map(() => null)
   const open = /<w:tbl[\s>]/.exec(xml)
   if (!open) return
   const innerStart = xml.indexOf('>', open.index) + 1
@@ -3724,10 +3732,17 @@ function attachRawTablePr(xml: string, rows: TableCell[][], rawTrPrs: Array<stri
     tcs.forEach((tc, ci) => {
       const tcOpenEnd = tc.xml.indexOf('>') + 1
       const tcInner = tc.xml.slice(tcOpenEnd, tc.xml.lastIndexOf('</w:tc>'))
-      const tcPr = splitXmlChildren(tcInner).find((k) => k.name === 'w:tcPr')
-      if (tcPr) targets[ci].rawTcPr = tcPr.xml
+      const contents = splitXmlChildren(tcInner)
+      const tcPr = contents.find((k) => k.name === 'w:tcPr')
+      const cell = targets[ci]
+      if (tcPr) cell.rawTcPr = tcPr.xml
+      if (!cell.nestedTables?.length) return
+      const nested = contents.filter(k => k.name === 'w:tbl')
+      if (nested.length === cell.nestedTables.length)
+        nested.forEach((sub, i) => attachRawTablePr(sub.xml, cell.nestedTables![i]))
     })
   })
+  if (rawTrPrs.some(Boolean)) model.rawTrPrs = rawTrPrs
 }
 
 /**
@@ -3801,6 +3816,8 @@ function hasDeepChild(node: XNode, names: Set<string>): boolean {
   }
   return false
 }
+
+const CELL_BOOKMARK_START = new Set(['w:bookmarkStart'])
 
 function extractCell(tc: XNode, ctx: BuildContext, depth: number, docOffset?: number): TableCell {
   const cell: TableCell = { paras: [] }
@@ -3926,8 +3943,15 @@ function extractCell(tc: XNode, ctx: BuildContext, depth: number, docOffset?: nu
     })
     const emptySz = runs.length === 0 ? emptyParaSizeHalfPoints(p, pPr) : undefined
     const emptyFont = runs.length === 0 ? emptyParaMarkFont(p, pPr) : undefined
+    const anchors = hasDeepChild(p, CELL_BOOKMARK_START)
+      ? bookmarkNamesOf(serializeXNode(p), runs)
+      : {}
+    const paraMarkIns = paragraphMarkOf(pPr, 'ins'), paraMarkDel = paragraphMarkOf(pPr, 'del')
     richParas.push({
+      ...(paraMarkIns ? { paraMarkIns } : {}),
+      ...(paraMarkDel ? { paraMarkDel } : {}),
       ...format,
+      ...anchors,
       ...(cellStyleId ? { styleId: cellStyleId } : {}),
       ...(emptySz ? { emptyRunSizeHalfPoints: emptySz } : {}),
       ...(emptyFont ? { emptyRunFontFamily: emptyFont } : {}),
@@ -3960,18 +3984,6 @@ function extractCell(tc: XNode, ctx: BuildContext, depth: number, docOffset?: nu
     if (only !== 'none') cell.color = only
   }
   return cell
-}
-
-function hfPartInfo(
-  part: { text: string; hasPageNumber: boolean; paras: HfParagraph[]; images?: HfImage[] } | null,
-): HfPartInfo | null {
-  if (!part) return null
-  return {
-    text: part.text,
-    hasPageNumber: part.hasPageNumber,
-    paras: part.paras,
-    ...(part.images?.length ? { images: part.images } : {}),
-  }
 }
 
 /**
@@ -4026,12 +4038,14 @@ async function hfImages(zip: JSZip, partPath: string, partXml: string): Promise<
     if (ac >= 0 && inFallbackOf(at) < 0) choiceProduced.add(ac)
   }
   const out: HfImage[] = []
+  const revisions = storyRevisionSpans(partXml)
   /** w:jc of the paragraph containing offset `at` (inline images follow it) */
-  const paraAlignAt = (at: number): HfImage['align'] => {
+  const setInlineParagraph = (image: HfImage, at: number) => {
     const pStart = Math.max(partXml.lastIndexOf('<w:p ', at), partXml.lastIndexOf('<w:p>', at))
-    if (pStart < 0) return undefined
+    if (pStart < 0) return
+    image.paragraphOffset = pStart
     const jc = /<w:jc w:val="(\w+)"/.exec(partXml.slice(pStart, at))?.[1]
-    return jc === 'left' || jc === 'center' || jc === 'right' ? jc : undefined
+    if (jc === 'left' || jc === 'center' || jc === 'right') image.align = jc
   }
   for (const m of partXml.matchAll(/<w:drawing[\s>][\s\S]*?<\/w:drawing>/g)) {
     const frag = m[0]
@@ -4041,13 +4055,14 @@ async function hfImages(zip: JSZip, partPath: string, partXml: string): Promise<
     // Fallback); use the first one whose media resolves
     let dataUrl: string | null = null
     for (const b of frag.matchAll(/<a:blip[^>]*r:embed="([^"]+)"/g)) {
-      dataUrl = await mediaDataUrl(zip, rels, b[1])
+      dataUrl = await mediaDataUrl(zip, rels, b[1], partPath)
       if (dataUrl) break
     }
     // textless vector decorations (wpg group of custGeom shapes) render as one SVG
     if (!dataUrl) dataUrl = hfShapeDrawingSvg(frag)
     if (!dataUrl) continue
-    const image: HfImage = { dataUrl }
+    const revision = revisions.find(r => r.start <= m.index! && m.index! < r.end)
+    const image: HfImage = { dataUrl, ...(revision ? {revisionId: revision.id} : {}) }
     const extent = /<wp:extent[^>]*\/?>/.exec(frag)?.[0] ?? ''
     const cx = parseInt(/cx="(\d+)"/.exec(extent)?.[1] ?? '', 10)
     const cy = parseInt(/cy="(\d+)"/.exec(extent)?.[1] ?? '', 10)
@@ -4075,8 +4090,7 @@ async function hfImages(zip: JSZip, partPath: string, partXml: string): Promise<
       }
       readAnchorPos(frag, image)
     } else {
-      const align = paraAlignAt(m.index!)
-      if (align) image.align = align
+      setInlineParagraph(image, m.index!)
     }
     recordProduced(m.index!)
     out.push(image)
@@ -4088,7 +4102,7 @@ async function hfImages(zip: JSZip, partPath: string, partXml: string): Promise<
     if (!/position:\s*absolute/.test(frag) && onCellRun(m.index!)) continue
     const rId = /<v:imagedata[^>]*r:id="([^"]+)"/.exec(frag)?.[1]
     if (!rId) continue
-    const dataUrl = await mediaDataUrl(zip, rels, rId)
+    const dataUrl = await mediaDataUrl(zip, rels, rId, partPath)
     if (!dataUrl) continue
     // VML dimensions live in the v:shape style attribute (pt)
     const style = /<v:shape[^>]*style="([^"]*)"/.exec(frag)?.[1] ?? ''
@@ -4107,8 +4121,7 @@ async function hfImages(zip: JSZip, partPath: string, partXml: string): Promise<
       if (posH === 'left' || posH === 'center' || posH === 'right') image.posH = posH
       if (posV === 'top' || posV === 'center' || posV === 'bottom') image.posV = posV
     } else {
-      const align = paraAlignAt(m.index!)
-      if (align) image.align = align
+      setInlineParagraph(image, m.index!)
     }
     if (/<v:imagedata[^>]*(?:gain|blacklevel)="/.test(frag)) image.washout = true
     recordProduced(m.index!)
@@ -4282,7 +4295,7 @@ async function hfTableMedia(
         out.set(rId, rel.target)
         continue
       }
-      const dataUrl = await mediaDataUrl(zip, rels, rId)
+      const dataUrl = await mediaDataUrl(zip, rels, rId, partPath)
       if (dataUrl) out.set(rId, dataUrl)
     }
   }
@@ -4328,122 +4341,108 @@ async function parseEvenAndOddHeaders(zip: JSZip): Promise<boolean> {
 }
 
 /** header/footer part XML -> display content (PAGE fields shown as PAGE_MARK) */
-function hfContentFromXml(
+export function hfContentFromXml(
   xml: string,
-  kind: 'header' | 'footer',
   theme?: ThemeColors | null,
   styles?: Map<string, StyleInfo>,
   tableMedia?: Map<string, string>,
-): { text: string; hasPageNumber: boolean; watermark: string | null; paras: HfParagraph[] } {
-  // Rewrite each field span (begin..end) for display. PAGE and NUMPAGES become
-  // private-use markers (the renderer substitutes real numbers; a literal '#'
-  // in the part text must never be mistaken for the field), dropping their
-  // stale cached results; other fields (DATE, STYLEREF, ...) keep their cached
-  // result runs (Word refreshes them on open). fldChar attribute matching is
-  // tolerant (Pages writes w:fldLock="0" etc.).
-  // hasPageNumber is set by the same match that emits PAGE_MARK, so the two
-  // can't drift (Word may split "PAGE" across several instrText runs).
-  let hasPageNumber = false
-  // mc:AlternateContent carries the same textbox twice (DrawingML Choice + VML
-  // Fallback); keeping both prints the content twice (e.g. duplicated "— PAGE —"
-  // page numbers), so only the Choice branch feeds text/paragraph extraction
-  let cleaned = xml.replace(/<mc:Fallback[^>]*>[\s\S]*?<\/mc:Fallback>/g, '')
-  cleaned = cleaned.replace(
-    /<w:fldChar[^>]*w:fldCharType="begin"[^>]*\/>[\s\S]*?<w:fldChar[^>]*w:fldCharType="end"[^>]*\/>/g,
-    (span) => {
-      const instr = (span.match(/<w:instrText[^>]*>[\s\S]*?<\/w:instrText>/g) ?? [])
-        .map((m) => m.replace(/<[^>]+>/g, ''))
-        .join('')
-      const rPr = /<w:rPr>[\s\S]*?<\/w:rPr>/.exec(span)?.[0] ?? ''
-      // the span starts inside the begin run and ends inside the end run, so
-      // the replacement closes/reopens the enclosing w:r to stay balanced
-      // (the leftover edge runs end up empty and are dropped later)
-      const emit = (inner: string) => `</w:r>${inner}<w:r>`
-      if (/\bNUMPAGES\b/.test(instr)) {
-        return emit(`<w:r>${rPr}<w:t>${TOTAL_PAGES_MARK}</w:t></w:r>`)
-      }
-      if (/\bPAGE\b/.test(instr)) {
-        hasPageNumber = true
-        return emit(`<w:r>${rPr}<w:t>${PAGE_MARK}</w:t></w:r>`)
-      }
-      const cached = /<w:fldChar[^>]*w:fldCharType="separate"[^>]*\/>([\s\S]*)$/.exec(span)?.[1]
-      // complete result runs between separate and end (partial run fragments at the edges drop out)
-      return emit(
-        (cached?.match(/<w:r(?:\s[^>]*)?>[\s\S]*?<\/w:r>/g) ?? [])
-          .filter((run) => run.includes('<w:t'))
-          .join(''),
-      )
-    },
-  )
-  // <w:fldSimple w:instr=" PAGE "> single-element field form
-  cleaned = cleaned.replace(
-    /<w:fldSimple[^>]*w:instr="([^"]*)"[^>]*(?:\/>|>([\s\S]*?)<\/w:fldSimple>)/g,
-    (whole, instr: string, inner: string | undefined) => {
-      const rPr = inner ? (/<w:rPr>[\s\S]*?<\/w:rPr>/.exec(inner)?.[0] ?? '') : ''
-      if (/\bNUMPAGES\b/.test(instr)) return `<w:r>${rPr}<w:t>${TOTAL_PAGES_MARK}</w:t></w:r>`
-      if (/\bPAGE\b/.test(instr)) {
-        hasPageNumber = true
-        return `<w:r>${rPr}<w:t>${PAGE_MARK}</w:t></w:r>`
-      }
-      return inner ?? whole
-    },
-  )
-  // legacy <w:pgNum/> run element (pre-field page number) renders as a PAGE field
-  cleaned = cleaned.replace(/<w:pgNum\s*\/>/g, () => {
-    hasPageNumber = true
-    return `<w:t>${PAGE_MARK}</w:t>`
-  })
+): HfPartInfo {
+  // DrawingML and VML alternatives describe the same shape.
+  const cleaned = xml.replace(/<mc:Fallback[^>]*>[\s\S]*?<\/mc:Fallback>/g, '')
+  let root: XNode | undefined
+  try {
+    root = (xmlParser.parse(cleaned) as XNode[]).find(n => nameOf(n) === 'w:hdr' || nameOf(n) === 'w:ftr')
+  } catch {
+    // Keep the plain-text preview for an unreadable rich story.
+  }
+  if (!root) return { text: plainText(cleaned), hasPageNumber: false, paras: [] }
+  const fields = /<w:(?:fldChar|fldSimple|pgNum)\b/.test(cleaned)
+  const hasPageNumber = fields && displayHeaderFields(root)
   return {
-    text: plainText(cleaned),
+    text: plainText(fields ? serializeXNode(root) : cleaned),
     hasPageNumber,
-    watermark: kind === 'header' ? readWatermarkText(xml) : null,
-    // strip leftover field chars so the page marker parses as plain text
-    paras: hfParagraphs(cleaned.replace(/<w:fldChar[^>]*\/>/g, ''), theme, styles, tableMedia),
+    paras: hfParagraphs(root, theme, styles, tableMedia),
   }
 }
 
-/** Plain-text content of a header/footer part referenced by any sectPr. */
-async function readHeaderFooterPart(
-  zip: JSZip,
-  documentXml: string,
-  rels: Map<string, RelInfo>,
-  kind: 'header' | 'footer',
-  hfType: 'default' | 'first' | 'even' = 'default',
-  theme?: ThemeColors | null,
-  styles?: Map<string, StyleInfo>,
-): Promise<{
-  text: string
-  hasPageNumber: boolean
-  watermark: string | null
-  paras: HfParagraph[]
-  images?: HfImage[]
-} | null> {
-  const refs = documentXml.match(new RegExp(`<w:${kind}Reference[^>]*/>`, 'g')) ?? []
-  const typed = refs.find((r) => r.includes(`w:type="${hfType}"`))
-  // untyped references count as default (w:type is technically required but often
-  // omitted); non-schema w:type="odd" is Word's default (odd-page) part too
-  const ref =
-    hfType === 'default'
-      ? (typed ??
-        refs.find((r) => r.includes('w:type="odd"')) ??
-        refs.find((r) => !/w:type="/.test(r)))
-      : typed
-  if (!ref) return null
-  const rId = /r:id="([^"]+)"/.exec(ref)?.[1]
-  const target = rId ? rels.get(rId)?.target : undefined
-  if (!target) return null
-  const path = target.startsWith('/') ? target.slice(1) : `word/${target}`
-  const file = zip.file(path)
-  if (!file) return null
-  const xml = await file.async('string')
-  const content = hfContentFromXml(xml, kind, theme, styles, await hfTableMedia(zip, path, xml))
-  const images = await hfImages(zip, path, xml)
-  return images.length > 0 ? { ...content, images } : content
+/** Replace field machinery in the display tree. The saved source part stays intact. */
+function displayHeaderFields(root: XNode) {
+  interface Field {
+    code: string
+    cache: boolean
+    parentVisible: boolean
+    properties?: XNode
+  }
+  let hasPageNumber = false
+  const pageCode = (code: string) => /^\s*(PAGE|NUMPAGES)\b/i.exec(code)?.[1]?.toUpperCase()
+  const token = (code: string) => {
+    if (code === 'PAGE') hasPageNumber = true
+    return { 'w:t': [{ '#text': code === 'PAGE' ? PAGE_MARK : TOTAL_PAGES_MARK }] }
+  }
+  const visible = (field?: Field) => !field || (field.parentVisible && field.cache && !pageCode(field.code))
+
+  function visit(node: XNode, fields: Field[]): XNode[] {
+    const name = nameOf(node)
+    if (!name || name === 'w:pPr' || name === 'w:rPr') return [node]
+    if (name === 'w:fldSimple') {
+      if (!visible(fields.at(-1))) return []
+      const page = pageCode(attrsOf(node)['w:instr'] ?? '')
+      if (page) {
+        const first = findChild(node, 'w:r')
+        const style = first && findChild(first, 'w:rPr')
+        return [{ 'w:r': [...(style ? [style] : []), token(page)] }]
+      }
+      return childrenOf(node).flatMap(child => visit(child, fields))
+    }
+    if (name === 'w:r') {
+      const style = findChild(node, 'w:rPr')
+      let markerStyle: XNode | undefined
+      const parts: XNode[] = []
+      for (const child of childrenOf(node)) {
+        const type = nameOf(child)
+        const field = fields.at(-1)
+        if (field && style) field.properties ??= style
+        if (type === 'w:rPr') continue
+        if (type === 'w:fldChar') {
+          const marker = attrsOf(child)['w:fldCharType']
+          if (marker === 'begin') fields.push({ code: '', cache: false, parentVisible: visible(field), properties: style })
+          else if (field && marker === 'separate') field.cache = true
+          else if (field && marker === 'end') {
+            fields.pop()
+            const page = pageCode(field.code)
+            if (field.parentVisible && page) {
+              parts.push(token(page))
+              markerStyle ??= field.properties
+            }
+          }
+        } else if (type === 'w:instrText' || type === 'w:delInstrText') {
+          if (field && !field.cache) field.code += textOf(child)
+        } else if (visible(field)) {
+          if (type === 'w:pgNum') parts.push(token('PAGE'))
+          else parts.push(...visit(child, fields))
+        }
+      }
+      if (!parts.length) return []
+      const properties = style ?? markerStyle
+      return [{ ...node, 'w:r': properties ? [properties, ...parts] : parts }]
+    }
+    const children = childrenOf(node)
+    if (children.length) {
+      // Text boxes and table cells each own a separate Word story.
+      const scope = name === 'w:txbxContent' || name === 'w:tc' ? [] : fields
+      node[name] = children.flatMap(child => visit(child, scope))
+    }
+    return [node]
+  }
+
+  visit(root, [])
+  return hasPageNumber
 }
 
 /** All header/footer parts by rId (multi-section docs look them up via each section's sectPr refs) */
 async function parseAllHfParts(
   zip: JSZip,
+  docPath: string,
   rels: Map<string, RelInfo>,
   styles: Map<string, StyleInfo> | undefined,
   theme?: ThemeColors | null,
@@ -4455,14 +4454,17 @@ async function parseAllHfParts(
       : rel.type.endsWith('/footer')
         ? 'footer'
         : null
-    if (!kind) continue
-    const path = rel.target.startsWith('/') ? rel.target.slice(1) : `word/${rel.target}`
+    if (!kind || rel.targetMode === 'External') continue
+    const path = resolveTargetPath(docPath, rel.target)
+    if (!path) continue
     const file = zip.file(path)
     if (!file) continue
     const xml = await file.async('string')
-    const content = hfContentFromXml(xml, kind, theme, styles, await hfTableMedia(zip, path, xml))
+    const tableMedia = await hfTableMedia(zip, path, xml)
+    const content = hfContentFromXml(xml, theme, styles, tableMedia)
     const images = await hfImages(zip, path, xml)
     out[rId] = {
+      source: { path, xml, tableMedia },
       text: content.text,
       hasPageNumber: content.hasPageNumber,
       paras: content.paras,
@@ -4491,19 +4493,11 @@ function mergeTabStops(
 
 /** rich paragraphs of a header/footer part (watermark/drawing paragraphs skipped) */
 function hfParagraphs(
-  partXml: string,
+  root: XNode,
   theme?: ThemeColors | null,
   styles?: Map<string, StyleInfo>,
   tableMedia?: Map<string, string>,
 ): HfParagraph[] {
-  let parsed: XNode[]
-  try {
-    parsed = xmlParser.parse(partXml) as XNode[]
-  } catch {
-    return []
-  }
-  const root = parsed.find((n) => nameOf(n) === 'w:hdr' || nameOf(n) === 'w:ftr')
-  if (!root) return []
   // header parts have their own rels; hyperlink targets are not resolved here
   const ctx = {
     rels: new Map(),
@@ -5025,11 +5019,12 @@ async function mediaDataUrl(
   zip: JSZip,
   rels: Map<string, RelInfo>,
   rId: string,
+  sourcePath = 'word/document.xml',
 ): Promise<string | null> {
   const rel = rels.get(rId)
   if (!rel || rel.targetMode === 'External') return null
-  const path = rel.target.startsWith('/') ? rel.target.slice(1) : `word/${rel.target}`
-  const partPath = path.replace(/^word\/\.\.\//, '')
+  const partPath = resolveTargetPath(sourcePath, rel.target)
+  if (!partPath) return null
   const file = zip.file(partPath)
   if (!file) return null
   const mime = await imagePartMime(zip, partPath)

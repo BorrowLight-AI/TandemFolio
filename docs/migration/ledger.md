@@ -438,3 +438,23 @@ resource/performance budgets.
 - Added `markdown.math.insert`, `markdown.math.set`, and `markdown.view.set_zoom`; Markdown now owns 25
   operations and the generated product Manifest contains 364. Source-current release evidence must be
   recaptured, so the readiness gate remains fail closed.
+
+## 2026-12-03 five-format community port
+
+## December 4 ordered migration — DOCX comparison
+
+The Review ribbon and `docx.document.compare` carry the comparison level, ignored text differences, note-body selection and movement detection to the mounted preview and independent export. Footnote, endnote and paired move decisions use the existing ProseMirror transaction, undo and save. The DOCX build stores the shared ribbon dictionary keys once for all 19 installed translations. [Ordered worklist](upstream-review-2026-12-03.md#12-月-4-日按表顺序续迁) · [DOCX migration and tests](upstream-2026-12-docx.md#比较设置和注释正文)
+
+Nested page/conditional fields and multi-paragraph header or footer fields retain their instructions, cached display and delimiters through comparison and review. Each old or new field can be resolved in one review decision. [Word field tests](upstream-2026-12-docx.md#嵌套域与跨段域)
+
+Header/footer table rows use native Word row revisions. Cell text, including text in an existing nested table, uses the same run and paragraph decisions as the surrounding story. The mounted comparison pane shows the old and new values. [Table validation](upstream-2026-12-docx.md#页眉页脚内的表格)
+
+Section header/footer link changes can be reviewed independently even when the inherited and explicit text match. The same decision drives the canvas, the existing MCP operation and the saved section relationships. LibreOfficeDev rendered the expected headers on both pages after either decision. It retained native text revisions but discarded the supplementary link record when resaving a pending review copy. [Section-link validation](upstream-2026-12-docx.md#节引用与续前节)
+
+Ordinary body tables can carry simultaneous row and column revisions alongside changed text in retained cells. The DOCX renderer resolves a complete column against the remaining rows through its native review transaction. Complete header/footer layout tables are tracked by row and removed when their last row is discarded. [Table coverage](upstream-2026-12-docx.md#普通正文表格同时增删行列)
+
+Body comparisons include wording in existing horizontal and vertical merges, text at multiple nested-table depths and tracked rows inside nested tables. Single decisions preserve the remaining Word revisions when saved. A nested-cell review uses the existing mounted table model and native history. [Merged and nested table verification](upstream-2026-12-docx.md#合并单元格与嵌套正文表格)
+
+Header/footer layout tables can track a complete native column alongside wording changes. Body and header/footer tables can represent changed merges on the same grid with row revisions. Physically connected rows belonging to a vertical merge are resolved together. [Column and merged layout verification](upstream-2026-12-docx.md#页眉表格的列与合并区域)
+
+Word comparison retains both native grids as tracked table rows when the grid width changes across a merged layout. Its existing review command now resolves whole paragraphs in body and nested cells, with separate decisions for other authors and retention of anchored inner tables through physical saves. [Examples and verification](upstream-2026-12-docx.md#列数变化的合并表格与内表段落)

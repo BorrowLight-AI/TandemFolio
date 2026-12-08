@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import { describe, expect, it } from 'vitest'
 import { parseChartPartXml } from '../src/index'
 import type { ThemeColors } from '../src/types'
@@ -66,6 +67,14 @@ describe('parseChartPartXml grouping and colors', () => {
     const lum = (hex: string) =>
       [0, 2, 4].reduce((a, i) => a + parseInt(hex.slice(i, i + 2), 16), 0)
     expect(lum(color)).toBeLessThan(lum('4F81BD'))
+  })
+
+  it('reads a theme color padded with whitespace in the series and the default palette', () => {
+    const theme = { ...THEME, accent3: ' 9bbb59 ' }
+    const fill = '<c:spPr><a:solidFill><a:schemeClr val="accent3"/></a:solidFill></c:spPr>'
+    const chart = parseChartPartXml(bar('clustered', fill), 'p', theme)!
+    expect(chart.series[0].color).toBe('9BBB59')
+    expect(chart.palette?.[2]).toBe('9BBB59')
   })
 
   it('collects c:dPt point fills sparsely by index', () => {
