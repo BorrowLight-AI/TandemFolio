@@ -632,6 +632,10 @@ The Slides equation editor selectively adapts the community LaTeX-to-Office-Math
 
 The Markdown page export follows the behavior of community [#476](https://github.com/genspark-ai/genoffice/commit/143e1adad2e63afb520b1f96c17cee978aa93d2d). The browser implementation in `apps/markdown/src/renderer/export/pngExport.ts` uses a print copy and a single ZIP download. The modified community areas are Markdown `App.tsx`, `main.tsx`, `components/Ribbon.tsx`, `i18n/strings.ts`, `export/{printHtml,docxExport}.ts` and DOCX engine `src/{patch,notes,generate,index}.ts`. Native structured Word footnotes extend the local mapping of the community [Markdown footnote syntax](https://github.com/genspark-ai/genoffice/commit/7030bc7c2c3ba5bc4ad30be0dc4ed4b181e0f4a8). The local Vite config shares one KaTeX layout between screen and exports. The browser registry, baseline, generated manifest, package dependency declaration and tests connect these features to the existing host. [Scope and evidence](upstream-2026-12-markdown.md#复杂脚注分页-png-与原文查询)
 
+## December PDF attachments
+
+The PDF attachments panel, locale keys, appearance and embedded-file name-tree behavior derive from community commit `6c69b978` in the reviewed candidate `8f3030834e`. The format-owned browser implementation uses `apps/pdf/src/domain/attachments.ts`, `renderer/{AttachmentsPanel.tsx,attachment-catalog.ts,App.tsx,edit-state.ts}`, the existing save writer and the PDF registry. Session-bound chunk hydration, exact file downloads and catalog association cleanup are local adaptations. Upstream copyright and Apache-2.0 notices apply. [Source change](https://github.com/genspark-ai/genoffice/pull/2250) · [Verification](upstream-2026-12-pdf.md#嵌入文件)
+
 ## December 8 selective port from the December 3 migration-start snapshot
 
 Reviewed community tree `genspark-ai/genoffice@91a9ae18403d4763a5da0053018743962d55ba61` against the existing `dc4d7e59` fork. The following Apache-2.0 renderer/engine areas were retained and locally modified. Interface wiring, recovery, scoped persistence and regression fixtures use the respective TandemFolio format owners.

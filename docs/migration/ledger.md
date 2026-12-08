@@ -509,3 +509,7 @@ Slides resolves native Excel table columns and local OFFSET, INDEX and INDIRECT 
 Slides inserts and updates native Office Math in a text box, at a text caret, in a table cell or in a direct grouped text member. `pptx.equation.list`, `pptx.equation.insert` and `pptx.equation.update` use the same presentation and undo stack as the Insert ribbon. A PowerPoint-authored fixture exercises compatibility fallback refresh and exact undo to the imported slide. [Scope and verification](upstream-2026-12-pptx.md#原生数学公式)
 
 Markdown exports structured Word footnotes and numbered A4 PNG pages from the mounted editor. UI and MCP share the export services and use native history for document edits. The PNG pages are delivered together in one ZIP. The two read-only operations expose exact current source pages and mounted outline positions. The source pin remains unchanged. [Behavior and interoperability](upstream-2026-12-markdown.md#复杂脚注分页-png-与原文查询)
+
+## December PDF embedded files
+
+Ported native embedded-file listing, additions, removals, pending-removal cancellation and exact attachment downloads. Both editing surfaces share the mounted PDF history, recovery and writer. Unit tests examine the name tree and associated-file references. Chromium verifies real staged bytes and mixed UI/MCP undo, downloads and save/reopen. The stdio test covers session ownership and idempotent replay. [Migration evidence](upstream-2026-12-pdf.md#嵌入文件)

@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for comments attached to saved PDF text markups.
 import type { Lang } from '@genoffice/i18n'
 
 export const PDF_CHANNELS = {
@@ -371,7 +372,13 @@ export interface FormValueInput {
   checked?: boolean
 }
 
+
+export type PdfAttachmentEdit =
+  | { kind: 'add'; name: string; data: Uint8Array; description?: string }
+  | { kind: 'remove'; name: string }
+
 export interface SavePdfRequest {
+  attachmentEdits?: PdfAttachmentEdit[]
   path: string
   /**
    * Save As destination. When set, `path` is only read (source bytes) and the edited PDF
