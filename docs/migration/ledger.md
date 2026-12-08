@@ -469,4 +469,6 @@ Word comparison retains both native grids as tracked table rows when the grid wi
 
 Workbook proofing uses the mounted Sheets text and native history for single corrections and workbook-wide replacements. The Review tab and F7 share the offline dictionary, per-cell and workbook dismissal scopes, and local word learning with the typed operations. [Scope and save evidence](upstream-2026-12-xlsx.md#工作簿拼写检查)
 
+The mounted Sheets calculation engine registers the six basic Excel 365 grouping, regular expression and percentage functions. The existing formula edit, history and save operations handle both newly entered and reopened formulas. [Supported arguments and downloaded workbooks](upstream-2026-12-xlsx.md#分组聚合正则与占比公式)
+
 Markdown exports structured Word footnotes and numbered A4 PNG pages from the mounted editor. UI and MCP share the export services and use native history for document edits. The PNG pages are delivered together in one ZIP. The two read-only operations expose exact current source pages and mounted outline positions. The source pin remains unchanged. [Behavior and interoperability](upstream-2026-12-markdown.md#复杂脚注分页-png-与原文查询)

@@ -260,6 +260,8 @@ import { installActiveCellDataValidationChrome } from './data-validation-dropdow
 import { installFormulaNullResultFix } from './formula-null-result'
 import { installCachedValueFallbackInterceptor } from './formula-cached-fallback'
 import { installIfsEmptySetFix } from './ifs-empty-set'
+import { installExcel365Aggregators } from './excel-365-aggregators'
+import { installExcel365Functions } from './excel-365-functions'
 import { installCriteriaCompareCacheFix } from './criteria-compare-cache'
 import { installSupportedFunctionProbe } from './function-registry-probe'
 import { installFormulaBarAutosize } from './formula-bar-autosize'
@@ -1317,6 +1319,8 @@ export function App(): React.JSX.Element {
     const nullResultDisposable = installFormulaNullResultFix(runtime)
     // MINIFS/MAXIFS with no matching rows return numeric zero, matching Excel.
     const ifsEmptySetDisposable = installIfsEmptySetFix(runtime)
+    const excel365Aggregators = installExcel365Aggregators(runtime)
+    const excel365Functions = installExcel365Functions(runtime)
     const criteriaCompareCacheDisposable = installCriteriaCompareCacheFix()
     const supportedFunctionProbeDisposable = installSupportedFunctionProbe(runtime)
     const formulaBarAutosizeDisposable = installFormulaBarAutosize(runtime)
@@ -2246,6 +2250,8 @@ export function App(): React.JSX.Element {
       numberFormatFixDisposable.dispose()
       cellFilenameDisposable.dispose()
       rateFallbackDisposable.dispose()
+      excel365Functions.dispose()
+      excel365Aggregators.dispose()
       formulaLexerFixDisposable.dispose()
       sheetRenameFixDisposable.dispose()
       selectionWrapGuardDisposable.dispose()
