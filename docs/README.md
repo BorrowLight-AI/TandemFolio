@@ -25,7 +25,7 @@ Accepted decisions live in [docs/adr](adr/). Read the relevant ADR before changi
 
 - [Source provenance](migration/provenance.md) — file-level extraction and modification record.
 - [Migration ledger](migration/ledger.md) — current retained, removed, and adapted areas.
-- [Upstream synchronization](migration/upstream-sync.md) — safe review and selective-port workflow.
+- [Upstream synchronization](migration/upstream-sync.md) — safe review and selective-port workflow. The [December 2026 review](migration/upstream-review-2026-12-03.md) lists the five-format changes and remaining differences.
 - [Format capability inventories](migration/) — detailed DOCX, Markdown, XLSX, PPTX, and PDF evidence.
 - [Migration roadmap](migration/roadmap.md) — future milestones and release gates.
 

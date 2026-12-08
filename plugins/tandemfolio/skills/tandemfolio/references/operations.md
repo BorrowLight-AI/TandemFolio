@@ -7,7 +7,7 @@ Execute the selected canonical id with a fresh caller `requestId` and a one-item
 `operations: [{ id, arguments }]` array. After a caller timeout, replay that exact request id and
 payload; do not create a second mutation while its final acknowledgement is unknown.
 
-This is the current 364-operation catalog projection. All five retained state-changing producer
+This catalog describes the generated operations for the mounted editors. All five retained state-changing producer
 baselines have typed mappings. The source-current release gate remains fail-closed until its formal
 evidence is recaptured. An
 operation absent from summary discovery is unavailable and must not be inferred from visible UI.
@@ -20,6 +20,8 @@ absolute `office_get_context.session.filePath`. New documents use a Session-isol
 exact path, while format Save As flows create and bind a renamed copy.
 
 ## DOCX
+
+- To export an independent redline of the mounted original against a revised local document, call `docx.document.compare { path, exportRedline: true }`. Return the output’s `redlinePath` to the user. After opening the review copy, use `docx.revision.apply_decision` to accept or reject edits in matching section headers and footers, including whole paragraphs, complete page fields and embedded pictures. The existing history commands undo or redo decisions before Save.
 
 - `docx.block.delete { target }`: delete matching blocks as one native undo transaction. Uses the same target fields as heading-level mutation, returns matched/changed/protected/tracked-deleted counts, and leaves one empty paragraph if every block is deleted.
 - `docx.block.move { blockIndexes, afterBlockIndex }`: move one or more non-negative block indexes after another block (`-1` means document start), preserving their document order in one native undo transaction.
@@ -88,6 +90,7 @@ exact path, while format Save As flows create and bind a renamed copy.
 - `docx.header_footer.set_text { sectionIndex, kind, variant, text }`: set explicit header/footer variant plain text through native Undo.
 - `docx.header_footer.set_page_number { sectionIndex, kind, variant, enabled, alignment }`: set or remove canonical PAGE-field placement.
 - `docx.header_footer.set_paragraphs { sectionIndex, kind, variant, paragraphs }`: set bounded rich content with styled text and PAGE/NUMPAGES tokens.
+- `docx.header_footer.insert_image { sectionIndex, kind, variant, path, widthPx, heightPx, alignment }` inserts a local image ahead of the selected section’s existing header or footer content.
 - `docx.document.save {}`: run the DOCX surgical save path; success returns `{ saved: true, fileName }`, commits the local file, and clears the stored recovery snapshot.
 
 `office_open_local_file` routes DOCX bytes internally as `docx.document.load_staged`. Public
@@ -114,16 +117,21 @@ Additional retained DOCX families:
   `docx.paragraph.set_drop_cap`, `docx.document.set_design`,
   `docx.document.set_protection`.
 
-Context includes the active selection plus bounded structural/document summaries. The 99 public
-DOCX operations and three internal staged-byte routes cover the retained state-changing producer
-baseline. DOCX is included in the passing R6-01 readiness projection.
+Context includes the active selection and bounded summaries of the document structure. DOCX has
+99 Agent-visible operations and four internal routes for staged document, comparison and image bytes.
+The current source requires new release evidence.
 
 ## Markdown
+
+- Read the exact current file text with `markdown.document.get_source { offset?, limit? }`. Follow `nextOffset` until null. Offsets are UTF-16 units. For headings use `markdown.outline.list { offset?, limit? }`. Each heading includes the native `pos` before it. Use `pos + 1` to place a caret inside the heading.
+- The PNG export downloads one ZIP containing a 192 DPI PNG per A4 page and returns the page count. The Word export writes linked native footnotes and preserves supported structured note content.
+
+- For an inline highlight pass `highlight` in `markdown.text.set_marks`. Use `markdown.document.set_source` for an explicit source edit, or `markdown.footnote.insert` to insert a footnote through native history.
 
 - Text and selection: `markdown.text.insert`, `markdown.text.replace_selection`,
   `markdown.text.set_marks`, `markdown.selection.set`.
 - Document/history: `markdown.document.save`, `markdown.document.save_as`,
-  `markdown.document.export_docx`, `markdown.document.open_print_dialog`,
+  `markdown.document.export_docx`, `markdown.document.export_png`, `markdown.document.open_print_dialog`,
   `markdown.document.set_auto_save`, `markdown.history.undo`, `markdown.history.redo`.
 - Blocks/structure: `markdown.block.set_type`, `markdown.block.update`,
   `markdown.list.set_type`, `markdown.divider.insert`, `markdown.table.insert`,
@@ -134,11 +142,16 @@ baseline. DOCX is included in the passing R6-01 readiness projection.
 
 Context includes the active selection, bounded selected text, and active block type. YAML
 frontmatter, original line endings, UTF-8 BOM state, trailing-newline behavior, and local images are
-preserved by the format-owned round-trip layer. The 23 public and two internal Markdown operations
+preserved by the format-owned round-trip layer. The 25 public and two internal Markdown operations
 cover its retained producer baseline. Markdown companion images are committed beside the document
 through the session-bound save transaction. The source-current release gate remains fail-closed.
 
 ## XLSX
+
+Large workbooks use the usual range, history and save operations. The visible sheet loads bounded static formula dependencies from referenced tabs. A sheet with dynamic references can continue to show the cached file results.
+
+- `xlsx.pivot.add_chart` saves a native PivotChart. Use `xlsx.pivot.set_slicer` to persist a field slicer, or `xlsx.pivot.set_timeline` for a native date timeline with optional inclusive `startMonth` and `endMonth` (YYYY-MM). `xlsx.pivot.add/update` accept sample/population variance and standard deviation.
+- `xlsx.pivot.read_olap_slicer { slicerName, list?, offset?, limit? }` pages locally cached OLAP members or selections for a slicer identified by the current selection.
 
 - `xlsx.calculation.set_mode { mode }`: set the mounted workbook to explicit `automatic` or `manual` calculation through the same native state and Undo path as the Formulas ribbon.
 - `xlsx.calculation.recalculate { scope }`: recalculate the complete mounted workbook or active worksheet without creating an edit revision.
@@ -168,6 +181,7 @@ through the session-bound save transaction. The source-current release gate rema
 - `xlsx.range.set_filter_values { sheet, range, column, values, includeBlank }`: replace one absolute filter column with a bounded 1–10,000 item value list and explicit blank inclusion.
 - `xlsx.range.set_custom_filter { sheet, range, column, conjunction, conditions }`: replace one absolute filter column with one or two custom conditions joined by explicit `and` or `or`; operators are `equal`, `notEqual`, `greaterThan`, `greaterThanOrEqual`, `lessThan`, and `lessThanOrEqual`.
 - `xlsx.formula.insert_aggregate { sheet, range, function }`: insert `SUM`, `AVERAGE`, `COUNT`, `MAX`, or `MIN` below every selected column; requires at least two source rows and rejects an unstreamed destination row before writing.
+- `xlsx.formula.list { sheet, after?, limit? }` reads the current worksheet formulas in row-major order. Pass the returned A1 `nextAfter` to get the next page.
 - `xlsx.history.undo {}` / `xlsx.history.redo {}`: undo or redo one available entry in the mounted Univer workbook history shared with visible UI controls. An unavailable entry returns `execution_failed` without advancing revision.
 - `xlsx.range.flash_fill { sheet, range }`: infer a concatenation pattern from retained target examples and fill only empty target cells. Single-cell targets probe the adjacent left column for at most 1,000 rows, and partially streamed source rows are rejected before reading.
 - `xlsx.range.text_to_columns { sheet, range, delimiter }`: split one fully loaded text column with `tab`, `comma`, `semicolon`, or `space`. The native command is undoable but high-risk because split output can overwrite cells to the right or add columns.
@@ -188,7 +202,9 @@ through the session-bound save transaction. The source-current release gate rema
 - `xlsx.sheet.set_print_titles { sheet, rows }`: set an ascending explicit row span such as `"1:2"` as repeated print-title rows, or pass `null` to clear it. Spans are limited to 21 rows and use renderer-owned undo plus the persisted `_xlnm.Print_Titles` defined name.
 - `xlsx.range.set_protection { sheet, range, protection, fields }`: set explicit `locked` and/or `hidden` OOXML flags for at most 10,000 cells. The exact field mask must match supplied boolean values; this file-side route is not natively undoable.
 - `xlsx.hyperlink.set { sheet, address, target }` / `xlsx.hyperlink.remove { sheet, address }`: normalize or remove one cell hyperlink while sharing the Ribbon's save journal and link appearance.
-- `xlsx.table.add { sheet, range, style }`: create a new table with one of `TableStyleLight1`, `TableStyleLight9`, `TableStyleMedium2`, `TableStyleMedium4`, `TableStyleMedium7`, or `TableStyleDark2`; returns the generated table name.
+- `xlsx.table.list_styles { source?, offset?, limit? }` lists styles from the open workbook and Excel’s 60 built-in choices. Filter by `workbook` or `builtin`. Each page contains up to 100 names and a nullable `nextOffset`.
+- `xlsx.table.add { sheet, range, style }` creates a table with a listed style and returns its generated name. One workbook Undo removes the table and restores any headers it normalized.
+- `xlsx.table.set_style { sheet, table, style }` applies a listed style to a named table, including one created since the last save. The change supports workbook Undo and persists on Save.
 - `xlsx.sparkline.add { sheet, sourceRange, targetRange, type }`: add `line`, `column`, or `stacked` row-aligned sparklines from an explicit source to a same-height one-column target. The operation is limited to 200 target cells, rejects overlap and occupied hosts, shares the retained Undo path, and survives native x14 save/reopen.
 - `xlsx.outline.set_level { sheet, axis, start, count, level }`: set an absolute `0..7` level over a bounded 1-based row or column span.
 - `xlsx.outline.set_detail_visibility { sheet, axis, start, count, hidden }`: set final detail visibility and the immediately following summary item's collapsed state; shares one Undo unit and survives browser save/reopen.
@@ -205,6 +221,15 @@ through the session-bound save transaction. The source-current release gate rema
 - `xlsx.chart.set_series { chartId, series }`: replace the complete chart series set with 1–24 bounded series of at most 1,000 finite values each; optional categories must match value length.
 - `xlsx.image.add { sheet, path, anchorCell }`: insert an absolute local PNG, JPEG, or GIF at an explicit cell. Broker staging validates magic bytes and a 20 MB limit and keeps Base64 outside Agent JSON; the internal renderer operation shares the retained visual journal, Undo route, and browser media writer.
 - `xlsx.note.set { sheet, address, text }` / `xlsx.note.remove { sheet, address }`: set or remove one explicitly addressed legacy cell note through Univer native history. Note text is bounded to 32,767 characters and browser save/reopen preserves comments XML plus VML anchors.
+- Use `xlsx.cell.set_formula` for GROUPBY, PIVOTBY, REGEXTEST, REGEXEXTRACT, REGEXREPLACE and PERCENTOF. Pass the formula as displayed in Excel, including its leading equals sign and bare aggregate function names.
+- `xlsx.spelling.check { sheet?, offset?, limit?, restart? }` lists suspect words and cells. Inspect `loadedOnly` and `truncated` for scan coverage. Set `restart` to clear individual dismissals. `xlsx.spelling.suggest { word }` returns up to five offline en-US corrections.
+- `xlsx.spelling.replace { sheet, address, word, replacement }` corrects one occurrence. `xlsx.spelling.replace_all { word, replacement, sheet? }` corrects all matching occurrences in the checked cells in one native Undo.
+- `xlsx.spelling.ignore { word, scope, sheet?, address? }` dismisses a word for the current workbook or for one cell until rechecking. Cell scope requires the worksheet and cell address. `xlsx.spelling.learn { word }` and `xlsx.spelling.set_enabled { enabled }` report whether the browser persisted the word or setting.
+- `xlsx.note.read_picture { sheet, address }` returns the ordinary note’s picture metadata. `xlsx.note.set_picture { sheet, address, path }` inserts or replaces its local PNG, JPEG or GIF. `xlsx.note.remove_picture { sheet, address }` clears the picture and preserves the text.
+- `xlsx.cell.read_picture { sheet, address }` reads a picture stored inside the cell. `xlsx.cell.set_picture { sheet, address, path }` replaces the cell value with a local PNG, JPEG or GIF. `xlsx.cell.remove_picture { sheet, address }` clears that value. Both edits retain the cell style and support Undo.
+- `xlsx.comment.read { sheet, address, offset?, limit? }` reads the root and a page of replies in a threaded discussion. Each message has its ID, author, date and text.
+- `xlsx.comment.add { sheet, address, text, author? }` starts a thread. `xlsx.comment.reply { sheet, address, text, author? }` appends a reply. `xlsx.comment.edit { sheet, address, messageId, text }` updates one message.
+- `xlsx.comment.set_resolved { sheet, address, resolved }` resolves or reopens the thread. `xlsx.comment.remove { sheet, address }` removes it with its replies.
 - `xlsx.row.insert { sheet, row, count }` / `xlsx.row.delete { sheet, row, count }`: edit 1-based worksheet row structure through Univer. Legacy `insert_rows` and `delete_rows` are input-only aliases.
 - `xlsx.column.insert { sheet, column, count }` / `xlsx.column.delete { sheet, column, count }`: edit columns from an A1 column label. Legacy `insert_columns` and `delete_columns` are input-only aliases.
 - `xlsx.sheet.add { name }`, `xlsx.sheet.rename { sheet, name }`, `xlsx.sheet.delete { sheet }`, `xlsx.sheet.move { sheet, position }`: edit worksheet tabs through the mounted workbook state. Legacy `add_sheet`, `rename_sheet`, `delete_sheet`, and `move_sheet` are input-only aliases.
@@ -249,12 +274,15 @@ mounted Univer command/history and browser save journal. Source formulas are imp
 values so cross-file references cannot silently target the wrong workbook. The tool returns the
 final deduplicated worksheet names after renderer acknowledgement.
 
-Use stable identities and exact workbook/sheet/range/cell targets from fresh context. The 120 public
+Use stable identities and exact workbook/sheet/range/cell targets from fresh context. The 123 public
 XLSX operations include the audited retained command surface and candidate-native calculation mode,
 recalculation, Goal Seek, native workbook themes, workbook structure protection, allow-edit ranges,
-manual page breaks, and selection-derived Defined Names; three internal operations carry staged
-workbook/image/merge bytes. The current
-candidate-native migration keeps source-current release readiness fail-closed until recapture.
+manual page breaks, and selection-derived Defined Names. Three internal operations carry staged
+workbook, image and merge bytes.
+
+`xlsx.chart.set_series` accepts `plot` and `secondaryAxis` per series.
+`xlsx.pivot.add` and `xlsx.pivot.update` accept a value's `showAs` and its required base field or
+item. Use capability discovery to inspect the supported modes and arguments.
 
 ## PPTX
 
@@ -263,6 +291,7 @@ generating slides in the current file. An opened, saved, restored, or edited pre
 replacement unless `confirmReplace: true` records explicit user replacement intent. Discover its
 current detail schema before use. Ordinary continuation edits preserve the existing Save target.
 
+- `pptx.document.open_print_dialog` opens the print settings for the user. Choose handout4 or handout9 and horizontal/vertical order for a handout.
 - Document/history/selection: `pptx.document.create_blank`, `pptx.document.save`,
   `pptx.document.save_as`, `pptx.history.undo`, `pptx.history.redo`, `pptx.selection.set`.
 - Slides/sections: `pptx.slide.add_blank`, `pptx.slide.add_with_layout`,
@@ -273,7 +302,7 @@ current detail schema before use. Ordinary continuation edits preserve the exist
   `pptx.slide.set_hidden`, `pptx.slide.set_transition`, `pptx.slide.set_advance_times`,
   `pptx.slide.apply_header_footer`, `pptx.section.add`, `pptx.section.rename`,
   `pptx.section.move`, `pptx.section.remove`.
-- Objects/connectors: `pptx.object.add`, `pptx.object.copy_to`, `pptx.object.delete`,
+- Objects/connectors: `pptx.object.add`, `pptx.object.copy_as_image`, `pptx.object.copy_to`, `pptx.object.delete`,
   `pptx.object.duplicate`, `pptx.object.group`, `pptx.object.ungroup`,
   `pptx.object.reorder`, `pptx.object.move_selection`, `pptx.object.set_transform`,
   `pptx.object.set_transforms`, `pptx.object.set_flip`, `pptx.object.set_fill`,
@@ -287,13 +316,16 @@ current detail schema before use. Ordinary continuation edits preserve the exist
 - Pictures/media/ink: `pptx.image.add_bytes`, `pptx.image.replace_bytes`,
   `pptx.picture.set_crop`, `pptx.picture.set_opacity`, `pptx.media.add_bytes`,
   `pptx.model3d.add_bytes`, `pptx.ink.add`.
+- `pptx.narration.get` reads one slide's embedded recordings, durations and playback settings. `pptx.narration.set` takes `slides` with zero-based `slideIndex`, base64 16-bit PCM WAV `data` and optional `advanceMs`. A batch undoes together. `pptx.narration.clear` takes `slideIndexes` and preserves slide timings and ordinary media. The presenter starts microphone recording in the Slides ribbon.
+- Read a selected GLB model’s orientation with `pptx.model3d.get_rotation`, giving its zero-based `slideIndex` and current `objectId`. Use `pptx.model3d.set_rotation` with the same target and all three angles, `xDegrees`, `yDegrees` and `zDegrees`. A change replaces the stored view and its preview in one native Undo. Reading the view and setting the same angles leave the history intact.
 - Tables/charts/SmartArt: `pptx.table.add`, `pptx.table.edit_structure`,
   `pptx.table.merge_cells`, `pptx.table.set_cell_anchor`,
   `pptx.table.set_cell_content`, `pptx.table.set_column_width`,
   `pptx.table.set_row_height`, `pptx.table.set_style`, `pptx.chart.add`,
-  `pptx.chart.update`, `pptx.smartart.add`.
+  `pptx.chart.update`, `pptx.smartart.add`. Chart series accept numbers and `null` for blank points. Supply points in workbook order. The mounted editor resolves internal areas, scoped names, Excel table columns and local OFFSET, INDEX and A1-style INDIRECT sources. Keep the point count for table and dynamic sources. An edit that changes its own source address returns an error before document history advances.
+- Read slide effects with `pptx.animation.list` using `slideIndex`, optional `offset` and `limit`. Use a returned `index` and `objectId` with `pptx.animation.set_motion_path` to change one M/L/C/Z motion path. Supply the previous `motionPath` as `expectedPath` to detect an intervening edit.
 - Design/review/master: `pptx.theme.apply`, `pptx.animation.set`, `pptx.notes.set`,
-  `pptx.comment.add`, `pptx.comment.delete`, `pptx.master.object.delete`,
+  `pptx.comment.add`, `pptx.comment.delete`, `pptx.master.object.add`, `pptx.master.object.delete`,
   `pptx.master.object.set_fill`, `pptx.master.object.set_stroke`,
   `pptx.master.object.set_transform`, `pptx.master.text.set_paragraphs`.
 
@@ -303,11 +335,28 @@ be called through `office_execute`; success returns `{ opened: true, fileName }`
 `BrowserPresentation` accepts the hydrated and length-validated bytes.
 
 Context includes active slide, selected object summaries, bounding positions, text, and notes. The
-80 public and one internal PPTX operations cover its retained producer baseline. The prior R6-01
+83 public and one internal PPTX operations cover its retained producer baseline. The prior R6-01
 capture is historical after the source-current migration; `ready` remains fail-closed until the
 five-format evidence is recaptured and approved.
 
+For a PNG of selected slide objects, pass `slideIndex` and `objectIds` to
+`pptx.object.copy_as_image`. The host must allow clipboard writes. To create artwork in a master
+or layout, supply its package `partPath` and the object's EMU bounds to `pptx.master.object.add`.
+
+For an imported table, pass `slideIndex`, `tableId` and a brace-delimited native `styleId` to
+`pptx.table.set_style`. Direct options include `firstRow`, `lastRow`, `firstColumn`, `lastColumn`,
+`bandedRows`, `bandedColumns` and `rtl`. Use `styleName` alone for a gallery preset. Both paths
+share the presentation’s native undo history.
+
 ## PDF
+
+- Use `pdf.attachment.list` to discover embedded file keys. Pass an absolute local path to `pdf.attachment.add`. Use the key for `pdf.attachment.remove`, `pdf.attachment.restore` or `pdf.attachment.export`. The last operation downloads the original bytes.
+- Use `pdf.measure.add` with a zero-based original page and two points. Supply `calibration` with the real length and unit of the line to set the session scale. `pdf.measure.update` takes a pending line ID and new endpoints. Saving writes the endpoints and the reading into a PDF Line annotation.
+- Use `pdf.document.apply_bates` for searchable sequential page labels. `firstPage` and `lastPage` are one-based positions in the current visible order. The whole range shares one undo step.
+- Use `pdf.form.list_widgets` to obtain live widget IDs. Use `pdf.form.add_field`, `pdf.form.update_field` and `pdf.form.remove_field` to design AcroForms. Use `pdf.form.set_widget_rects` for a group move or resize. Address `pdf.form.set_value` by field name when filling the form. An unsigned signature field supplies a place to sign.
+- Use `pdf.bookmark.add`, `pdf.bookmark.rename` and `pdf.bookmark.delete` for outline edits; consult the detail schema for the target path.
+
+- Use `pdf.document.open_print_dialog` to prepare a range for user-confirmed printing.
 
 - Document: `pdf.document.create_blank`, `pdf.document.set_metadata`, `pdf.document.save`.
 - History: `pdf.history.undo`, `pdf.history.redo`.
@@ -328,6 +377,19 @@ reload, and enter the mounted whole-document Undo/Redo journal. Local open simil
 `pdf.document.load_staged`. Internal operations are hidden from discovery and rejected through direct
 `office_execute`.
 
-Legacy public names are rejected. The 29 public and three internal PDF operations cover the retained
+Legacy public names are rejected. The 46 public and four internal PDF operations cover the retained
 state-changing producer baseline. The previous R6-01 capture is historical; `ready` remains
 fail-closed until source-current evidence is recaptured and approved.
+
+- `pptx.equation.list` reads equations on one slide with their object, paragraph, run and optional group or cell. A null `latex` marks a preserved equation that cannot be rewritten through LaTeX. `pptx.equation.insert` takes `slideIndex` and `latex`, plus an optional `target` with an object, paragraph and UTF-16 offset. `pptx.equation.update` takes the discovered address and replacement LaTeX. Include `expectedLatex` to guard against a stale selection. Both mutations share the Slides Undo stack.
+
+## Migration-start snapshot operations
+
+Use `office_execute` on the open document and page discovery results through the normal operation catalog. Word comparison writes an independent redline and accepts `compareFields`, `compareTextBoxes` and `compareComments`. Use `docx.revision.list` before `docx.revision.apply_decision` with `scope: "index"`. Re-read the list after a decision or undo.
+
+| Format | Operations and addressing |
+| --- | --- |
+| XLSX | `xlsx.table.set_design` addresses a table by worksheet and name. `xlsx.calculation.data_table` takes a rectangular `tableRange` and one or both input cells in the active sheet. Its outputs are static sampled values. |
+| PPTX | `pptx.smartart.inspect` and `pptx.smartart.edit` take a slide index and live object ID. Use inspected zero-based node paths for structural edits. |
+| Markdown | `markdown.block.copy_link` returns the current block link and writes its marker when necessary. `markdown.view.set_theme` changes a local paper preference. |
+| PDF | `pdf.form.list_widgets` supplies live widget IDs for `pdf.form.arrange_fields` and `pdf.form.duplicate_fields`. `pdf.form.detect_fields` takes an optional zero-based original page index and returns the newly created widget IDs. |

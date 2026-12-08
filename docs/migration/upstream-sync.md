@@ -2,7 +2,7 @@
 
 TandemFolio tracks the public GenOffice community repository through a read-only Git remote named `upstream`. The pinned source baseline remains `dc4d7e5927864498913b7ba42d0da06cc7cf628e`; fetching a newer candidate does not change the product baseline or admit any code into the build.
 
-Latest review: [2026-09-05 DOCX-native selective port and remaining cross-format backlog](upstream-review-2026-09-05.md).
+Latest review: [2026-12-03 five-format selective port](upstream-review-2026-12-03.md). The [September review](upstream-review-2026-09-05.md) covers the preceding range.
 
 ## Why a remote instead of a submodule
 

@@ -204,9 +204,8 @@ are rejected; visible Ribbon gestures retain their original routes.
 R2-44 through R2-48 migrate hyperlink set/remove, Format as Table, cell-protection flags, and
 worksheet protection into `xlsx.hyperlink.set`, `xlsx.hyperlink.remove`, `xlsx.table.add`,
 `xlsx.range.set_protection`, and `xlsx.sheet.set_protection`. Hyperlinks normalize the retained URL
-and internal-sheet forms and share the Ribbon's journal/style seam. Table creation accepts only the
-six retained gallery styles and deliberately does not advertise an unsupported “restyle existing
-table” operation. Cell protection uses an exact `locked | hidden` field mask and rejects targets
+and internal-sheet forms and share the Ribbon's journal/style seam. The gallery and `xlsx.table.list_styles` expose Excel’s 60 built-in styles and the open workbook’s table styles.
+Both table creation and `xlsx.table.set_style` use workbook Undo and native OOXML save. Cell protection uses an exact `locked | hidden` field mask and rejects targets
 above 10,000 cells before journaling. Worksheet protection replaces a toggle with an explicit
 boolean and fails closed when password state prevents removal. These file-side operations are
 truthfully non-undoable where Univer has no matching model. R2-78 through R2-81 connect hyperlink,
@@ -1584,3 +1583,17 @@ The migration is a strangler replacement, not a second permanent command path.
 | Hand-written Skill/protocol operation tables   | Check against generated output.                                                                 | Installed references are generated from the executable registries.                     |
 
 No new retained capability may be implemented only in a transitional path after the registry foundation milestone begins.
+
+The December 2026 selective port brings the projection to 376 descriptors (103 DOCX, 126 XLSX,
+84 PPTX, 36 PDF and 27 Markdown). See the [five-format review](../migration/upstream-review-2026-12-03.md)
+for the retained behaviors, native history and persistence semantics.
+
+The December 3 table extension retains `pptx.table.set_style`. A direct `styleId` is a brace-delimited native GUID. It accepts the six boolean row/column region flags alongside existing direct table formatting. A named preset is exclusive with direct fields. Word header/footer comparisons and decisions use `docx.document.compare` and `docx.revision.apply_decision`. Markdown linked notes use `markdown.document.export_docx`. [Live session behavior](live-session.md#december-2026-format-operations)
+
+The December 4 additions use the existing contracts. On an independent DOCX review copy, `docx.revision.apply_decision` covers whole header/footer paragraphs, complete page fields and embedded pictures in matching section parts. Large Excel files use the existing range, history and save operations. Formula activation and on-demand cell reads run inside the mounted workbook and do not advance the document revision. [Live session behavior](live-session.md#december-2026-format-operations)
+
+The header/footer image insertion adds one Agent-visible operation and its internal staging route. The five-format manifest now has 378 descriptors, including 105 DOCX operations. The Broker reads the selected image locally and the existing section journal owns the change and its Undo. [DOCX validation](../migration/upstream-2026-12-docx.md#向页眉或页脚插入图片)
+
+The local OLAP cache query adds one Agent-visible, read-only XLSX operation. With the worksheet formula query, threaded comments, note and in-cell pictures, table style discovery, and seven spelling operations, the manifest has 402 descriptors across the five formats, including 150 XLSX operations (145 Agent-visible). [Query behavior](live-session.md#december-2026-format-operations)
+
+The six December Excel 365 functions use the existing `xlsx.cell.set_formula` operation and the workbook’s normal history and save routes. [Formula behavior](../migration/upstream-2026-12-xlsx.md#分组聚合正则与占比公式)

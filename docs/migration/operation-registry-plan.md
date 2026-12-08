@@ -627,8 +627,8 @@ R2-44 through R2-48 evidence:
   the Ribbon's target normalization, file journal, and link appearance, and return exact cell-level
   acknowledgements;
 - `xlsx.table.add` replaces `format-as-table:*`, bounds style to the six visible gallery choices,
-  reuses the retained table engine and generated naming, and deliberately omits an unsupported
-  existing-table restyle operation;
+  reuses the retained table engine and generated naming. The December follow-up adds
+  `xlsx.table.set_style` to change an existing named table through native history;
 - `xlsx.range.set_protection` replaces `cellprot:*` with an exact `locked | hidden` field mask and
   rejects targets above 10,000 cells before any file-side journal write;
 - `xlsx.sheet.set_protection` replaces `sheet-protect` toggle semantics with an explicit boolean,

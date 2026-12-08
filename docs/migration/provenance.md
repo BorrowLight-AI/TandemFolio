@@ -461,6 +461,7 @@ Candidate `genspark-ai/genoffice@91a9ae18403d4763a5da0053018743962d55ba61`, with
 - XLSX adapts the community PivotChart, slicer and CSV code from `packages/xlsx-gateway/src/domain/pivot-chart.ts` and `packages/xlsx-gateway/src/gateway/{xlsx-drawing-add,xlsx-gateway,xlsx-slicer,xlsx-root-tail,csv-import}.ts`. Their local owners are in `apps/sheets/src/{domain,gateway}`. Slicer restoration tests derive in part from upstream `packages/xlsx-gateway/tests/slicer-roundtrip.test.ts`. The browser package adapter and typed operation bindings are TandemFolio integrations. Four summary aggregations derive from `32fac8a7` (#2194); native Excel table filters adapt `a459e2b1` (#2221).
 - Markdown uses community `editor/outline.ts`, `markdown/markdownStyle.ts` and `markdown/sourceSplice.ts`. UI, footnotes, export and translation segments derive from the corresponding community Markdown sources. Inline highlighting (#2200), live word/character statistics (#2198) and table printing (#2430) use the same browser editor. Source snapshots, history and the typed routes are adapted to the mounted TipTap document.
 - PDF print UI and tests derive from `d35d7709` and the bounded browser raster path from `692c929c`. Markup comments adapt `a09793a4` to the PDF renderer and local PDF-lib save path. Squiggly text markup follows #2245. PDF word search follows `8cd5de9f` (#2181). Bookmark editing adapts the community outline functionality to the mounted journal. No Electron or IPC runtime from the candidate is imported.
+
 | Directory | Changed or newly retained files |
 | --- | --- |
 | `apps/docs/src/renderer` | `App.tsx`, `file-actions.ts`, `word-count.ts` |
@@ -489,6 +490,14 @@ Candidate `genspark-ai/genoffice@91a9ae18403d4763a5da0053018743962d55ba61`, with
 | `apps/pdf/src/renderer/operations` | `baseline.ts`, `catalog.ts`, `registry.ts` |
 | `apps/pdf/src/shared` | `annotation-geometry.ts`, `bookmark-edits.ts`, `ipc.ts` |
 | `apps/pdf/tests` | `bookmarks.test.ts`, `markup-comments.test.ts`, `operation-registry.test.ts`, `print.test.ts`, `save-pdf.test.ts`, `search.test.ts` |
+| `apps/sheets/src/domain` | `pivot-aggregation.ts`, `pivot-chart.ts`, `pivot-engine.ts`, `workbook-dsl.ts` |
+| `apps/sheets/src/gateway` | `csv-import.ts`, `xlsx-drawing-add.ts`, `xlsx-filter.ts`, `xlsx-gateway.ts`, `xlsx-pivot-add.ts`, `xlsx-pivot.ts`, `xlsx-root-tail.ts`, `xlsx-slicer.ts` |
+| `apps/sheets/src/host` | `browser-workbook.ts` |
+| `apps/sheets/src/renderer` | `App.tsx`, `PivotDialog.tsx`, `SlicerPanel.tsx`, `browser-desktop-api.ts`, `edit-journal.ts`, `pivot-actions.ts`, `save-actions.ts`, `univer-state.ts`, `univer-sync.ts`, `visual-actions.ts`, `workbook-ops.ts` |
+| `apps/sheets/src/renderer/i18n` | `strings-dialogs.ts` |
+| `apps/sheets/src/renderer/operations` | `catalog.ts`, `registry.ts` |
+| `apps/sheets/src/shared` | `desktop-api.ts` |
+| `apps/sheets/tests` | `browser-slicer-roundtrip.test.ts`, `browser-workbook.test.ts`, `csv-import.test.ts`, `operation-registry.test.ts`, `pivot-engine.test.ts`, `pivot-slicer.test.ts`, `xlsx-filter.test.ts`, `xlsx-pivot-add.test.ts` |
 | `apps/slides/src/renderer` | `App.tsx`, `file-actions.ts`, `slide-size.ts`, `styles.css` |
 | `apps/slides/src/renderer/components` | `Ribbon.tsx`, `SlideSizeDialog.tsx`, `ribbon-shared.tsx` |
 | `apps/slides/src/renderer/host` | `browser-presentation.ts`, `browser-slides-api.ts` |
@@ -500,8 +509,11 @@ Candidate `genspark-ai/genoffice@91a9ae18403d4763a5da0053018743962d55ba61`, with
 | `packages/docx-engine/src` | `compare.ts`, `generate.ts`, `index.ts`, `parse.ts`, `patch.ts`, `types.ts`, `xml-utils.ts` |
 | `packages/docx-engine/tests` | `char-unit-indents.test.ts`, `compare-redline.test.ts`, `custom-xml-run.test.ts`, `ppr-format-fidelity.test.ts`, `sdt.test.ts` |
 | `packages/i18n/src` | `word-count.ts` |
+| `packages/operation-contract/tests` | `cli.test.ts` |
 | `packages/pptx-engine/src` | `chart-insert.ts`, `chart-workbook.ts`, `chart.ts`, `index.ts`, `media-insert.ts`, `resource-cleanup.ts` |
 | `packages/pptx-engine/tests` | `chart-workbook.test.ts`, `chart.test.ts` |
+| `tests/visual` | `docx-community.spec.ts`, `pdf-community.spec.ts`, `pptx-media.spec.ts`, `release-markdown.spec.ts`, `xlsx-community.spec.ts` |
+
 ## Source admitted to the current product graph
 
 The following roots are currently admitted through the explicit root workspace list. All parallel replacement renderer roots have been removed; browser package adapters are format-owned host or domain code behind the pinned community applications.
@@ -563,6 +575,57 @@ ADR 0003 requires selective restoration from the pinned community commit, never 
 
 Each restored file must be recorded as retained, host-adapted, or prohibited. File counts are provenance evidence only; command inventory, tests, visual parity, and MCP parity determine completion.
 
+### Additional December file-level changes
+
+Additional community fixes are drawn from the same December candidate. The [review by format](upstream-review-2026-12-03.md#本次追加核对) identifies the upstream behavior, PRs, and adaptations. Local mounted MCP operations, tests and x15 timeline authoring are TandemFolio changes. The table names source and regression files changed since the first December pass.
+
+| Directory | Files |
+| --- | --- |
+| `apps/docs/src/renderer` | `App.tsx`, `review-actions.ts`, `word-count.ts` |
+| `apps/docs/src/renderer/components` | `ContextMenu.tsx`, `Ribbon.tsx` |
+| `apps/docs/src/renderer/editor` | `compare.ts`, `convert.ts`, `extensions.ts`, `marks.ts`, `protected-render.ts`, `revisions.ts`, `table-actions.ts`, `textbox-actions.ts` |
+| `apps/docs/src/renderer/host` | `browser-desktop.ts` |
+| `apps/docs/src/renderer/operations` | `registry.ts` |
+| `apps/docs/src/shared` | `lite-api.ts` |
+| `apps/docs/tests` | `chart-authored-width.test.ts`, `compare-file-binding.test.ts`, `compare-table-review.test.ts`, `deleted-field-review.test.ts`, `hyperlink-anchor-save.test.ts`, `table-cell-style.test.ts`, `table-delete-column.test.ts`, `textbox-property-review.test.ts`, `word-count.test.ts` |
+| `apps/markdown` | `package.json` |
+| `apps/markdown/src/renderer/editor` | `extensions.ts`, `inlineTokens.ts`, `linearMarkdownExtensions.ts`, `localImage.ts`, `looseLists.ts`, `markdownEscape.ts`, `markdownStyleRenderers.ts`, `math.ts`, `mathSyntax.ts`, `text-mark-actions.ts` |
+| `apps/markdown/src/renderer/export` | `docxExport.ts`, `printHtml.ts` |
+| `apps/markdown/src/renderer/host` | `asset-save-plan.ts` |
+| `apps/markdown/src/renderer/markdown` | `source-document.ts` |
+| `apps/markdown/tests` | `asset-save-plan.test.ts`, `docx-export.test.ts`, `entities-inline-html.test.ts`, `inline-image.test.ts`, `markdown-nodes.test.ts`, `markdown-style.test.ts`, `math-clipboard.test.ts`, `operation-registry.test.ts`, `print-html.test.ts`, `serializer-marks.test.ts`, `slash-and-image.test.ts`, `strict-math-tokenizer.test.ts` |
+| `apps/mcp-server/src` | `document-save-store.ts` |
+| `apps/mcp-server/tests` | `document-save-store.test.ts`, `execute-tool.test.ts` |
+| `apps/pdf/src/domain` | `annot-delete.ts`, `browser-text-edit.ts`, `pdfium-browser.ts`, `save-pdf.ts` |
+| `apps/pdf/src/renderer` | `App.tsx`, `CommentsPanel.tsx`, `DrawLayer.tsx`, `LinkDialog.tsx`, `LinkLayer.tsx`, `SignatureDialog.tsx`, `annotation-catalog.ts`, `annotations.ts`, `color-presets.ts`, `color-runs.ts`, `doc-font.ts`, `edit-state.ts`, `form-catalog.ts`, `icons.tsx`, `keyNav.ts`, `modal-dialog.ts`, `note-threads.ts`, `open-document.ts`, `page-probe.ts`, `print.ts`, `search.ts`, `signature-field.ts`, `styles.css`, `text-block.ts`, `text-edit-preview.tsx` |
+| `apps/pdf/src/renderer/host` | `browser-pdf-api.ts` |
+| `apps/pdf/src/renderer/i18n` | `strings.ts` |
+| `apps/pdf/src/renderer/operations` | `catalog.ts`, `registry.ts` |
+| `apps/pdf/src/shared` | `ipc.ts`, `link-target.ts` |
+| `apps/pdf/tests` | `annotations.test.ts`, `browser-image-export.test.ts`, `browser-signature-library.test.ts`, `browser-text-native-operations.test.ts`, `color-presets.test.ts`, `color-runs.test.ts`, `comments-panel.test.ts`, `damaged-pages.test.ts`, `damaged-pdf-open.test.ts`, `doc-font.test.ts`, `key-nav.test.ts`, `link-layer.test.ts`, `note-threads.test.ts`, `open-document.test.ts`, `operation-registry.test.ts`, `print.test.ts`, `save-pdf.test.ts`, `search.test.ts`, `signature-field.test.ts`, `text-block.test.ts`, `text-edit-reopen-preview.test.ts` |
+| `apps/sheets/src/domain` | `chart-visual.ts`, `flash-fill.ts`, `pivot-grouping.ts`, `pivot-timeline.ts` |
+| `apps/sheets/src/gateway` | `csv-import.ts`, `xlsx-cf.ts`, `xlsx-dv.ts`, `xlsx-gateway.ts`, `xlsx-pivot-add.ts`, `xlsx-pivot-expand.ts`, `xlsx-rich-text.ts`, `xlsx-sheets.ts`, `xlsx-slicer.ts`, `xlsx-structure.ts`, `xlsx-style-entries.ts`, `xlsx-styles.ts`, `xlsx-table-add.ts`, `xlsx-timeline.ts` |
+| `apps/sheets/src/host` | `browser-workbook.ts` |
+| `apps/sheets/src/renderer` | `App.tsx`, `TimelinePanel.tsx`, `WorkbookVisuals.tsx`, `browser-desktop-api.ts`, `data-tools-actions.ts`, `edit-journal.ts`, `pivot-actions.ts`, `save-actions.ts`, `sort-formula-refs.ts`, `univer-sync.ts` |
+| `apps/sheets/src/renderer/operations` | `catalog.ts`, `registry.ts` |
+| `apps/sheets/src/shared` | `desktop-api.ts`, `table-styles.ts` |
+| `apps/sheets/tests` | `browser-slicer-roundtrip.test.ts`, `browser-workbook.test.ts`, `chart-visual-negative-axis.test.ts`, `csv-import.test.ts`, `dv-x14-write.test.ts`, `flash-fill.test.ts`, `operation-registry.test.ts`, `pivot-slicer.test.ts`, `rich-vertalign.test.ts`, `sort-formula-refs.test.ts`, `structural-shared-group-cut.test.ts`, `style-alternate-content-roundtrip.test.ts`, `style-font-family.test.ts`, `table-restyle.test.ts`, `xlsx-cf.test.ts`, `xlsx-dv.test.ts`, `xlsx-pivot-add.test.ts`, `xlsx-pivot-expand.test.ts`, `xlsx-print-area-rename.test.ts`, `xlsx-sheet-name-reuse.test.ts`, `xlsx-table-add.test.ts` |
+| `apps/slides/src/renderer` | `App.tsx`, `export-render.tsx`, `file-actions.ts`, `history-selection.ts`, `recent-colors.ts`, `slideshow-utils.ts` |
+| `apps/slides/src/renderer/components` | `CustomShowDialog.tsx`, `InsertDialogs.tsx`, `Ribbon.tsx`, `ribbon-shared.tsx` |
+| `apps/slides/src/renderer/host` | `browser-presentation.ts`, `browser-slides-api.ts` |
+| `apps/slides/src/renderer/i18n/ribbon` | `ar.ts`, `de.ts`, `en.ts`, `es.ts`, `fr.ts`, `he.ts`, `hi.ts`, `id.ts`, `it.ts`, `ja.ts`, `ko.ts`, `ms.ts`, `nl.ts`, `pl.ts`, `pt.ts`, `ru.ts`, `th.ts`, `zh-TW.ts`, `zh.ts` |
+| `apps/slides/src/renderer/operations` | `catalog.ts`, `registry.ts` |
+| `apps/slides/src/shared` | `ipc.ts` |
+| `apps/slides/tests` | `browser-operation-integration.test.ts`, `custom-show-dialog.test.ts`, `recent-colors.test.ts`, `save-serialization.test.ts`, `slide-navigation.test.ts` |
+| `packages/docx-engine/src` | `blank.ts`, `chart.ts`, `compare.ts`, `generate.ts`, `index.ts`, `parse-props.ts`, `parse-sdt.ts`, `parse.ts`, `patch.ts`, `resource-cleanup.ts`, `types.ts` |
+| `packages/docx-engine/tests` | `chart-parse-model.test.ts`, `chart-workbook-columns.test.ts`, `compare-redline.test.ts`, `hf-images.test.ts`, `hyperlink-regeneration.test.ts`, `missing-heading-style.test.ts`, `numbering-literal-dollar.test.ts`, `sdt-selfclosing.test.ts`, `table-cell-anchors.test.ts`, `textbox-edit.test.ts` |
+| `packages/docx-engine/tests/helpers` | `strict-xml.ts` |
+| `packages/pptx-engine/src` | `background-promote.ts`, `blank.ts`, `builtin-layouts.ts`, `chart-insert.ts`, `chart-workbook.ts`, `chart.ts`, `chartex.ts`, `color.ts`, `comments.ts`, `custgeom.ts`, `dgm-hier.ts`, `embedded-fonts.ts`, `generate.ts`, `hyperlink.ts`, `index.ts`, `insert.ts`, `layout.ts`, `master-edit.ts`, `media-insert.ts`, `notes.ts`, `omml-text.ts`, `parse.ts`, `placeholder.ts`, `resource-cleanup.ts`, `scan.ts`, `sections.ts`, `slide-ids.ts`, `slide-transfer.ts`, `table-edit.ts`, `table-style.ts`, `theme.ts`, `types.ts`, `xml-utils.ts`, `zip.ts` |
+| `packages/pptx-engine/tests` | `alpha-clamp.test.ts`, `animation-prune-bounded.test.ts`, `background-promote.test.ts`, `blank.test.ts`, `chart-workbook.test.ts`, `chart.test.ts`, `chartex.test.ts`, `clipboard-quoted-rid.test.ts`, `color-preset.test.ts`, `custgeom.test.ts`, `default-text-style.test.ts`, `dgm-hier-bounds.test.ts`, `diagram-fallback.test.ts`, `effects.test.ts`, `embedded-fonts.test.ts`, `equation-preservation.test.ts`, `find-replace.test.ts`, `hidden-slide.test.ts`, `insert-extended.test.ts`, `insert-grid-table.test.ts`, `insert.test.ts`, `layout.test.ts`, `materialize-dirty.test.ts`, `media-smartart-ole.test.ts`, `merge-slide.test.ts`, `paragraph-format.test.ts`, `parse.test.ts`, `percent-string-form.test.ts`, `rebuild-fidelity.test.ts`, `relationship-quotes.test.ts`, `rels-replacement-patterns.test.ts`, `resource-cleanup.test.ts`, `run-format-fidelity.test.ts`, `run-hyperlink.test.ts`, `run-metric-nan.test.ts`, `scan-comment.test.ts`, `sections.test.ts`, `slide-id-range.test.ts`, `slide-size-malformed.test.ts`, `slide-size.test.ts`, `speaker-notes.test.ts`, `srgb-hex-val.test.ts`, `table-edit.test.ts`, `table-row-anchor.test.ts`, `table-style.test.ts`, `text-patch-paragraph-structure.test.ts`, `theme-override.test.ts`, `xml-utils.test.ts` |
+| `packages/pptx-render/src` | `build-chart.ts`, `build-slide.ts`, `coords.ts`, `fill.ts`, `scene3d.ts`, `text-layout.ts` |
+| `packages/pptx-render/tests` | `build-chart.test.ts`, `build-slide.test.ts`, `coords.test.ts`, `dash-presets.test.ts`, `scene3d.test.ts`, `stroke-hairline.test.ts`, `stroke-unsupported-fill.test.ts`, `table-rowspan-grow.test.ts`, `text-layout.test.ts`, `viewport-guard.test.ts` |
+| `tests/visual` | `docx-community.spec.ts`, `docx-comparison-picker.spec.ts`, `pdf-community.spec.ts`, `pptx-media.spec.ts`, `xlsx-community.spec.ts` |
+
 ## Verification
 
 Compare the TandemFolio checkout against a clean checkout of the pinned commit using a dry run, excluding generated and prohibited paths:
@@ -579,6 +642,77 @@ rsync -ani --delete \
 ```
 
 Update this document whenever a modified upstream file is added, a retained area becomes product code, or a migration input is physically deleted.
+
+## December follow-up for the five browser renderers
+
+The upstream candidate is `genspark-ai/genoffice@91a9ae18403d4763a5da0053018743962d55ba61`.
+The original extraction pin and community license continue to apply. The file table includes
+upstream-derived code, local adapters and regression tests touched by this follow-up.
+
+| Area | Source and local adaptation |
+| --- | --- |
+| DOCX | #2119 and the candidate’s table comparison align ordinary rows and columns. The local comparison copy shares Word revision handling, grid widths and history with the mounted editor. Note parsing and text patching incorporate #319, #421, #1289, #1290 and #1474. Local Word note bookmarks retain repeated Markdown references through edits. |
+| XLSX | #2223 supplies the combination-chart series and axis behavior. #1911 and #2225 supply value modes and their row/column layout. The local implementation maps them into the existing workbook journal, typed operations and core/x14 Excel fields. #1473 and #2053 inform the imported-note and VML writeback paths. |
+| PPTX | #522 and #2178 supply selection image export and master/layout artwork. Browser clipboard writing and its resource permission, registry coverage, native history and regression fixtures are local adaptations. The existing shared Slides interface carries types only. |
+| Markdown | #2213 supplies Markdown footnote syntax. The Word note mapping, repeat-reference bookmarks, fallback for complex bodies and download verification use the local export route. |
+| PDF | #2829 and community snapshot #431 supply scan smoothing and deep zoom. The local renderer also caps each canvas edge using the installed PDF.js viewer limit. |
+
+| Source or test directory | Modified or added files |
+| --- | --- |
+| `apps/docs/src/renderer` | `App.tsx` |
+| `apps/docs/src/renderer/editor` | `convert.ts`, `extensions.ts`, `revisions.ts`, `table-actions.ts` |
+| `apps/docs/tests` | `compare-column-review.test.ts`, `compare-table-review.test.ts`, `note-clipboard.test.ts`, `note-refs.test.ts` |
+| `apps/markdown/src/renderer/export` | `docxExport.ts` |
+| `apps/markdown/tests` | `docx-export.test.ts` |
+| `apps/mcp-server/src` | `server.ts` |
+| `apps/mcp-server/tests` | `host-profile.test.ts` |
+| `apps/pdf/src/renderer` | `PdfPage.tsx`, `view-config.ts` |
+| `apps/sheets/src/domain` | `chart-visual.ts`, `pivot-engine.ts`, `pivot-layout.ts`, `pivot-value-modes.ts`, `workbook-dsl.ts` |
+| `apps/sheets/src/gateway` | `xlsx-chart.ts`, `xlsx-drawing-add.ts`, `xlsx-notes.ts`, `xlsx-pivot-add.ts`, `xlsx-pivot.ts`, `xlsx-style-entries.ts` |
+| `apps/sheets/src/host` | `browser-workbook.ts` |
+| `apps/sheets/src/renderer` | `ChartPanels.tsx`, `PivotDialog.tsx`, `WorkbookVisuals.tsx`, `edit-journal.ts`, `pivot-actions.ts`, `ribbon-actions.ts`, `styles.css`, `univer-sync.ts`, `visual-edit-sync.ts`, `workbook-ops.ts` |
+| `apps/sheets/src/renderer/i18n` | `strings-app.ts`, `strings-dialogs.ts` |
+| `apps/sheets/src/renderer/operations` | `catalog.ts`, `registry.ts` |
+| `apps/sheets/src/shared` | `desktop-api.ts` |
+| `apps/sheets/tests` | `browser-combo-chart-roundtrip.test.ts`, `chart-combo-series.test.ts`, `chart-state-edit.test.ts`, `edit-journal.test.ts`, `operation-registry.test.ts`, `pivot-roundtrip.e2e.test.ts`, `pivot-show-values-as.test.ts`, `xlsx-chart.test.ts`, `xlsx-drawing-add.chart-types.test.ts`, `xlsx-notes.test.ts` |
+| `apps/slides/src/renderer` | `App.tsx`, `MasterView.tsx`, `clipboard-actions.ts`, `context-menu-items.ts`, `image-loader.ts`, `selection-image.tsx`, `styles.css` |
+| `apps/slides/src/renderer/components` | `ShapeGalleryPopover.tsx` |
+| `apps/slides/src/renderer/host` | `browser-presentation.ts`, `browser-slides-api.ts` |
+| `apps/slides/src/renderer/i18n/app` | `ar.ts`, `de.ts`, `en.ts`, `es.ts`, `fr.ts`, `he.ts`, `hi.ts`, `id.ts`, `it.ts`, `ja.ts`, `ko.ts`, `ms.ts`, `nl.ts`, `pl.ts`, `pt.ts`, `ru.ts`, `th.ts`, `zh-TW.ts`, `zh.ts` |
+| `apps/slides/src/renderer/operations` | `baseline.ts`, `catalog.ts`, `registry.ts` |
+| `apps/slides/src/shared` | `ipc.ts` |
+| `apps/slides/tests` | `master-artwork.test.ts`, `operation-registry.test.ts` |
+| `packages/docx-engine/src` | `compare.ts`, `generate.ts`, `notes.ts`, `parse-props.ts`, `parse-xml-text.ts`, `parse.ts`, `patch.ts`, `text-patch.ts`, `types.ts` |
+| `packages/docx-engine/tests` | `notes.test.ts` |
+| `tests/visual` | `docx-comparison-rows.spec.ts`, `docx-note-clipboard.spec.ts`, `pdf-community.spec.ts`, `pptx-community.spec.ts`, `pptx-master-artwork.spec.ts`, `release-markdown.spec.ts`, `xlsx-community.spec.ts` |
+
+The shared operation manifest, the installed skill’s operation reference and the packaged assets are
+updated from the format-owned operations. The [December review](upstream-review-2026-12-03.md)
+links the per-format records and the evidence for each retained behavior.
+
+## December 3 section revisions, note links, table styles and sparse XLSX reads
+
+The selective review extends through GenOffice `8f3030834e8363bcd59b6a94b1727f9b90c0a5d1`. The extraction pin remains `dc4d7e5927864498913b7ba42d0da06cc7cf628e`. The Word and Slides work adapts community comparison and table behavior in the December 2 snapshot. Markdown export and the browser range optimization are local adaptations. Existing copyright and Apache-2.0 notices apply. [Word comparison](https://github.com/genspark-ai/genoffice/pull/2119) · [Markdown footnotes](https://github.com/genspark-ai/genoffice/pull/2213) · [Slides table styles](https://github.com/genspark-ai/genoffice/pull/1709) · [Sheets range loading](https://github.com/genspark-ai/genoffice/pull/2757)
+
+| Modified area | Participating files |
+| --- | --- |
+| Word package parsing, native run generation, comparison and save | `packages/docx-engine/src/{compare,generate,header-footer-review,index,notes,parse,patch,section,text-patch,types}.ts`, `tests/{compare-header-footer,notes}.test.ts` in the same package |
+| Mounted Word review and rendering | `apps/docs/src/renderer/{App.tsx,components/ComparePanel.tsx,components/HeaderFooterArea.tsx,doc-state.ts,editor/compare.ts,editor/convert.ts,editor/extensions.ts,editor/hf-dom.ts,editor/revisions.ts,file-actions.ts,i18n/strings-app.ts,operations/registry.ts,review-actions.ts}`, `apps/docs/tests/{compare,compare-file-binding,header-footer-review}.test.ts`, `apps/docs/vite.renderer.config.ts` |
+| Markdown export and Word package fidelity | `apps/markdown/src/renderer/export/docxExport.ts`, `apps/markdown/tests/docx-export.test.ts` |
+| PowerPoint table edit and display | `packages/pptx-engine/src/{generate,parse,table-edit,table-style,types,xml-utils}.ts`, `packages/pptx-engine/tests/{table-edit,table-style}.test.ts`, `packages/pptx-render/src/{build-slide,render-tree}.ts` |
+| Mounted Slides controls, native history and typed route | `apps/slides/src/renderer/{App.tsx,components/Ribbon.tsx,components/ribbon-shared.tsx,host/browser-presentation.ts,host/browser-slides-api.ts,operations/catalog.ts,operations/registry.ts,styles.css}`, `apps/slides/src/shared/{ipc,table-style}.ts`, `apps/slides/tests/browser-operation-integration.test.ts`; the 19 retained locale files in `apps/slides/src/renderer/i18n/ribbon/` |
+| Browser XLSX reads | `apps/sheets/src/{host/browser-workbook,renderer/browser-desktop-api}.ts`, `apps/sheets/tests/browser-workbook.test.ts` |
+| Mounted-host acceptance and discovery | `tests/visual/{docx-comparison-rows,pptx-community,release-markdown}.spec.ts`, generated operation manifest, packaged editor assets, and `plugins/tandemfolio/skills/tandemfolio/references/operations.md` |
+
+## December 4 header/footer revisions and large workbook reads
+
+The source candidate is GenOffice `8f3030834e8363bcd59b6a94b1727f9b90c0a5d1`. The extraction pin and Apache-2.0 notices continue to apply. The Word story and paragraph revisions adapt the community comparison model to this editor’s section matching, independent export and native review history. The XLSX browser implementation adapts on-demand string reads and active-sheet formula dependencies from the same candidate. The address directory, media remapping, UI integration and regressions are local changes. [Word comparison](https://github.com/genspark-ai/genoffice/blob/8f3030834e8363bcd59b6a94b1727f9b90c0a5d1/packages/docx-engine/src/compare-story.ts) · [Sheets indexing and dependencies](https://github.com/genspark-ai/genoffice/pull/2757)
+
+| Owner | Source and regression files |
+| --- | --- |
+| Word package and editor | `packages/docx-engine/src/{compare,header-footer-review,index,parse,patch,resource-cleanup,types}.ts`, `apps/docs/src/renderer/{App.tsx,doc-state.ts,components/ComparePanel.tsx,editor/compare.ts}`, `packages/docx-engine/tests/compare-header-footer.test.ts`, `apps/docs/tests/header-footer-review.test.ts`, `tests/visual/docx-comparison-rows.spec.ts` |
+| Excel workbook and mounted calculation | `apps/sheets/src/host/{browser-workbook,worksheet-cell-index}.ts`, `apps/sheets/src/gateway/{xlsx-formula-cache,xlsx-gateway}.ts`, `apps/sheets/src/shared/desktop-api.ts`, `apps/sheets/src/renderer/{App.tsx,browser-desktop-api.ts,formula-closure.ts,save-actions.ts,univer-state.ts,univer-sync.ts}`, `apps/sheets/tests/{browser-workbook,formula-closure-structural-race}.test.ts`, `tests/visual/xlsx-community.spec.ts` |
+
 ## December 4 DOCX comparison settings, note bodies and moved text
 
 GenOffice `8f3030834e8363bcd59b6a94b1727f9b90c0a5d1` supplies the comparison options, translated settings labels and native Word story/move model. TandemFolio adapts them to local staging, independent export, reference ordering, glyph-safe comparison and the mounted review transaction. [Community comparison](https://github.com/genspark-ai/genoffice/blob/8f3030834e8363bcd59b6a94b1727f9b90c0a5d1/packages/docx-engine/src/compare.ts) · [Community review interface](https://github.com/genspark-ai/genoffice/blob/8f3030834e8363bcd59b6a94b1727f9b90c0a5d1/apps/docs/src/renderer/components/CompareDocumentsDialog.tsx)
@@ -600,6 +734,7 @@ The native row and column comparison from the community table implementation is 
 Inline header/footer image insertion adapts [the community header/footer editor](https://github.com/genspark-ai/genoffice/pull/2935) and [part-local picture relationships](https://github.com/genspark-ai/genoffice/pull/2976). The local integration uses `packages/docx-engine/src/{types,parse,patch}.ts`, `apps/docs/src/renderer/{App.tsx,file-actions.ts,pagination-hf.ts,line-metrics.ts}`, and the existing `editor/{section-layout,image-actions,hf-dom}.ts` and `components/{HeaderFooterArea,PaginationPreview,Ribbon,ribbon-tabs,ribbon-insert-tab}.tsx`. Public and internal routes are in the DOCX operation catalog and registry, the MCP server, its generated manifest and the host bridge. Regression coverage is in `hf-images.test.ts`, `section-layout.test.ts`, `operation-registry.test.ts`, `pagination.test.ts`, the broker's `execute-tool.test.ts` and the packaged `docx-comparison-rows.spec.ts`. [Validation](upstream-2026-12-docx.md#向页眉或页脚插入图片)
 
 The changed-width merged-table fallback adapts the [upstream Word comparison](https://github.com/genspark-ai/genoffice/blob/8f3030834e8363bcd59b6a94b1727f9b90c0a5d1/packages/docx-engine/src/compare.ts) in `packages/docx-engine/src/compare.ts`. Cell paragraph review uses the existing engine in `{types,parse,generate,patch,header-footer-review,xml-utils,index}.ts` and the mounted DOCX editor in `{convert,extensions,nested-table-review,revisions}.ts`. The native XML fixture in `packages/docx-engine/tests/helpers/build-docx.ts`, the table and header/footer comparison suites, and the packaged `docx-comparison-rows.spec.ts` cover complete grids, individual paragraph decisions, other reviewers' records and nested reading order. [Migration evidence](upstream-2026-12-docx.md#列数变化的合并表格与内表段落)
+
 The XLSX renderer extends the upstream [month timeline panel](https://github.com/genspark-ai/genoffice/blob/8f3030834e8363bcd59b6a94b1727f9b90c0a5d1/apps/sheets/src/renderer/TimelinePanel.tsx) with locally authored calendar periods and x15 writing. Modified areas are `apps/sheets/src/domain/{pivot-grouping,pivot-timeline}.ts`, `gateway/{xlsx-timeline,xlsx-pivot-add,xlsx-pivot-expand}.ts`, `shared/desktop-api.ts`, `host/browser-workbook.ts`, the renderer’s `{App,SlicerPanel,TimelinePanel}.tsx`, `{browser-desktop-api,pivot-actions,edit-journal,save-actions}.ts`, styles, locale strings and operation catalog/registry. The generated MCP manifest carries the revised input contract. Tests cover the browser workbook, native visible pivot rows and columns, growth into previously empty cells, mounted pivot filters and Undo, the edit journal, the typed operation, and the packaged `xlsx-community.spec.ts`. [Source and behavior](upstream-2026-12-xlsx.md#时间线粒度与筛选保存)
 
 The local multi-report control changes extend the retained [slicer save](https://github.com/genspark-ai/genoffice/pull/2226) and [native cache lookup](https://github.com/genspark-ai/genoffice/pull/2520). Modified paths include the Sheets gateway’s `xlsx-slicer.ts` and `xlsx-timeline.ts`, `host/browser-workbook.ts`, `shared/desktop-api.ts`, the existing pivot and workbook actions, edit and save journals, slicer and timeline panels, editor shell, localized labels, and operation catalog/registry. Browser package, mounted history, registry and packaged host tests cover cross-sheet selection, connection editing and reopening. [Scope and native format references](upstream-2026-12-xlsx.md#跨工作表的报表连接)

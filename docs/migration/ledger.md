@@ -441,17 +441,42 @@ resource/performance budgets.
 
 ## 2026-12-03 five-format community port
 
+The [December review](upstream-review-2026-12-03.md) records each retained capability, its upstream evidence and its format-owned UI, MCP and file path. All edits use the mounted editor. DOCX redline export uses the lease-bound export-copy sink. XLSX preserves existing x15 timelines and their shared caches. The subsequent port writes new month-granularity timelines as x15 parts with workbook and worksheet relationships. The port also covers native table filters and statistical PivotTable aggregations, PPTX slide sizing and handout layouts, DOCX character-unit indents, Markdown highlighting and PDF search and text markup. The source baseline stays pinned and release readiness requires new evidence.
+
+### Additional December regressions
+
+The December review links per-format behavior records with individual upstream PRs and executable regressions. The Markdown renderer retains source styles during rich-text editing and routes inline marks, pictures and math through TipTap. PDF link placement shares drawing history, writes native URI or page destinations, and reopens through PDF.js. Its comments panel reads existing and pending threads from the mounted document. The OOXML owners cover workbook XML and chart data, Word review decisions and hyperlink/table preservation, and PowerPoint layout and package round trips. [Format-by-format evidence](upstream-review-2026-12-03.md#本次追加核对)
+
+The packaged host scenarios include unsaved Word text and ordinary same-shape table revisions, changes to an existing Excel table style, PivotChart and slicer/timeline parts alongside their native history, PowerPoint chart data, Markdown source and footnotes, and PDF annotations and editable text. Each format record specifies the behaviors that still need parity or desktop validation.
+
 ### December follow-up for everyday editing and file fidelity
 
 - DOCX comparisons produce independent redlines for ordinary table row and column edits. The review editor applies group decisions, native Undo and physical save/reopen. Footnote and comment text patching preserves empty paragraphs, fonts and entity spelling in unchanged runs.
 - The Sheets Select Data dialog and `xlsx.chart.set_series` share series types and primary/secondary axis assignments. The mounted pivot dialog, `xlsx.pivot.add` and `xlsx.pivot.update` share value modes and their base coordinates. Existing worksheet note artwork and author metadata are preserved during save.
 - PPTX can copy selected objects to the clipboard as a transparent PNG. Outline, fill and position are captured from the mounted presentation. Master and layout artwork can be inserted through the drawing canvas or `pptx.master.object.add`.
+- Markdown exports Word footnotes from the toolbar and MCP, reusing a number for repeated references. PDF scan upscaling and zoom to 800% use a bounded bitmap and the full logical text layer.
+
+The [file-level provenance](provenance.md#december-follow-up-for-the-five-browser-renderers) and
+[format records](upstream-review-2026-12-03.md) list the participating source, regressions, supported inputs and limitations.
+
+### December 3 follow-up through 8f303083
+
+| Owner | Adapted behavior and verification |
+| --- | --- |
 | Docs | Native text revisions in corresponding header/footer parts, scoped summaries, accept/reject via TipTap history, physical save and reopen. Verified against matching and shared parts and a LibreOffice DOCX round trip. |
 | Markdown | Native Word note links with part-local relationships and formatted labels. A note edit retains the hyperlink’s unaffected text. Verified the repeated number and clickable destination in a LibreOffice PDF. |
 | Slides | Table Design and the existing typed style route write native GUIDs and row/column flags, retain direct cell formatting and share Undo, Redo and Save. |
 | Sheets | The browser workbook address map and indexed sheet dimensions serve small range reads on sparse sheets. The desktop indexer, tab manager and native printer configuration from the three newer upstream commits use host-specific services. |
+
+[Candidate review and format records](upstream-review-2026-12-03.md)
+
+### December 4 Word review and large Excel workbooks
+
 - Word compares paragraphs, complete page fields and embedded pictures inside matching section stories. The new review copy shares the mounted editor’s decision and Undo paths. LibreOfficeDev renders accepted and rejected two-page files with the corresponding field values and logo.
 - Sheets indexes worksheet XML cooperatively and decodes shared strings and cell pages on demand. The active sheet installs bounded static cross-sheet dependencies through the retained Univer instance. Range edits, Undo, Redo and Save use the existing workbook session. Saved native formula caches carry changed values from the mounted calculation.
+
+[December review and verification](upstream-review-2026-12-03.md#12-月-4-日续迁)
+
 ## December 4 ordered migration — DOCX comparison
 
 The Review ribbon and `docx.document.compare` carry the comparison level, ignored text differences, note-body selection and movement detection to the mounted preview and independent export. Footnote, endnote and paired move decisions use the existing ProseMirror transaction, undo and save. The DOCX build stores the shared ribbon dictionary keys once for all 19 installed translations. [Ordered worklist](upstream-review-2026-12-03.md#12-月-4-日按表顺序续迁) · [DOCX migration and tests](upstream-2026-12-docx.md#比较设置和注释正文)
@@ -517,3 +542,7 @@ Ported native embedded-file listing, additions, removals, pending-removal cancel
 ## December PDF measurements, numbering and forms
 
 The annotation ribbon and typed PDF operations share calibrated line creation and updates. Save emits Line annotations with endpoints, reading and appearance. The Page ribbon and `pdf.document.apply_bates` add searchable sequential labels in visible page order through the existing native text writer and one undo step. The Form Design ribbon and five typed widget operations share the pending form state, undo and recovery. New widgets and edits to saved widgets are written as native AcroForm fields. Date controls use the existing fill path. The mounted host also hydrates staged page replacements through the same session channel as insertions. [Supported geometry, field types and checks](upstream-2026-12-pdf.md#比例量距与连续编号)
+
+## December 8 five-format migration-start completion slice
+
+The accepted December 3 snapshot and the five per-format entries are indexed in [the dated review](upstream-review-2026-12-03.md#12-月-8-日按迁移开始快照补齐五格式缺口). The operation registry covers Word comparison options and review-by-index, file-table design and sampled What-If values, native DiagramML editing, current-file Markdown block links and paper themes, and PDF bulk form arrangement, duplication and detection. Each format retains its browser session, existing save pipeline and native history. Multi-document workflows stay on the separate second-phase list.

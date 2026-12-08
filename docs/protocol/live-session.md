@@ -614,15 +614,17 @@ collision-safe output target, even if its name matches the previously opened doc
 | `docx.header_footer.set_text`                | `{ sectionIndex, kind, variant, text }`                                           | Sets explicit header/footer variant text through the Undo-owned content journal.  |
 | `docx.header_footer.set_page_number`         | `{ sectionIndex, kind, variant, enabled, alignment }`                             | Sets or removes canonical PAGE placement through the content journal.             |
 | `docx.header_footer.set_paragraphs`          | `{ sectionIndex, kind, variant, paragraphs }`                                     | Sets bounded rich paragraphs with styled text and PAGE/NUMPAGES tokens.           |
+| `docx.header_footer.insert_image` | `{ sectionIndex, kind, variant, path, widthPx, heightPx, alignment }` | Inserts a local PNG, JPEG or GIF in its own paragraph before the existing header or footer content. |
+| `docx.header_footer.insert_image_staged` internal | `{ sectionIndex, kind, variant, blobId, name, size, data, widthPx, heightPx, alignment }` | Resolves the staged image in the mounted editor and creates one native Undo entry. |
 | `docx.document.save`                         | `{}`                                                                              | Runs the DOCX surgical-save pipeline and browser host save behavior.              |
 | `docx.document.load_staged` internal         | `{ blobId, name, size, data }`                                                    | Loads host-hydrated DOCX bytes without a recovery checkpoint.                     |
 
-All ninety-one DOCX operations in the table are generated-registry operations. R6-09 retires the
+The DOCX operations in the table come from the generated registry. R6-09 retires the
 legacy `insert_text`, `replace_selection`, and `save` aliases. `open_local_file` remains only as the
 internal staged-load transport alias and stays outside public discovery and transaction dispatch.
 The staged-load descriptor is also hidden from Agent
 discovery and rejected through direct `office_execute`; `office_open_local_file` is its public
-transport entry. Public `docx.image.insert` and `docx.image.replace` are transformed by the Broker
+transport entry. The Broker transforms `docx.image.insert`, `docx.image.replace` and `docx.header_footer.insert_image`
 into their hidden staged counterparts; binary bytes are chunk-hydrated only inside the mounted
 renderer and never appear in public execution arguments. A successful save returns
 `{ "saved": true, "fileName": string }`, acknowledges a clean document, and clears the stored DOCX
@@ -729,7 +731,9 @@ are in [`../migration/markdown-capability-inventory.md`](../migration/markdown-c
 | `xlsx.range.set_validation_messages`       | `{ "sheet", "range", nullable prompt/error fields }`                                  | Sets or clears bounded prompt/error metadata on one existing rule through native update-options Undo.                                |
 | `xlsx.hyperlink.set`                       | `{ "sheet", "address", "target" }`                                                    | Normalizes and records one URL or internal-sheet link plus the retained link appearance.                                             |
 | `xlsx.hyperlink.remove`                    | `{ "sheet", "address" }`                                                              | Removes one hyperlink target and clears its link appearance.                                                                         |
-| `xlsx.table.add`                           | `{ "sheet", "range", "style" }`                                                       | Creates a new table with one of the six retained Ribbon styles and reports its generated name.                                       |
+| `xlsx.table.list_styles` | `{ source?, offset?, limit? }` | Lists workbook-defined and built-in table style names. The default page size is 50 and the maximum is 100. |
+| `xlsx.table.add` | `{ "sheet", "range", "style" }` | Applies a listed style to a new table, returns its generated name and groups normalized headers with table creation in workbook Undo. |
+| `xlsx.table.set_style` | `{ "sheet", "table", "style" }` | Applies a listed style to a named table, including a newly created one, through workbook Undo and native save. |
 | `xlsx.row.insert`                          | `{ "sheet": string, "row": integer, "count": integer }`                               | Inserts rows through the mounted Univer worksheet and undo journal.                                                                  |
 | `xlsx.row.delete`                          | `{ "sheet": string, "row": integer, "count": integer }`                               | Deletes rows through the mounted Univer worksheet and undo journal.                                                                  |
 | `xlsx.column.insert`                       | `{ "sheet": string, "column": string, "count": integer }`                             | Inserts columns before the named A1 column label.                                                                                    |
@@ -892,18 +896,199 @@ command gaps.
   not a save. Inside an MCP Apps iframe, all five formats use the lease-checked internal atomic
   persistence protocol, not `ui/download-file`. Save As writes a collision-safe file under the
   configured output root; there is no arbitrary-path picker in the embedded protocol.
-- XLSX mounts the community `App` directly; permitted renderer files and focused tests are retained, and 123 format-owned operations cover the audited mutation surface plus explicit calculation mode, recalculation, Goal Seek, native workbook themes, workbook structure protection, allow-edit ranges, manual page breaks, selection-derived Defined Names, and staged workbook merging through shared Univer/file-journal and browser save/reopen routes. A newly created session receives a renderer-owned OOXML package behind the first-commit command barrier, including registered stylesheet and Office theme parts; exact recovery repairs older blank packages that lack them. Worksheet lifecycle changes are serialized before mutations targeting newly added sheets. Native Error Checking and the 20-cell Watch Window remain renderer-owned read-only inspection/navigation. The 2026-09-08 source-current five-format gate records `ready: true`; later source drift remains fail closed.
-- PPTX's 81-operation Registry covers every retained state-changing producer through its complete
+- XLSX mounts the community `App` directly; permitted renderer files and focused tests are retained, and 124 format-owned operations cover the audited mutation surface plus explicit calculation mode, recalculation, Goal Seek, native workbook themes, workbook structure protection, allow-edit ranges, manual page breaks, selection-derived Defined Names, and staged workbook merging through shared Univer/file-journal and browser save/reopen routes. A newly created session receives a renderer-owned OOXML package behind the first-commit command barrier, including registered stylesheet and Office theme parts; exact recovery repairs older blank packages that lack them. Worksheet lifecycle changes are serialized before mutations targeting newly added sheets. Native Error Checking and the 20-cell Watch Window remain renderer-owned read-only inspection/navigation. The 2026-09-08 source-current five-format gate records `ready: true`; later source drift remains fail closed.
+- PPTX's 84-operation Registry covers every retained state-changing producer through its complete
   browser API, native history, recovery, and package save seam. The source-current native migration
   adds complete background gradients/images/reset/master-graphics visibility, object effects and
   geometry/adjustment handles, text-body direction/autofit/wrap/insets, expanded gradients/strokes,
   RTL paragraphs/tables, and 3D chart kinds. The 2026-09-08 source-current five-format gate records
   `ready: true`; later source drift remains fail closed.
-- PDF's 32-operation Registry covers every retained state-changing producer. Browser PDFium handles
-  native text/image content streams and PDF-lib-safe routes cover threaded comments, annotations,
-  drawings, forms, stamps/signatures, metadata, and pages. Immediate page writes share mounted
-  whole-document Undo/Redo. The 2026-09-07 source-current release evidence is approved.
+- PDF exposes 46 public operations and four internal staged-byte routes. Browser PDFium writes
+  native text and image content, including Bates numbering. PDF-lib preserves attachments, measured
+  lines, AcroForm fields, comments, drawings, stamps, metadata and pages. Immediate page writes
+  share the mounted whole-document Undo/Redo journal. The September release approval covers its
+  recorded source snapshot.
 - All five generated editor mounts have standalone visual smoke coverage and active four-state
   Codex-host pixel matrices. R6-01 adds pinned-source split-view provenance, deterministic
   small/medium/large opens, cold start, interaction, ACK decomposition, and peak-memory evidence.
 - Background or UI-closed editing remains prohibited.
+
+## December 2026 format operations
+
+- DOCX comparison accepts optional `exportRedline: true` in the existing `docx.document.compare`
+  operation. The mounted document is the original. The staged local file is the revised version.
+  The renderer serializes current content, produces tracked changes and uses `export-copy`.
+  The result contains `redlinePath`. Both input files and the active Save binding are preserved.
+  The summary uses the same current unsaved document as export. Picking the comparison input
+  does not register a writable handle. A conflicting file created during an export is preserved;
+  the next export chooses an available name. Ordinary rectangular tables with explicit grid
+  widths support row and column changes in the same comparison, including wording changes
+  in retained cells. The renderer identifies retained columns by width, cell content and
+  order. A whole-column decision adjusts the surviving grid and its widths.
+  Body tables with an unchanged horizontal or vertical merge expose cell wording revisions.
+  Nested body tables expose wording and entire-row revisions in the same review operation.
+  Saving a single decision preserves the remaining native records and untouched cell XML.
+  Matching header/footer variants support text, whole paragraphs, complete fields and
+  embedded pictures. A field can contain nested instructions or span several paragraphs.
+  Reviewing a complete field keeps its boundaries and cached display together.
+  The pane identifies the section and variant and previews changed pictures.
+  Creating or removing a section’s explicit header/footer reference counts as a change even
+  when the inherited content looks identical. The independent DOCX carries native content
+  revisions and a supplementary pending link record. The mounted decision and Undo paths
+  preserve the section relationships. Save materializes the chosen link using ordinary
+  Word section references. LibreOfficeDev drops the supplementary record if it resaves
+  a still-pending copy. [Interoperability verification](../migration/upstream-2026-12-docx.md#节引用与续前节)
+  Header/footer tables expose cell wording and inserted or deleted rows in the same
+  comparison and review operations. Nested cell wording retains the containing grid.
+  A whole column in an ordinary header/footer table has one decision covering its cells
+  and grid width. On an unchanged grid, body and header/footer tables can also represent
+  merged or split cell layouts with native tracked rows. A vertically merged group
+  under the same revision author and date receives one decision for its connected rows.
+  Shared parts have one set of review decisions in the mounted document history.
+  When a review copy is open, `docx.revision.apply_decision` applies to the selected scope,
+  including its paragraph boundaries. The existing Undo/Redo commands restore decisions before Save.
+  The public and staged comparison operations accept `granularity` (`word` by default or
+  `char`), `ignore` (an array containing `case` or `whitespace`), `compareNotes` and
+  `detectMoves` (both default to true). The Review ribbon supplies the same settings.
+  The summary includes `moved`. A moved body paragraph or an unambiguous passage of four
+  or more words has one source and one destination. A current review decision resolves both
+  ends together. A change inside a matched footnote or endnote uses the same review history.
+  Note numbers in the comparison pane follow the references in the body.
+- `pptx.chart.add` and `pptx.chart.update` write chart caches and an embedded Excel
+  workbook from the same data on the existing native history path. A title-only update preserves
+  the original workbook and references. A data edit protects cells outside the chart range.
+  Each entry in `series[].values` may be a number or `null` for a blank chart point.
+  Existing series can reference multiple worksheet areas, scoped names, native table columns
+  and local OFFSET, INDEX or A1-style INDIRECT sources. Use the current point count for table and
+  dynamic references. Edits that change their own target address, change table headers or totals,
+  or overwrite a calculated table column fail before history advances.
+  [Supported inputs and package checks](../migration/upstream-2026-12-pptx.md#内嵌表格与动态图表引用)
+  Edits use workbook point order even when the slide plots sorted dates. Direct ranges with a
+  known final direction can extend into free cells. [Chart reference behavior](../migration/upstream-2026-12-pptx.md#多区域及命名图表数据)
+  The slide-size command accepts
+  1–56 inches per dimension, shared with the portrait/landscape, A3/A4 and custom-size controls.
+  `pptx.document.open_print_dialog` opens the same user-confirmed handout selector with optional
+  layout and page order.
+- Use `pptx.animation.list` with `slideIndex` to read the animation pane in playback order. Optional `offset` and `limit` page through the items. The default page size is 25 and the maximum is 100. Each item includes its zero-based `index`, `objectId`, effect and timing. A motion effect also includes `motionPath`. The result reports `total` and a nullable `nextOffset`.
+- `pptx.animation.set_motion_path` takes `slideIndex`, `index`, `objectId` and `motionPath`. Its optional `expectedPath` must match the current path. Coordinates use fractions of slide width and height. M, L, C and Z, their relative forms, and a final E marker are supported. An unchanged path returns `changed: false` and leaves history intact. A successful edit is one native Undo. [Canvas and file verification](../migration/upstream-2026-12-pptx.md#运动路径手柄)
+- `pptx.narration.get` takes a zero-based `slideIndex` and returns embedded recording IDs, PCM durations in milliseconds, `advanceMs`, `showNarration` and `useTimings`. An absent advance time or unknown audio duration is `null`. `pptx.narration.set` takes `slides` with distinct `slideIndex` values, base64 16-bit PCM WAV `data` and optional `advanceMs` (defaults to the audio duration). A batch accepts up to 100 MiB of decoded audio and creates one native undo step. `pptx.narration.clear` takes `slideIndexes`, keeps timings and other media, and reports `changedSlides`. Microphone recording starts through the Slides UI with browser permission.
+- `pptx.model3d.add_bytes` embeds a GLB 2.0 model and a picture preview. `pptx.model3d.get_rotation` takes `slideIndex` and `objectId` and returns `xDegrees`, `yDegrees` and `zDegrees`. `pptx.model3d.set_rotation` takes the same target and three angles. A changed view updates its rotation and preview in one native undo step. An unchanged view returns `changed: false`. An unreadable target or a failed preview leaves history intact. [GLB, older posters and save behavior](../migration/upstream-2026-12-pptx.md#原生-3d-模型与视图)
+- `pptx.table.set_style` accepts a native `styleId` or a named `styleName` preset. Direct edits allow
+  `firstRow`, `lastRow`, `firstColumn`, `lastColumn`, `bandedRows`, `bandedColumns` and `rtl`.
+  The table Ribbon uses the same history and displays the imported style ID.
+- `xlsx.pivot.add_chart` creates an Excel-recognizable PivotChart. `xlsx.pivot.set_slicer`
+  controls the presence of a field's slicer. Member filters, Undo, Redo and Save operate on the
+  same mounted workbook. Existing x15 timeline parts and their shared cache IDs survive saving.
+  `xlsx.pivot.set_timeline` creates, filters or removes a native timeline on a worksheet PivotTable.
+  Supply `pivotId`, `field` and `enabled`. Use `level` with `startPeriod` and `endPeriod` to select
+  inclusive years (`2025`), quarters (`2025-Q2`), months (`2025-04`) or days (`2025-04-18`).
+  An enabled timeline with only `level` changes how dates are displayed and retains its filter.
+  Omitting the level, both bounds and report connections clears the filter. Existing `startMonth` and `endMonth`
+  inputs continue to select inclusive whole months. The two forms of bounds are mutually exclusive.
+  The Timeline panel and the operation share workbook Undo, save and x15 restoration.
+  Both control operations accept optional `connectedPivotIds`, the complete list of distinct
+  published PivotTable part IDs. A slicer connects worksheet reports sharing one native PivotCache.
+  A timeline connects reports using the same worksheet source, including independent caches. Supply
+  the control's field and any currently connected report as `pivotId` when updating it. A connections-only
+  change preserves the current filter. Detaching a report leaves its last member selection in place.
+  One Undo restores the preceding connections and each affected report's previous filter.
+  The current worksheet context publishes report names and part IDs in `selection.pivots`.
+  Its `selection.pivotControls` lists up to 32 controls. A saved external cube view on the active sheet
+  or tied to one of its reports has `kind: "olap-slicer"` and `readOnly: true`. It reports the stored
+  level, the source and cached member counts, and up to 16 cached members and 16 saved selections.
+  Use `xlsx.pivot.read_olap_slicer` with its `slicerName` (the published `name`) for the full list.
+  `list` accepts `members` (default) or `selections`. `offset` counts entries in that list starting at
+  zero. `limit` defaults to 32 and accepts 1–100. The result gives the list's `count` and `nextOffset`,
+  which is null on the last page. A member's native `index` can skip uncached positions. Reads use the
+  mounted file metadata and leave workbook history and dirty state intact.
+- DOCX `docx.paragraph.set_style` accepts `indentFirstLineChars` in hundredths of a character.
+- `markdown.document.set_source` and `markdown.footnote.insert` use the mounted TipTap
+  transaction/history path. The outline changes the selection. Open, save, recovery and export
+  read the same document, preserving unchanged Markdown source. The optional `highlight` flag
+  in `markdown.text.set_marks` toggles a native `==highlight==` span. The toolbar and
+  `markdown.document.export_docx` export footnotes as native Word notes. Repeated
+  references point at the first note. Ordinary hyperlinked runs write their targets into the Word note part’s relationships. Structured note bodies retain supported lists, quotes, tables, code, equations and pictures. Ambiguous, unused or unresolved labels remain readable.
+- `pdf.document.open_print_dialog` accepts an optional `range` (all, current, or 1-based page
+  ranges such as `1-3,5`). It opens the range selector. The user confirms in the renderer before
+  the browser handles printing. Opening the selector makes no journal entry.
+- `pdf.bookmark.add`, `pdf.bookmark.rename` and `pdf.bookmark.delete` edit the mounted outline.
+  Changes share native Undo/Redo and Save. Existing named and external destinations survive.
+- The existing `pdf.markup.add` operation accepts `squiggly` for a native wavy underline.
+
+For `pdf.drawing.add` and `pdf.drawing.update`, a link drawing has `kind: "link"`, a zero-based source `pageIndex`, a positive-area PDF-space `rect` and exactly one destination. Use `url` for a web, mail or telephone link, or `destPage` for a one-based original document page. A GUI gesture translates the displayed destination into this page identity. Native Save writes the destination as a page reference so a reordered page keeps the link. The drawing ID used by Update follows the existing drawing operation contract.
+
+Markdown's `markdown.text.set_marks` supports code spans combined with other inline marks. The existing selection, native Undo and source-save contract also applies to these combinations.
+
+The PPTX resource requests the host's clipboard-write permission. The selection context menu and
+`pptx.object.copy_as_image` copy the identified objects on one slide as a transparent PNG and
+return its dimensions through MCP. Clipboard output leaves document history untouched.
+`pptx.master.object.add` adds a text box, shape or connector to an identified slide master or
+layout. It shares the master editor's undo and save path.
+
+In Sheets, `xlsx.chart.set_series` accepts optional `plot` (`barChart`, `areaChart` or `lineChart`) and
+`secondaryAxis` per series, matching the Select Data dialog. PivotTable values in
+`xlsx.pivot.add` and `xlsx.pivot.update` accept `showAs`, with `baseField` and `baseItem`
+for modes that require them. The operation manifest lists the supported values.
+
+Large XLSX sessions read cell pages and shared strings when requested. Opening the visible sheet activates its bounded static formula dependencies. UI and `xlsx.range.set_values` edits to a precedent recalculate the visible result through the mounted workbook. `xlsx.history.undo`, `xlsx.history.redo` and `xlsx.document.save` use the same session and revision as other edits. The existing save payload also stores changed scalar results of activated formulas in native cached values. Opening and reading ranges do not create undo entries.
+
+For an existing chart, `xlsx.chart.update` accepts a `series` array of up to 24 patches. Each patch identifies a different existing series by zero-based `index` and supplies `name`, `categories` (numeric X for XY plots), or `values` (Y). A supplied `categoriesRef` or `valuesRef` must accompany its vector. An omitted vector stays as it was. A supplied vector without a reference becomes literal data. The patch shares the chart editor’s native undo and save path. [Mixed-chart examples](../migration/upstream-2026-12-xlsx.md#混合图表的系列与坐标轴)
+
+Use `xlsx.formula.list` with `sheet` and an optional `limit` (1–100, default 32). Each item has an A1 `address` and a `formula` beginning with `=`. Pass the last page's `nextAfter` as `after` to continue in row-major order. The last page returns `nextAfter: null`. Each call observes the current revision, including unsaved values, formulas and structural edits. Reading preserves selection, dirty state and native Undo. [Large workbook evidence](../migration/upstream-2026-12-xlsx.md#大工作簿的动态引用与公式清单)
+
+Use `xlsx.comment.read` with a worksheet name and a single A1 address. An empty or ordinary-note cell returns `thread: null`. A thread reports its root ID, author, date, text and resolved state. Replies retain their own IDs, authors, dates and parent IDs. Pagination defaults to 20 replies and supports a `limit` of 1–50. Pass `nextOffset` back as `offset` for the next page.
+
+`xlsx.comment.add` and `xlsx.comment.reply` take text and an optional local author display name. `xlsx.comment.edit` replaces the text of the given `messageId` in an open thread. `xlsx.comment.set_resolved` takes a `resolved` boolean. `xlsx.comment.remove` deletes the addressed discussion and activates its anchor. These commands share native history with cell edits and the Review pane. The existing `xlsx.note.set` and `xlsx.note.remove` operate on ordinary notes. [Save behavior](../migration/upstream-2026-12-xlsx.md#线程批注)
+
+`xlsx.note.read_picture` reports the file name, image type and displayed dimensions in pixels for the ordinary note at `sheet` and `address`. It returns `picture: null` for a cell without a note image. `xlsx.note.set_picture` stages an absolute local PNG, JPEG or GIF path with the existing 20 MiB image limit. It can create a picture-only note or replace a note's image while retaining the caption. `xlsx.note.remove_picture` clears that fill. Both edits use native worksheet history. [Note picture round trip](../migration/upstream-2026-12-xlsx.md#普通备注中的图片)
+
+`xlsx.cell.read_picture` returns the media type and available description of the rich-value picture in `sheet` and `address`, or a null `picture`. `xlsx.cell.set_picture` stages an absolute local PNG, JPEG or GIF path up to 20 MiB and replaces the cell value. `xlsx.cell.remove_picture` clears that value and retains the style. Both use the mounted worksheet's native undo. [In-cell picture persistence](../migration/upstream-2026-12-xlsx.md#单元格内图片)
+
+The Home table gallery and both table mutations accept styles declared for tables in the open workbook and the 21 Light, 28 Medium and 11 Dark Excel styles. The read-only `xlsx.table.list_styles` query accepts an optional `source` of `workbook` or `builtin` and returns the name and source of each style with a nullable `nextOffset`. Workbook-defined style records and their differential formats are preserved when tables change style. [Table style verification](../migration/upstream-2026-12-xlsx.md#工作簿自定义表格样式)
+
+The Sheets spelling family checks the mounted workbook with its offline en-US dictionary. `xlsx.spelling.check` accepts an optional sheet, offset, limit (1 to 100) and restart flag to clear single-cell dismissals. The result includes findings, total, checkedCells, nextOffset, loadedOnly, truncated, language and enabled. The scan covers up to 5,000 loaded cells containing checkable text. `xlsx.spelling.suggest` returns up to five corrections. `xlsx.spelling.replace` corrects the first exact word at a sheet and address. `xlsx.spelling.replace_all` applies the replacement across the checked cells, optionally scoped to one sheet, as one workbook Undo.
+
+`xlsx.spelling.ignore` accepts a word and either cell scope with a sheet and address or workbook scope. `xlsx.spelling.learn` and `xlsx.spelling.set_enabled` return whether the browser persisted the preference. These settings affect proofing across workbooks. Dismissals and preferences use no document undo entries. [Spelling verification and limits](../migration/upstream-2026-12-xlsx.md#工作簿拼写检查)
+
+Use the existing `xlsx.cell.set_formula` for GROUPBY, PIVOTBY, REGEXTEST, REGEXEXTRACT, REGEXREPLACE and PERCENTOF. Enter the visible Excel formula with its leading equals sign. GROUPBY and PIVOTBY accept a bare aggregate such as SUM. The browser writer encodes the storage function names when saving. [Formula options and evidence](../migration/upstream-2026-12-xlsx.md#分组聚合正则与占比公式)
+
+### PPTX native equations
+
+Use `office_execute` with `pptx.equation.list` to read a zero-based `slideIndex`. Optional `objectId`, `offset` and `limit` narrow the result. The default page size is 25 and the maximum is 100. Each item includes `objectId`, `paragraph`, `run`, `text` and `latex`. Direct grouped text members also include `groupId`. Table items include a zero-based `cell` object with `row` and `column`. A null `latex` indicates an equation the editor can preserve but cannot convert back to editable LaTeX.
+
+`pptx.equation.insert` takes `slideIndex` and `latex`. An optional `target` with `objectId`, `paragraph` and a UTF-16 `offset` selects an insertion point. Pass the item's `groupId` or `cell` when applicable. Without a target the command creates a text box. `pptx.equation.update` takes `slideIndex`, the item's address, and a replacement `latex`. Passing `expectedLatex` checks the current equation before changing it. An unchanged result has `changed: false`. Each accepted change uses the mounted Slides history. [Native package and verification](../migration/upstream-2026-12-pptx.md#原生数学公式)
+
+### Markdown source, outline and page exports
+
+- `markdown.document.get_source { offset?, limit? }` returns `text`, `offset`, `totalLength` and `nextOffset`. It reads the same string as Save, including frontmatter, BOM and line endings. The default page is 8,192 UTF-16 code units and the maximum requested limit is 32,768. Offsets must lie on character boundaries. A single supplementary character may fill two units when the requested limit is one.
+- `markdown.outline.list { offset?, limit? }` returns `items`, `total` and `nextOffset`. Each item has a heading `level`, sidebar `text` and a ProseMirror `pos` immediately before the heading. The default is 25 headings, with a maximum of 100. Both queries use zero-based offsets and return null for the last page. They read unsaved content and leave selection, native history and recovery untouched.
+- `markdown.document.export_png {}` downloads one ZIP containing the current document as numbered A4 PNG pages at 192 DPI. It acknowledges `{ exported: true, fileName, pageCount }` after all pages have been encoded and the download initiated. The toolbar uses the same export. Failed rasterization returns `execution_failed` before the download starts.
+
+### PDF embedded files
+
+Use `pdf.attachment.list` with optional `offset`, `limit` and `includeRemoved`. Each result supplies the catalog key, filename, description, known byte size and pending state. `editable` reports whether the source accepts attachment edits. `pdf.attachment.add` takes an absolute local file path and optional description. The broker stages the bytes for the mounted PDF session. `pdf.attachment.remove`, `pdf.attachment.restore` and `pdf.attachment.export` take the exact catalog key in `name`. Export downloads the file under its embedded filename. Add, remove and restore participate in the document's native history and become permanent on PDF save.
+
+### PDF measurements and Bates numbering
+
+`pdf.measure.add` accepts a zero-based original `pageIndex` and two points, `from` and `to`, in PDF user space. Supply `calibration: { length, unit }` for the reference distance. The mounted editor accounts for the page's physical unit and returns the pending line's `id` and formatted `label`. `pdf.measure.update` takes that ID and new endpoints and keeps the line's original scale unless a replacement calibration is supplied. The session scale lasts until another document opens. Saved lines keep their endpoints and labelled appearance.
+
+`pdf.document.apply_bates` numbers the current visible page order. Supply an optional `prefix`, `start`, `digits`, `fontSize`, RGB `color` in 0–1, and a `position` such as `bottom-right`. The inclusive `firstPage` and `lastPage` are one-based visible positions. Omitting the end uses the last visible page. The response returns `count`. All inserted labels share one undo step and save as searchable page text.
+
+### PDF form design
+
+`pdf.form.list_widgets` accepts an optional original zero-based `pageIndex`, `offset` and `limit` (32 by default, at most 100). It returns `widgets`, `total` and `nextOffset`. A widget has an `id` for the current mount, a field `name`, a page and rectangle in PDF user space. Date, choice, radio and signature widgets include their applicable type information. Refresh IDs after save or reopen.
+
+- `pdf.form.add_field` accepts a page, rectangle, name and kind from `text`, `checkbox`, `radio`, `choice` or `signature`. Date fields use `text` with `dateFormat`. Each radio in a group has the same name and a distinct `exportValue`. New text, check and choice fields accept defaults. The result includes the pending widget ID.
+- `pdf.form.update_field` takes an ID and `changes`. A widget created in the session can change its name and type-specific properties. A saved widget accepts `rect`, `readOnly` and `required`. The flags apply to its whole AcroForm field. `pdf.form.set_widget_rects` moves or resizes a group in one undo step. `pdf.form.remove_field` removes the specified widget, preserving the other members of a group.
+- `pdf.form.set_value` addresses a field by name. The mounted editor validates choice members, read-only status and dates before recording a fill. Dates support `yyyy-mm-dd`, `mm/dd/yyyy`, `dd/mm/yyyy` and `yyyy/mm/dd`. Encrypted documents, XFA forms and completed signatures are protected from field design. [PDF migration details](../migration/upstream-2026-12-pdf.md#交互表单设计)
+
+## Migration-start snapshot operations
+
+Use `office_execute` on the open document and page discovery results through the normal operation catalog. Word comparison writes an independent redline and accepts `compareFields`, `compareTextBoxes` and `compareComments`. Use `docx.revision.list` before `docx.revision.apply_decision` with `scope: "index"`. Re-read the list after a decision or undo.
+
+| Format | Operations and addressing |
+| --- | --- |
+| XLSX | `xlsx.table.set_design` addresses a table by worksheet and name. `xlsx.calculation.data_table` takes a rectangular `tableRange` and one or both input cells in the active sheet. Its outputs are static sampled values. |
+| PPTX | `pptx.smartart.inspect` and `pptx.smartart.edit` take a slide index and live object ID. Use inspected zero-based node paths for structural edits. |
+| Markdown | `markdown.block.copy_link` returns the current block link and writes its marker when necessary. `markdown.view.set_theme` changes a local paper preference. |
+| PDF | `pdf.form.list_widgets` supplies live widget IDs for `pdf.form.arrange_fields` and `pdf.form.duplicate_fields`. `pdf.form.detect_fields` takes an optional zero-based original page index and returns the newly created widget IDs. |
