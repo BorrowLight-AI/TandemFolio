@@ -2,25 +2,25 @@
 
 ## December 8 migration-start feature batch, v0.1.0-beta.6
 
-The source-current capture ran at `2026-12-08T06:54:38.322Z` against fingerprint `1d79fb4d1f6256d658dfef8aae816ce6023fdde4ac69e6b8799364171eb20ed6`. Both `approved` and `ready` are true. The gate independently recomputed the fingerprint. Each format supplied 21 cold mounts, 21 opens for each of the three fixture sizes and 21 interactions. The previous `v0.1.0-beta.5` tag resolves to `c6a58331`, so the root, lockfile, Codex manifest and Antigravity manifest use `0.1.0-beta.6` for this candidate.
+The source-current capture ran at `2026-12-08T08:05:20.002Z` against fingerprint `2142bea8a83de01c06e557b7e101d3d71a1dcf07c07ec4f6ef9abaf7fb883498`. Both `approved` and `ready` are true. The gate independently recomputed the fingerprint. Each format supplied 21 cold mounts, 21 opens for each of the three fixture sizes and 21 interactions. The previous `v0.1.0-beta.5` tag resolves to `c6a58331`, so the root, lockfile, Codex manifest and Antigravity manifest use `0.1.0-beta.6` for this candidate.
 
 | Format | Cold start p95 (ms) | Open small / medium / large p95 (ms) | Interaction p95 (ms) | Split-view difference |
 | --- | ---: | ---: | ---: | ---: |
-| DOCX | 349.557 | 78.6 / 144.2 / 336.6 | 5.6 | 0.8% |
-| Markdown | 276.49 | 14.4 / 72.3 / 536.5 | 2.9 | 1.1% |
-| XLSX | 744.809 | 69.2 / 103.2 / 268.6 | 32.6 | 1.3% |
-| PPTX | 298.953 | 123.6 / 141.6 / 235.8 | 30.7 | 2.0% |
-| PDF | 467.398 | 24.3 / 26.8 / 75.6 | 32.4 | 1.5% |
+| DOCX | 338.747 | 84.5 / 140 / 326.9 | 5.4 | 0.8% |
+| Markdown | 275.324 | 14.2 / 69.1 / 488.2 | 2.8 | 1.1% |
+| XLSX | 742.389 | 72 / 103.5 / 182 | 32.4 | 1.3% |
+| PPTX | 296.324 | 113.6 / 127.5 / 213.9 | 22.9 | 2.0% |
+| PDF | 405.292 | 15.9 / 22 / 73.6 | 33.1 | 1.5% |
 
-The first beta.6 capture recorded a Markdown small-file open p95 of 14.5 ms. After the Word startup fix, the fresh 21-sample run measured a median of 13.4 ms and a p95 of 14.4 ms under the 20 ms ceiling. XLSX bootstrap p95 was 422.3 ms under its 500 ms ceiling. [Raw measurements](release-evidence.json)
+The 21-sample capture measured a Markdown small-file open median of 13.5 ms and a p95 of 14.2 ms against the 20 ms ceiling. XLSX bootstrap p95 was 417.7 ms against the 500 ms ceiling. [Raw measurements](release-evidence.json)
 
 Verification covers native Word review copies, Excel table design and What-If samples, PowerPoint DiagramML, Markdown block references and paper palettes, and PDF AcroForm batches. Full per-format behavior and exclusions are in the [December migration record](../docs/migration/upstream-review-2026-12-03.md#12-月-8-日按迁移开始快照补齐五格式缺口).
 
 `npm run check` passed the pinned-source check, operation manifest, types, 5,743 workspace tests, evidence gate, five resource budgets, stdio MCP smoke and production licenses. The standalone DOCX and PPTX engines and PPTX renderer added 2,409 passing tests. One DOCX round-trip test requires a private sample absent from this checkout. Nine macOS distribution tests and both Antigravity strict-CSP checks passed, including mounting the five packaged editors.
 
-The previous local run passed all 277 packaged Chromium scenarios in 22.3 minutes with one worker and zero retries. Linux CI then exposed a Word startup ordering issue and a chart test that could select the previous workbook. The Word bridge now waits for its initial document. The XLSX test waits for the restored workbook before opening its chart menu. The three affected scenarios and the new queued-load regression passed 20/20 over five fresh runs with retries disabled. Both fixes are covered by the 278-scenario packaged-host suite. [Main CI](../.github/workflows/ci.yml)
+The packaged product passed all 278 Chromium scenarios locally with one worker and zero retries in 22.6 minutes. The Word startup and Excel workbook-selection regressions passed 20/20 over five runs. Linux CI then reproduced two failure modes in the PowerPoint clipboard test. A moving slide could put the backdrop under the recorded click, and a pending clipboard write could leave earlier text in place. The revised test waits for the green object to paint, clicks relative to the slide and waits for the editor to confirm its write. Each controlled timing case passed three times, and the three clipboard scenarios passed 15/15 with retries disabled. [Main CI](../.github/workflows/ci.yml)
 
-The macOS archive checks extracted both formats into paths containing spaces, verified all 118 manifest entries and exercised the check-only installer for both targets. Each extracted host exposed 26 MCP tools and returned `ready: true` along with the expected migrated operation for each format. Both local archives contain the same 119 files, including `checksums.json`. A byte-for-byte comparison found zero AppleDouble entries. The local ZIP SHA-256 is `020e8479eb94aa3c81999cd7c7b847373fd9787bb8796167a8377ea190d1eeed`. The local tar.gz SHA-256 is `eecfe8113cc207cb79bb02bba94b4fa33daa45e83bf53bd14695ce2a4945c17b`. The GitHub tag workflow performs the Windows and macOS release jobs before publication. [Distribution workflow](../docs/distribution.md)
+The macOS archive checks extracted both formats into paths containing spaces, verified all 118 manifest entries and exercised the check-only installer for both targets. Each extracted host exposed 26 MCP tools and returned `ready: true` along with the expected migrated operation for each format. Both local archives contain the same 119 files, including `checksums.json`. A byte-for-byte comparison found zero AppleDouble entries. The local ZIP SHA-256 is `729832381465e0d8f0fe39fe968ab4c9b9e22ff868871d1934ad555754057547`. The local tar.gz SHA-256 is `d88deaf64c09dc56c72269d2a62ba18b2f72ec95939649b2a5cc3196eeacec40`. The GitHub tag workflow performs the Windows and macOS release jobs before publication. [Distribution workflow](../docs/distribution.md)
 
 ## December 2 evidence for v0.1.0-beta.5
 
