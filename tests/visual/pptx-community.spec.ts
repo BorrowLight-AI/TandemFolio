@@ -871,7 +871,8 @@ async function copyAsPng(page: Page, commandId: string, objectIds: string[]) {
 
 async function sampleClipboardPng(page: Page) {
   return page.evaluate(async () => {
-    const item = (await navigator.clipboard.read()).find((i) => i.types.includes('image/png'))!
+    const item = (await navigator.clipboard.read()).find((i) => i.types.includes('image/png'))
+    if (!item) throw new Error('The clipboard has no PNG image.')
     const image = await createImageBitmap(await item.getType('image/png'))
     const canvas = document.createElement('canvas')
     canvas.width = image.width
@@ -992,21 +993,33 @@ test.describe('PPTX selection clipboard', () => {
     page,
   }) => {
     const editor = page.frameLocator('#editor-frame')
-    const bounds = (await editor.locator('.stage-rel').boundingBox())!
-    // Click the green rectangle above the red rectangle at slide position (1.5in, 1.25in).
-    await page.mouse.click(
-      bounds.x + (bounds.width * 1.5) / (40 / 3),
-      bounds.y + (bounds.height * 1.25) / 7.5,
-      { button: 'right' },
-    )
-    await editor.getByRole('button', { name: '复制为图片' }).click()
-    await expect
-      .poll(async () => {
-        const image = await sampleClipboardPng(page)
-        return image.width / image.height
+    await page.evaluate(() => navigator.clipboard.writeText('Existing clipboard text'))
+    const stage = editor.locator('.stage-rel')
+    // This point is inside the green rectangle and outside the overlapping blue rectangle.
+    const point = { x: 1.5 / (40 / 3), y: 1.25 / 7.5 }
+    await expect.poll(() => stage.evaluate((slide, at) => {
+      const slideRect = slide.getBoundingClientRect()
+      const clientX = slideRect.left + slideRect.width * at.x
+      const clientY = slideRect.top + slideRect.height * at.y
+      return [...slide.querySelectorAll('canvas')].some((canvas) => {
+        const layer = canvas.getBoundingClientRect()
+        if (!layer.width || !layer.height) return false
+        const x = Math.floor((clientX - layer.left) * canvas.width / layer.width)
+        const y = Math.floor((clientY - layer.top) * canvas.height / layer.height)
+        const pixel = canvas.getContext('2d')?.getImageData(x, y, 1, 1).data
+        return pixel?.[0] === 0 && pixel[1] === 255 && pixel[2] === 0 && pixel[3] === 255
       })
-      .toBeCloseTo(2, 1)
-    expect((await sampleClipboardPng(page)).center).toEqual([0, 255, 0, 255])
+    }, point)).toBe(true)
+    const bounds = (await stage.boundingBox())!
+    await stage.click({
+      button: 'right',
+      position: { x: bounds.width * point.x, y: bounds.height * point.y },
+    })
+    await editor.getByRole('button', { name: '复制为图片' }).click()
+    await expect(editor.locator('.status-msg')).toContainText('已复制 1 个元素')
+    const image = await sampleClipboardPng(page)
+    expect(image.width / image.height).toBeCloseTo(2, 1)
+    expect(image.center).toEqual([0, 255, 0, 255])
     const body = editor.locator('body')
     await body.press('ControlOrMeta+c')
     await expect
