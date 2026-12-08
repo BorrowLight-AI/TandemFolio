@@ -21885,6 +21885,143 @@
       "context": [
         "document"
       ],
+      "effects": [],
+      "family": "cell",
+      "format": "xlsx",
+      "id": "xlsx.cell.read_picture",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "sheet": {
+            "maxLength": 31,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet",
+          "address"
+        ],
+        "type": "object"
+      },
+      "mutates": false,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "picture": {
+            "additionalProperties": false,
+            "properties": {
+              "mediaType": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "mediaType"
+            ],
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "sheet": {
+            "maxLength": 31,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet",
+          "address",
+          "picture"
+        ],
+        "type": "object"
+      },
+      "risk": "low",
+      "summary": "Read the native picture stored as an Excel cell value.",
+      "undoable": false,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "cell",
+      "format": "xlsx",
+      "id": "xlsx.cell.remove_picture",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "sheet": {
+            "maxLength": 31,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet",
+          "address"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "changed": {
+            "enum": [
+              0,
+              1
+            ],
+            "type": "integer"
+          },
+          "sheet": {
+            "maxLength": 31,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet",
+          "address",
+          "changed"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Clear the picture value of an Excel cell while retaining its formatting.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
       "effects": [
         "document",
         "selection"
@@ -21944,6 +22081,162 @@
       "summary": "Set one explicit formula in an XLSX cell.",
       "undoable": true,
       "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "cell",
+      "format": "xlsx",
+      "id": "xlsx.cell.set_picture",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "path": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          },
+          "sheet": {
+            "maxLength": 31,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet",
+          "address",
+          "path"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "changed": {
+            "enum": [
+              0,
+              1
+            ],
+            "type": "integer"
+          },
+          "sheet": {
+            "maxLength": 31,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet",
+          "address",
+          "changed"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Place a local PNG, JPEG or GIF in the cell, replacing its current value.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "cell",
+      "format": "xlsx",
+      "id": "xlsx.cell.set_picture_staged",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "blobId": {
+            "type": "string"
+          },
+          "data": {
+            "additionalProperties": false,
+            "description": "Hydrated ArrayBuffer supplied by the live-session host bridge.",
+            "properties": {},
+            "required": [],
+            "type": "object"
+          },
+          "name": {
+            "type": "string"
+          },
+          "sheet": {
+            "maxLength": 31,
+            "minLength": 1,
+            "type": "string"
+          },
+          "size": {
+            "maximum": 20971520,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sheet",
+          "address",
+          "blobId",
+          "name",
+          "size",
+          "data"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "changed": {
+            "enum": [
+              0,
+              1
+            ],
+            "type": "integer"
+          },
+          "sheet": {
+            "maxLength": 31,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet",
+          "address",
+          "changed"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Place a hydrated staged picture in the addressed Excel cell.",
+      "undoable": true,
+      "visibility": "internal"
     },
     {
       "atomic": true,
@@ -22238,6 +22531,17 @@
                 "name": {
                   "type": "string"
                 },
+                "plot": {
+                  "enum": [
+                    "barChart",
+                    "areaChart",
+                    "lineChart"
+                  ],
+                  "type": "string"
+                },
+                "secondaryAxis": {
+                  "type": "boolean"
+                },
                 "values": {
                   "items": {
                     "type": "number"
@@ -22373,6 +22677,54 @@
               "left"
             ],
             "type": "string"
+          },
+          "series": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "categories": {
+                  "items": {
+                    "maxLength": 255,
+                    "type": "string"
+                  },
+                  "maxItems": 1000,
+                  "type": "array"
+                },
+                "categoriesRef": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "index": {
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "name": {
+                  "maxLength": 255,
+                  "type": "string"
+                },
+                "values": {
+                  "items": {
+                    "type": "number"
+                  },
+                  "maxItems": 1000,
+                  "type": "array"
+                },
+                "valuesRef": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "index"
+              ],
+              "type": "object"
+            },
+            "maxItems": 24,
+            "minItems": 1,
+            "type": "array"
           },
           "title": {
             "type": "string"
@@ -22775,6 +23127,500 @@
       },
       "risk": "medium",
       "summary": "Set an explicit XLSX column span to a final character width.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "comment",
+      "format": "xlsx",
+      "id": "xlsx.comment.add",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "author": {
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          },
+          "sheet": {
+            "maxLength": 31,
+            "minLength": 1,
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 32767,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet",
+          "address",
+          "text"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "changed": {
+            "enum": [
+              0,
+              1
+            ],
+            "type": "integer"
+          },
+          "sheet": {
+            "maxLength": 31,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet",
+          "address",
+          "changed"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Start a local Excel comment thread on an empty comment or note anchor.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "comment",
+      "format": "xlsx",
+      "id": "xlsx.comment.edit",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "messageId": {
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          },
+          "sheet": {
+            "maxLength": 31,
+            "minLength": 1,
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 32767,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet",
+          "address",
+          "messageId",
+          "text"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "changed": {
+            "enum": [
+              0,
+              1
+            ],
+            "type": "integer"
+          },
+          "sheet": {
+            "maxLength": 31,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet",
+          "address",
+          "changed"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Edit one existing message by its ID, retaining reviewer and date.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [],
+      "family": "comment",
+      "format": "xlsx",
+      "id": "xlsx.comment.read",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "limit": {
+            "maximum": 50,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sheet": {
+            "maxLength": 31,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet",
+          "address"
+        ],
+        "type": "object"
+      },
+      "mutates": false,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "nextOffset": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "sheet": {
+            "maxLength": 31,
+            "minLength": 1,
+            "type": "string"
+          },
+          "thread": {
+            "additionalProperties": false,
+            "properties": {
+              "author": {
+                "type": "string"
+              },
+              "date": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "replies": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "author": {
+                      "type": "string"
+                    },
+                    "date": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "parentId": {
+                      "type": "string"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "author",
+                    "date",
+                    "text",
+                    "parentId"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 50,
+                "type": "array"
+              },
+              "resolved": {
+                "type": "boolean"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "author",
+              "date",
+              "text",
+              "resolved",
+              "replies"
+            ],
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "sheet",
+          "address",
+          "thread",
+          "nextOffset"
+        ],
+        "type": "object"
+      },
+      "risk": "low",
+      "summary": "Read the addressed cell’s threaded discussion and a page of replies in document order.",
+      "undoable": false,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document",
+        "selection"
+      ],
+      "family": "comment",
+      "format": "xlsx",
+      "id": "xlsx.comment.remove",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "sheet": {
+            "maxLength": 31,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet",
+          "address"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "changed": {
+            "enum": [
+              0,
+              1
+            ],
+            "type": "integer"
+          },
+          "sheet": {
+            "maxLength": 31,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet",
+          "address",
+          "changed"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Remove the addressed Excel comment thread with its replies.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "comment",
+      "format": "xlsx",
+      "id": "xlsx.comment.reply",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "author": {
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          },
+          "sheet": {
+            "maxLength": 31,
+            "minLength": 1,
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 32767,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet",
+          "address",
+          "text"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "changed": {
+            "enum": [
+              0,
+              1
+            ],
+            "type": "integer"
+          },
+          "sheet": {
+            "maxLength": 31,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet",
+          "address",
+          "changed"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Append a reply to an open Excel comment thread.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "comment",
+      "format": "xlsx",
+      "id": "xlsx.comment.set_resolved",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "resolved": {
+            "type": "boolean"
+          },
+          "sheet": {
+            "maxLength": 31,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet",
+          "address",
+          "resolved"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "changed": {
+            "enum": [
+              0,
+              1
+            ],
+            "type": "integer"
+          },
+          "sheet": {
+            "maxLength": 31,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet",
+          "address",
+          "changed"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Resolve or reopen the addressed Excel comment thread.",
       "undoable": true,
       "visibility": "agent"
     },
@@ -24170,6 +25016,84 @@
       "context": [
         "document"
       ],
+      "effects": [],
+      "family": "formula",
+      "format": "xlsx",
+      "id": "xlsx.formula.list",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "pattern": "^[A-Z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "limit": {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "sheet": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet"
+        ],
+        "type": "object"
+      },
+      "mutates": false,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "address": {
+                  "type": "string"
+                },
+                "formula": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "address",
+                "formula"
+              ],
+              "type": "object"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          "nextAfter": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sheet": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet",
+          "items",
+          "nextAfter"
+        ],
+        "type": "object"
+      },
+      "risk": "low",
+      "summary": "Read a page of current worksheet formulas in row and column order. Pass nextAfter as after to continue.",
+      "undoable": false,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
       "effects": [
         "document",
         "selection"
@@ -24600,6 +25524,88 @@
       "context": [
         "document"
       ],
+      "effects": [],
+      "family": "note",
+      "format": "xlsx",
+      "id": "xlsx.note.read_picture",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "sheet": {
+            "maxLength": 31,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet",
+          "address"
+        ],
+        "type": "object"
+      },
+      "mutates": false,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "picture": {
+            "additionalProperties": false,
+            "properties": {
+              "heightPx": {
+                "type": "number"
+              },
+              "mediaType": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "widthPx": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "name",
+              "mediaType",
+              "widthPx",
+              "heightPx"
+            ],
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "sheet": {
+            "maxLength": 31,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet",
+          "address",
+          "picture"
+        ],
+        "type": "object"
+      },
+      "risk": "low",
+      "summary": "Read image metadata for the ordinary note at an XLSX cell.",
+      "undoable": false,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
       "effects": [
         "document",
         "selection"
@@ -24649,6 +25655,70 @@
       },
       "risk": "medium",
       "summary": "Remove the note from one explicitly addressed XLSX cell.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "note",
+      "format": "xlsx",
+      "id": "xlsx.note.remove_picture",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "sheet": {
+            "maxLength": 31,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet",
+          "address"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "changed": {
+            "enum": [
+              0,
+              1
+            ],
+            "type": "integer"
+          },
+          "sheet": {
+            "maxLength": 31,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet",
+          "address",
+          "changed"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Remove the picture fill from an ordinary note and retain its text.",
       "undoable": true,
       "visibility": "agent"
     },
@@ -24713,6 +25783,162 @@
       "summary": "Set the note text on one explicitly addressed XLSX cell.",
       "undoable": true,
       "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "note",
+      "format": "xlsx",
+      "id": "xlsx.note.set_picture",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "path": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          },
+          "sheet": {
+            "maxLength": 31,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet",
+          "address",
+          "path"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "changed": {
+            "enum": [
+              0,
+              1
+            ],
+            "type": "integer"
+          },
+          "sheet": {
+            "maxLength": 31,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet",
+          "address",
+          "changed"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Attach a local PNG, JPEG or GIF to the addressed ordinary note.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "note",
+      "format": "xlsx",
+      "id": "xlsx.note.set_picture_staged",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "blobId": {
+            "type": "string"
+          },
+          "data": {
+            "additionalProperties": false,
+            "description": "Hydrated ArrayBuffer supplied by the live-session host bridge.",
+            "properties": {},
+            "required": [],
+            "type": "object"
+          },
+          "name": {
+            "type": "string"
+          },
+          "sheet": {
+            "maxLength": 31,
+            "minLength": 1,
+            "type": "string"
+          },
+          "size": {
+            "maximum": 20971520,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sheet",
+          "address",
+          "blobId",
+          "name",
+          "size",
+          "data"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "changed": {
+            "enum": [
+              0,
+              1
+            ],
+            "type": "integer"
+          },
+          "sheet": {
+            "maxLength": 31,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet",
+          "address",
+          "changed"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Attach a hydrated staged picture to the addressed ordinary note.",
+      "undoable": true,
+      "visibility": "internal"
     },
     {
       "atomic": true,
@@ -24961,8 +26187,18 @@
                     "count",
                     "average",
                     "max",
-                    "min"
+                    "min",
+                    "stdDev",
+                    "stdDevp",
+                    "var",
+                    "varp"
                   ],
+                  "type": "string"
+                },
+                "baseField": {
+                  "type": "string"
+                },
+                "baseItem": {
                   "type": "string"
                 },
                 "field": {
@@ -24979,6 +26215,17 @@
                     "percentOfTotal",
                     "percentOfRow",
                     "percentOfCol",
+                    "percentOfParentRow",
+                    "percentOfParentCol",
+                    "index",
+                    "percentOf",
+                    "percentOfParent",
+                    "difference",
+                    "percentDiff",
+                    "runTotal",
+                    "percentOfRunningTotal",
+                    "rankAscending",
+                    "rankDescending",
                     null
                   ],
                   "type": [
@@ -25122,6 +26369,137 @@
       "visibility": "agent"
     },
     {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [],
+      "family": "pivot",
+      "format": "xlsx",
+      "id": "xlsx.pivot.read_olap_slicer",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "list": {
+            "enum": [
+              "members",
+              "selections"
+            ],
+            "type": "string"
+          },
+          "offset": {
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "slicerName": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "slicerName"
+        ],
+        "type": "object"
+      },
+      "mutates": false,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "caption": {
+                  "type": "string"
+                },
+                "index": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "noData": {
+                  "type": "boolean"
+                },
+                "parents": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "name",
+                "parents"
+              ],
+              "type": "object"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          "level": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "levelCaption": {
+            "type": "string"
+          },
+          "levelName": {
+            "type": "string"
+          },
+          "list": {
+            "enum": [
+              "members",
+              "selections"
+            ],
+            "type": "string"
+          },
+          "nextOffset": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "slicerName": {
+            "type": "string"
+          },
+          "totalMembers": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "slicerName",
+          "list",
+          "level",
+          "levelName",
+          "levelCaption",
+          "totalMembers",
+          "count",
+          "items",
+          "nextOffset"
+        ],
+        "type": "object"
+      },
+      "risk": "low",
+      "summary": "Read one page of locally cached OLAP members or saved selections. Use the slicer name from selection.pivotControls. Offset counts cached entries. The source member index can be sparse.",
+      "undoable": false,
+      "visibility": "agent"
+    },
+    {
       "atomic": false,
       "compatibilityAliases": [],
       "context": [
@@ -25246,6 +26624,236 @@
       "visibility": "agent"
     },
     {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "pivot",
+      "format": "xlsx",
+      "id": "xlsx.pivot.set_slicer",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "connectedPivotIds": {
+            "items": {
+              "maxLength": 255,
+              "pattern": "^xl/pivotTables/[A-Za-z0-9._-]+\\.xml$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "type": "array"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "field": {
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          },
+          "pivotId": {
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "pivotId",
+          "field",
+          "enabled"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "connectedPivotIds": {
+            "items": {
+              "maxLength": 255,
+              "pattern": "^xl/pivotTables/[A-Za-z0-9._-]+\\.xml$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "type": "array"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "field": {
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          },
+          "pivotId": {
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "pivotId",
+          "field",
+          "enabled"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Create or remove a native slicer for a named PivotTable dimension. connectedPivotIds replaces its report connections with reports sharing the same PivotCache.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "pivot",
+      "format": "xlsx",
+      "id": "xlsx.pivot.set_timeline",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "connectedPivotIds": {
+            "items": {
+              "maxLength": 255,
+              "pattern": "^xl/pivotTables/[A-Za-z0-9._-]+\\.xml$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "type": "array"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "endMonth": {
+            "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$",
+            "type": "string"
+          },
+          "endPeriod": {
+            "maxLength": 10,
+            "minLength": 4,
+            "pattern": "^[0-9]{4}(-Q[1-4]|-(0[1-9]|1[0-2])(-[0-9]{2})?)?$",
+            "type": "string"
+          },
+          "field": {
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          },
+          "level": {
+            "enum": [
+              "year",
+              "quarter",
+              "month",
+              "day"
+            ],
+            "type": "string"
+          },
+          "pivotId": {
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          },
+          "startMonth": {
+            "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$",
+            "type": "string"
+          },
+          "startPeriod": {
+            "maxLength": 10,
+            "minLength": 4,
+            "pattern": "^[0-9]{4}(-Q[1-4]|-(0[1-9]|1[0-2])(-[0-9]{2})?)?$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pivotId",
+          "field",
+          "enabled"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "connectedPivotIds": {
+            "items": {
+              "maxLength": 255,
+              "pattern": "^xl/pivotTables/[A-Za-z0-9._-]+\\.xml$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "type": "array"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "endMonth": {
+            "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$",
+            "type": "string"
+          },
+          "endPeriod": {
+            "maxLength": 10,
+            "minLength": 4,
+            "pattern": "^[0-9]{4}(-Q[1-4]|-(0[1-9]|1[0-2])(-[0-9]{2})?)?$",
+            "type": "string"
+          },
+          "field": {
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          },
+          "level": {
+            "enum": [
+              "year",
+              "quarter",
+              "month",
+              "day"
+            ],
+            "type": "string"
+          },
+          "pivotId": {
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          },
+          "startMonth": {
+            "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$",
+            "type": "string"
+          },
+          "startPeriod": {
+            "maxLength": 10,
+            "minLength": 4,
+            "pattern": "^[0-9]{4}(-Q[1-4]|-(0[1-9]|1[0-2])(-[0-9]{2})?)?$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pivotId",
+          "field",
+          "enabled"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Create, connect, zoom, filter, clear or remove a native PivotTable timeline. connectedPivotIds replaces its same-source reports. Select inclusive YYYY, YYYY-Qn, YYYY-MM or YYYY-MM-DD periods. Changing only connections or level keeps the selection. startMonth and endMonth select complete months.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
       "atomic": false,
       "compatibilityAliases": [],
       "context": [
@@ -25300,8 +26908,18 @@
                     "count",
                     "average",
                     "max",
-                    "min"
+                    "min",
+                    "stdDev",
+                    "stdDevp",
+                    "var",
+                    "varp"
                   ],
+                  "type": "string"
+                },
+                "baseField": {
+                  "type": "string"
+                },
+                "baseItem": {
                   "type": "string"
                 },
                 "field": {
@@ -25318,6 +26936,17 @@
                     "percentOfTotal",
                     "percentOfRow",
                     "percentOfCol",
+                    "percentOfParentRow",
+                    "percentOfParentCol",
+                    "index",
+                    "percentOf",
+                    "percentOfParent",
+                    "difference",
+                    "percentDiff",
+                    "runTotal",
+                    "percentOfRunningTotal",
+                    "rankAscending",
+                    "rankDescending",
                     null
                   ],
                   "type": [
@@ -30380,7 +32009,473 @@
       "visibility": "agent"
     },
     {
-      "atomic": false,
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "view"
+      ],
+      "family": "spelling",
+      "format": "xlsx",
+      "id": "xlsx.spelling.check",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "restart": {
+            "type": "boolean"
+          },
+          "sheet": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "mutates": false,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "checkedCells": {
+            "type": "integer"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "findings": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "address": {
+                  "type": "string"
+                },
+                "sheet": {
+                  "type": "string"
+                },
+                "word": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "sheet",
+                "address",
+                "word"
+              ],
+              "type": "object"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          "language": {
+            "type": "string"
+          },
+          "loadedOnly": {
+            "type": "boolean"
+          },
+          "nextOffset": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "total": {
+            "type": "integer"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled",
+          "findings",
+          "total",
+          "checkedCells",
+          "loadedOnly",
+          "truncated",
+          "language",
+          "nextOffset"
+        ],
+        "type": "object"
+      },
+      "risk": "low",
+      "summary": "Check current workbook text with the offline US English dictionary. Set restart to clear individual cell dismissals.",
+      "undoable": false,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "view"
+      ],
+      "family": "spelling",
+      "format": "xlsx",
+      "id": "xlsx.spelling.ignore",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "scope": {
+            "enum": [
+              "cell",
+              "workbook"
+            ],
+            "type": "string"
+          },
+          "sheet": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "word": {
+            "maxLength": 64,
+            "minLength": 2,
+            "type": "string"
+          }
+        },
+        "required": [
+          "word",
+          "scope"
+        ],
+        "type": "object"
+      },
+      "mutates": false,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "scope": {
+            "enum": [
+              "cell",
+              "workbook"
+            ],
+            "type": "string"
+          },
+          "word": {
+            "maxLength": 64,
+            "minLength": 2,
+            "type": "string"
+          }
+        },
+        "required": [
+          "word",
+          "scope"
+        ],
+        "type": "object"
+      },
+      "risk": "low",
+      "summary": "Dismiss a word in one cell until rechecking, or throughout the currently open workbook.",
+      "undoable": false,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "view",
+        "persistence"
+      ],
+      "family": "spelling",
+      "format": "xlsx",
+      "id": "xlsx.spelling.learn",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "word": {
+            "maxLength": 64,
+            "minLength": 2,
+            "type": "string"
+          }
+        },
+        "required": [
+          "word"
+        ],
+        "type": "object"
+      },
+      "mutates": false,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "persisted": {
+            "type": "boolean"
+          },
+          "word": {
+            "maxLength": 64,
+            "minLength": 2,
+            "type": "string"
+          }
+        },
+        "required": [
+          "word",
+          "persisted"
+        ],
+        "type": "object"
+      },
+      "risk": "low",
+      "summary": "Add a word to the browser’s local spelling dictionary for future workbooks.",
+      "undoable": false,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "spelling",
+      "format": "xlsx",
+      "id": "xlsx.spelling.replace",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "replacement": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "sheet": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "word": {
+            "maxLength": 64,
+            "minLength": 2,
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet",
+          "address",
+          "word",
+          "replacement"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "replacement": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "sheet": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "word": {
+            "maxLength": 64,
+            "minLength": 2,
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet",
+          "address",
+          "word",
+          "replacement"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Correct the first matching word in a text cell, preserving its formatting and native Undo.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "spelling",
+      "format": "xlsx",
+      "id": "xlsx.spelling.replace_all",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "replacement": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "sheet": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "word": {
+            "maxLength": 64,
+            "minLength": 2,
+            "type": "string"
+          }
+        },
+        "required": [
+          "word",
+          "replacement"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "changedCells": {
+            "type": "integer"
+          },
+          "checkedCells": {
+            "type": "integer"
+          },
+          "loadedOnly": {
+            "type": "boolean"
+          },
+          "occurrences": {
+            "type": "integer"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "changedCells",
+          "occurrences",
+          "checkedCells",
+          "loadedOnly",
+          "truncated"
+        ],
+        "type": "object"
+      },
+      "risk": "high",
+      "summary": "Correct every occurrence of a word in the checked workbook text, optionally within one sheet, as one native Undo.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "view",
+        "persistence"
+      ],
+      "family": "spelling",
+      "format": "xlsx",
+      "id": "xlsx.spelling.set_enabled",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "type": "object"
+      },
+      "mutates": false,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "persisted": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled",
+          "persisted"
+        ],
+        "type": "object"
+      },
+      "risk": "low",
+      "summary": "Turn worksheet proofing and spelling in comment fields on or off for this browser.",
+      "undoable": false,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [],
+      "family": "spelling",
+      "format": "xlsx",
+      "id": "xlsx.spelling.suggest",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "word": {
+            "maxLength": 64,
+            "minLength": 2,
+            "type": "string"
+          }
+        },
+        "required": [
+          "word"
+        ],
+        "type": "object"
+      },
+      "mutates": false,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "suggestions": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 5,
+            "type": "array"
+          }
+        },
+        "required": [
+          "suggestions"
+        ],
+        "type": "object"
+      },
+      "risk": "low",
+      "summary": "Suggest up to five offline US English corrections for one spelling.",
+      "undoable": false,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
       "compatibilityAliases": [],
       "context": [
         "document"
@@ -30402,14 +32497,8 @@
             "type": "string"
           },
           "style": {
-            "enum": [
-              "TableStyleLight1",
-              "TableStyleLight9",
-              "TableStyleMedium2",
-              "TableStyleMedium4",
-              "TableStyleMedium7",
-              "TableStyleDark2"
-            ],
+            "maxLength": 255,
+            "minLength": 1,
             "type": "string"
           }
         },
@@ -30434,14 +32523,8 @@
             "type": "string"
           },
           "style": {
-            "enum": [
-              "TableStyleLight1",
-              "TableStyleLight9",
-              "TableStyleMedium2",
-              "TableStyleMedium4",
-              "TableStyleMedium7",
-              "TableStyleDark2"
-            ],
+            "maxLength": 255,
+            "minLength": 1,
             "type": "string"
           }
         },
@@ -30455,7 +32538,7 @@
       },
       "risk": "high",
       "summary": "Create a styled XLSX table over an explicit range.",
-      "undoable": false,
+      "undoable": true,
       "visibility": "agent"
     },
     {
@@ -30804,6 +32887,234 @@
       },
       "risk": "high",
       "summary": "Insert blank data rows into a session-created XLSX table.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [],
+      "family": "table",
+      "format": "xlsx",
+      "id": "xlsx.table.list_styles",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "source": {
+            "enum": [
+              "builtin",
+              "workbook"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "mutates": false,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "nextOffset": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "styles": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "source": {
+                  "enum": [
+                    "builtin",
+                    "workbook"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "source"
+              ],
+              "type": "object"
+            },
+            "maxItems": 100,
+            "type": "array"
+          }
+        },
+        "required": [
+          "styles",
+          "nextOffset"
+        ],
+        "type": "object"
+      },
+      "risk": "low",
+      "summary": "List built-in Excel table styles and the styles defined in the open workbook.",
+      "undoable": false,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "table",
+      "format": "xlsx",
+      "id": "xlsx.table.set_design",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "bandedColumns": {
+            "type": "boolean"
+          },
+          "bandedRows": {
+            "type": "boolean"
+          },
+          "filterButton": {
+            "type": "boolean"
+          },
+          "firstColumn": {
+            "type": "boolean"
+          },
+          "headerRow": {
+            "type": "boolean"
+          },
+          "lastColumn": {
+            "type": "boolean"
+          },
+          "name": {
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          },
+          "range": {
+            "maxLength": 25,
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}:[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "sheet": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "table": {
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          },
+          "totalsRow": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "sheet",
+          "table"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "changed": {
+            "type": "boolean"
+          },
+          "range": {
+            "type": "string"
+          },
+          "table": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "table",
+          "range",
+          "changed"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Rename or resize an imported Excel table and set its header, totals, filter and style options.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "table",
+      "format": "xlsx",
+      "id": "xlsx.table.set_style",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "sheet": {
+            "type": "string"
+          },
+          "style": {
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          },
+          "table": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet",
+          "table",
+          "style"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "sheet": {
+            "type": "string"
+          },
+          "style": {
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          },
+          "table": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sheet",
+          "table",
+          "style"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Apply a built-in or workbook-defined style to an existing named Excel table.",
       "undoable": true,
       "visibility": "agent"
     },

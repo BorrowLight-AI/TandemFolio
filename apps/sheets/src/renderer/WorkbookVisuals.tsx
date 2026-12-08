@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for chart axes in the mounted workbook.
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { BooleanNumber, numfmt } from '@univerjs/core'
@@ -10,15 +11,19 @@ import {
   chartCategoryFormat,
   chartSupportsDataLabels,
   formatCategoryLabel,
+  usesComboSeries,
   scatterAxisBounds,
   splitSheetRef,
   valueAxisScale,
 } from '../domain/chart-visual'
 import { parseAddress } from '../domain/cell-address'
+import { isCategoryComboPlot } from '../domain/chart-plots'
 import { t } from './i18n/locale'
 import { ColorDropdown } from './ColorDropdown'
 import { oleCaption, oleFrameStyle, oleRenderKind } from './ole-visual'
 import { VisualDeleteButton } from './VisualDeleteButton'
+import { cellPicture } from './cell-pictures'
+import type { WorkbookCellPicture } from '../shared/desktop-api'
 import { shouldShowVisualDeleteButton } from './visual-delete-button'
 import type { WorkbookChartEdit, WorkbookFile, WorkbookVisualObject } from '../shared/desktop-api'
 
@@ -220,6 +225,35 @@ export interface SparklineGroupState {
   readonly color?: string | undefined
   readonly negativeColor?: string | undefined
   readonly cells: readonly { readonly cell: string; readonly sourceRef: string }[]
+}
+
+/** Only mount pictures inside the visible grid. The cell retains ownership during selection and undo. */
+export function installCellPictures(runtime: UniverRuntime, sessionId: string, sheetId: string): Disposable[] {
+  const worksheet = runtime.univerAPI.getActiveWorkbook()?.getSheetBySheetId(sheetId)
+  if (!worksheet) return []
+  const visible = worksheet.getVisibleRange()
+  if (!visible) return []
+  const result: Disposable[] = []
+  const sheet = worksheet.getSheet()
+  for (let row = visible.startRow; row <= visible.endRow; row++) {
+    for (let col = visible.startColumn; col <= visible.endColumn; col++) {
+      const picture = cellPicture(sheet.getCellRaw(row, col))
+      if (!picture) continue
+      const key = `cell-picture-${sessionId}-${sheetId}-${row}-${col}`
+      result.push(runtime.univerAPI.registerComponent(key, () => <CellPicture sessionId={sessionId} picture={picture} />))
+      const range = worksheet.getCellMergeData(row, col) ?? worksheet.getRange(row, col, 1, 1)
+      const float = worksheet.addFloatDomToRange(range, { componentKey: key, allowTransform: false, eventPassThrough: true }, {}, key)
+      if (float) result.push(float)
+    }
+  }
+  return result
+}
+
+function CellPicture({ sessionId, picture }: { sessionId: string; picture: WorkbookCellPicture }) {
+  const id = picture.kind === 'part' ? 'cell-picture:' + picture.vm : ''
+  const media = useWorkbookMediaUrl(picture.kind === 'part' ? sessionId : undefined, id)
+  const url = picture.kind === 'inline' ? 'data:' + picture.mediaType + ';base64,' + picture.base64 : media.source
+  return <div className="xlsx-cell-image">{url && <img src={url} alt={picture.name ?? ''} />}</div>
 }
 
 const MAX_SPARKLINES_PER_SHEET = 200
@@ -1161,10 +1195,45 @@ function withChartEdit(chart: ChartMetadata, edit: ChartEditData | undefined): C
   return applyChartStateEdit(chart, edit) as ChartMetadata
 }
 
-/// A chart converts only when it has exactly one supported plot type.
+/// A chart converts when it is one supported plot type, or a bar+line combo
+/// ('combo' — converting collapses the whole chart onto the target family).
 /// Single-plot column/bar/line/area/pie/doughnut charts convert; everything
-/// else (scatter, combos, 3D) fails closed at save time — reject up front.
+/// else (scatter, radar, richer combos, 3D) fails closed at save time —
+/// reject up front.
+export function comboLineIndices(
+  seriesList: readonly { readonly plot?: string | undefined }[],
+): Set<number> {
+  if (seriesList.every((series) => series.plot === undefined)) {
+    return new Set(seriesList.length > 1 ? [seriesList.length - 1] : [])
+  }
+  return new Set(
+    seriesList.flatMap((series, index) => (series.plot === 'lineChart' ? [index] : [])),
+  )
+}
+
+export function comboBarIndices(
+  seriesList: readonly unknown[],
+  lineIndices: ReadonlySet<number>,
+): number[] {
+  return seriesList.flatMap((_, index) => (lineIndices.has(index) ? [] : [index]))
+}
+
+/// Excel often caches the category list on the first plot group only, so a
+/// line-first combo must not read categories from the first bar series.
+export function comboCategorySeries<
+  T extends { readonly categories: readonly unknown[]; readonly values: readonly unknown[] },
+>(seriesList: readonly T[]): T | undefined {
+  return (
+    seriesList.find((series) => series.categories.length > 0) ??
+    seriesList.reduce<T | undefined>(
+      (best, series) => (best && best.values.length >= series.values.length ? best : series),
+      undefined,
+    )
+  )
+}
+
 export function convertibleType(chart: ChartMetadata): string | null {
+  if (usesComboSeries(chart)) return 'combo'
   if (chart.chartTypes.length !== 1) return null
   const only = chart.chartTypes[0]
   if (only === 'lineChart') return 'line'
@@ -1328,10 +1397,13 @@ function ChartVisual({
   const types = chart.chartTypes
   const isDoughnut = types.includes('doughnutChart')
   const isPie = types.includes('pieChart') || isDoughnut
-  const isScatter = types.includes('scatterChart')
-  const isCombo = types.includes('barChart') && types.includes('lineChart')
-  const isArea = types.includes('areaChart') && !types.includes('barChart')
-  const isLine = types.includes('lineChart') && !types.includes('barChart')
+  const mixedXY = types.includes('scatterChart') && types.some(isCategoryComboPlot) &&
+    chart.barDirection !== 'bar' && types.every(type => type === 'scatterChart' || isCategoryComboPlot(type))
+  const isScatter = types.includes('scatterChart') && !mixedXY
+  const isCombo = usesComboSeries(chart) || mixedXY
+  const lineIndices = isCombo ? comboLineIndices(populated) : new Set<number>()
+  const isArea = types.includes('areaChart') && !isCombo && !types.includes('barChart')
+  const isLine = types.includes('lineChart') && !isCombo && !types.includes('barChart')
   const isRadar = types.includes('radarChart') && !types.includes('barChart')
   const categoryFormat = chartCategoryFormat(chart)
   const canEdit = chartEditing !== undefined
@@ -1455,11 +1527,10 @@ function ChartVisual({
           />
         ) : (
           <BarChart
-            seriesList={isCombo && populated.length > 1 ? populated.slice(0, -1) : populated}
-            isHorizontal={chart.barDirection === 'bar'}
-            lineSeries={
-              isCombo && populated.length > 1 ? populated[populated.length - 1] : undefined
-            }
+            allSeries={populated}
+            lineIndices={lineIndices}
+            isCombo={isCombo}
+            isHorizontal={chart.barDirection === 'bar' && !isCombo}
             axisTitles={chart.axisTitles}
             dataLabels={chart.dataLabels}
             dataLabelPosition={chart.dataLabelPosition}
@@ -1480,7 +1551,7 @@ function ChartVisual({
             <SeriesLegend
               seriesList={populated}
               lineSwatches={legendUsesLineSwatches(types)}
-              lineSwatchFrom={isCombo && populated.length > 1 ? populated.length - 1 : undefined}
+              lineIndices={lineIndices}
               selected={selectedEl?.kind === 'legend'}
               onSelect={
                 selectElement
@@ -1737,6 +1808,7 @@ function ChartEditor({
             value={chartType}
             onChange={(event) => setChartType(event.target.value)}
           >
+            {convertible === 'combo' && <option value="combo" disabled>{t('appChartCombo')}</option>}
             {CHART_TYPE_OPTIONS.map((option) => (
               <option key={option.value} value={option.value}>
                 {t(option.labelKey)}
@@ -1841,13 +1913,13 @@ function SeriesLegend({
   selected,
   onSelect,
   lineSwatches = false,
-  lineSwatchFrom,
+  lineIndices,
 }: {
   readonly seriesList: readonly ChartSeries[]
   readonly selected?: boolean | undefined
   readonly onSelect?: ((event: React.MouseEvent) => void) | undefined
   readonly lineSwatches?: boolean | undefined
-  readonly lineSwatchFrom?: number | undefined
+  readonly lineIndices?: ReadonlySet<number> | undefined
 }): React.JSX.Element {
   return (
     <div className={`chart-legend${selected ? ' chart-el-selected' : ''}`} onClick={onSelect}>
@@ -1858,7 +1930,7 @@ function SeriesLegend({
               background: legendSwatchColor(
                 series,
                 index,
-                lineSwatches || (lineSwatchFrom !== undefined && index >= lineSwatchFrom),
+                lineSwatches || lineIndices?.has(index) === true,
               ),
             }}
           />
@@ -1871,8 +1943,9 @@ function SeriesLegend({
 }
 
 function BarChart({
-  seriesList,
-  lineSeries,
+  allSeries,
+  lineIndices,
+  isCombo,
   isHorizontal,
   axisTitles,
   dataLabels,
@@ -1887,8 +1960,9 @@ function BarChart({
   onElement,
   selectedEl,
 }: {
-  readonly seriesList: readonly ChartSeries[]
-  readonly lineSeries?: ChartSeries | undefined
+  readonly allSeries: readonly ChartSeries[]
+  readonly lineIndices: ReadonlySet<number>
+  readonly isCombo: boolean
   readonly isHorizontal: boolean
   readonly axisTitles?: ChartAxisTitles
   readonly dataLabels?: ChartDataLabels
@@ -1901,13 +1975,27 @@ function BarChart({
   readonly categoryFormat?: string | undefined
   readonly dispBlanksAs?: ChartMetadata['dispBlanksAs']
 } & ChartElementProps): React.JSX.Element {
-  const primary = seriesList[0]
+  const barIndices = comboBarIndices(allSeries, lineIndices).filter(index => {
+    const plot = allSeries[index]?.plot
+    return !isCombo || plot === undefined || plot === 'barChart'
+  })
+  const seriesList = barIndices.map(index => allSeries[index]!)
+  const categorySeries = allSeries.filter(series => series.plot !== 'scatterChart')
+  const primary = isCombo ? comboCategorySeries(categorySeries) : allSeries[0]
+  const xySeries = allSeries.flatMap((series, index) =>
+    series.plot === 'scatterChart' ? [{ series, index, xValues: scatterXValues(series) }] : [])
+  const xyBounds = scatterAxisBounds(xySeries.flatMap(entry => entry.xValues))
+  const carriesSecondary = (series: ChartSeries, index: number) =>
+    isCombo && (series.secondaryAxis ?? (series.plot === undefined && lineIndices.has(index)))
+  const left = allSeries.filter((series, index) => !carriesSecondary(series, index))
+  const right = allSeries.filter(carriesSecondary)
+  const rightBounds = axisBounds(Math.max(0,...right.flatMap(series => series.values)), undefined, right)
   if (!primary) return <div className="xlsx-visual-error">{t('appChartCacheEmpty')}</div>
   const categories = primary.categories.map((value) => formatCategoryLabel(value, categoryFormat))
-  const visibleCount = Math.min(primary.values.length, 20)
+  const visibleCount = Math.min(20, Math.max(1, ...categorySeries.map(series => series.values.length)))
   const isStacked =
-    (grouping === 'stacked' || grouping === 'percentStacked') && seriesList.length > 1
-  const isPercent = grouping === 'percentStacked' && seriesList.length > 1
+    !isCombo && (grouping === 'stacked' || grouping === 'percentStacked') && seriesList.length > 1
+  const isPercent = !isCombo && grouping === 'percentStacked' && seriesList.length > 1
   const categoryTotal = (index: number): number =>
     seriesList.reduce((sum, series) => sum + Math.max(0, series.values[index] ?? 0), 0)
   const bounds = isPercent
@@ -1915,11 +2003,13 @@ function BarChart({
     : axisBounds(
         isStacked
           ? Math.max(...Array.from({ length: visibleCount }, (_, index) => categoryTotal(index)), 0)
-          : Math.max(...seriesList.flatMap((series) => [...series.values]), 0),
+          : Math.max(...left.flatMap(series => series.values),0),
         valueAxis,
+        isStacked ? [] : left,
       )
   const span = bounds.max - bounds.min
   const norm = (value: number): number => Math.max(0, Math.min(1, (value - bounds.min) / span))
+  const zero = norm(0)
   // Stacked segments share the category slot; each value scales against the
   // axis maximum (percentStacked normalizes per category first).
   const segment = (seriesIndex: number, index: number): number => {
@@ -1980,14 +2070,14 @@ function BarChart({
                 const share = isStacked
                   ? segment(seriesIndex, index)
                   : norm(series.values[index] ?? bounds.min)
-                const x = 158 + (isStacked ? cursor * 390 : 0)
+                const x = 158 + (isStacked ? cursor : Math.min(zero, share)) * 390
                 if (isStacked) cursor += share
                 return (
                   <rect
                     key={seriesIndex}
                     x={x}
                     y={groupTop(index) + (isStacked ? 0 : barHeight * seriesIndex)}
-                    width={share * 390}
+                    width={(isStacked ? share : Math.abs(share - zero)) * 390}
                     height={barHeight}
                     fill={seriesColor(series, seriesIndex)}
                     {...barStroke(seriesIndex, index)}
@@ -1998,15 +2088,17 @@ function BarChart({
               {dataLabels === 'value' &&
                 !isStacked &&
                 (() => {
-                  const width = norm(primary.values[index] ?? bounds.min) * 390
+                  const end = norm(primary.values[index] ?? 0) * 390
+                  const start = zero * 390
+                  const direction = end < start ? -1 : 1
                   const inside =
                     dataLabelPosition === 'center' || dataLabelPosition === 'inside-end'
                   const x =
                     dataLabelPosition === 'center'
-                      ? 158 + width / 2
+                      ? 158 + (start + end) / 2
                       : dataLabelPosition === 'inside-end'
-                        ? 154 + width
-                        : 164 + width
+                        ? 158 + end - direction * 4
+                        : 158 + end + direction * 6
                   return (
                     <text
                       x={x}
@@ -2014,7 +2106,7 @@ function BarChart({
                       textAnchor={
                         dataLabelPosition === 'center'
                           ? 'middle'
-                          : dataLabelPosition === 'inside-end'
+                          : (dataLabelPosition === 'inside-end') === (direction > 0)
                             ? 'end'
                             : 'start'
                       }
@@ -2042,22 +2134,18 @@ function BarChart({
   const tickStride = categoryTickStride(categories, visibleCount, columnWidth)
   const barWidth = Math.max(
     2,
-    isStacked ? columnWidth / (1 + gap) : columnWidth / (seriesList.length + gap),
+    isStacked ? columnWidth / (1 + gap) : columnWidth / (Math.max(1, seriesList.length) + gap),
   )
   const groupWidth = barWidth * (isStacked ? 1 : seriesList.length)
   const groupLeft = (index: number): number =>
     62 + columnWidth * index + (columnWidth - groupWidth) / 2
-  const lineMaximum = lineSeries ? niceAxisMaximum(Math.max(...lineSeries.values, 0)) : 1
-  const comboStroke = lineSeries ? lineStroke(lineSeries, seriesList.length) : null
-  const comboSegments = lineSeries
-    ? lineSegments(
-        Math.min(lineSeries.values.length, visibleCount),
-        lineSeries.blanks,
-        dispBlanksAs,
-      )
-    : []
+  const categoryX = (index: number) => 62 + columnWidth * (index + 0.5)
+  const scaleValue = (value: number, secondary: boolean): number => {
+    if (!secondary) return norm(value)
+    return Math.min(1,Math.max(0,(value-rightBounds.min)/(rightBounds.max-rightBounds.min)))
+  }
   const showValueLabels =
-    !isStacked &&
+    !isCombo && !isStacked &&
     (dataLabels === 'value' ||
       (dataLabels === undefined && visibleCount <= 12 && seriesList.length === 1))
   return (
@@ -2070,16 +2158,34 @@ function BarChart({
         showGridlines={gridlines !== false}
         onSelect={selectValueAxis}
       />
+      {allSeries.map((series, index) => {
+        if (series.plot !== 'areaChart') return null
+        const secondary = carriesSecondary(series, index)
+        const y = (value: number) => 280 - 240 * scaleValue(value, secondary)
+        const segments = lineSegments(Math.min(visibleCount, series.values.length), series.blanks, dispBlanksAs)
+        return segments.map((points, part) => (
+          <polygon key={`area-${index}-${part}`} data-series-index={index}
+            points={[`${categoryX(points[0]!)},${y(0)}`,
+              ...points.map(at => `${categoryX(at)},${y(series.values[at]!)}`),
+              `${categoryX(points[points.length - 1]!)},${y(0)}`].join(' ')}
+            fill={seriesColor(series, index)} opacity="0.45"
+            stroke={selectedEl?.kind === 'series' && selectedEl.seriesIndex === index ? '#107C41' : undefined}
+            onClick={onElement ? event => { event.stopPropagation(); onElement({ kind: 'series', seriesIndex: index }) } : undefined} />
+        ))
+      })}
       {Array.from({ length: visibleCount }, (_, index) => {
         let cursor = 0
         return (
           <g key={`${categories[index] ?? index}-${index}`}>
             {seriesList.map((series, seriesIndex) => {
+              const originalIndex = barIndices[seriesIndex]!
+              const secondary = carriesSecondary(series, originalIndex)
+              const barZero = secondary ? scaleValue(0,true) : zero
               const share = isStacked
                 ? segment(seriesIndex, index)
-                : norm(series.values[index] ?? bounds.min)
-              const height = share * 240
-              const y = 280 - (isStacked ? (cursor + share) * 240 : height)
+                : scaleValue(series.values[index] ?? 0,secondary)
+              const height = (isStacked ? share : Math.abs(share - barZero)) * 240
+              const y = 280 - (isStacked ? cursor + share : Math.max(share, barZero)) * 240
               if (isStacked) cursor += share
               return (
                 <rect
@@ -2088,22 +2194,23 @@ function BarChart({
                   y={y}
                   width={barWidth}
                   height={height}
-                  fill={seriesColor(series, seriesIndex)}
-                  {...barStroke(seriesIndex, index)}
-                  onClick={pickBar ? (event) => pickBar(event, seriesIndex, index) : undefined}
+                  fill={seriesColor(series, originalIndex)}
+                  {...barStroke(originalIndex, index)}
+                  onClick={pickBar ? (event) => pickBar(event, originalIndex, index) : undefined}
                 />
               )
             })}
             {showValueLabels &&
               (() => {
-                const share = norm(primary.values[index] ?? bounds.min)
+                const share = norm(primary.values[index] ?? 0)
+                const direction = share < zero ? -1 : 1
                 const inside = dataLabelPosition === 'center' || dataLabelPosition === 'inside-end'
                 const y =
                   dataLabelPosition === 'center'
-                    ? 283 - share * 120
+                    ? 283 - (share + zero) * 120
                     : dataLabelPosition === 'inside-end'
-                      ? 292 - share * 240
-                      : 272 - share * 240
+                      ? 280 - share * 240 + direction * 12
+                      : 280 - share * 240 - direction * 8
                 return (
                   <text
                     x={groupLeft(index) + groupWidth / 2}
@@ -2144,35 +2251,35 @@ function BarChart({
             />
           ) : null,
         )}
-      {lineSeries &&
-        comboStroke !== null &&
-        comboSegments.map((indices, segmentIndex) => (
-          <polyline
-            key={`combo-line-${segmentIndex}`}
-            points={indices
-              .map(
-                (index) =>
-                  `${groupLeft(index) + groupWidth / 2},${280 - ((lineSeries.values[index] ?? 0) / lineMaximum) * 230}`,
-              )
-              .join(' ')}
-            fill="none"
-            stroke={comboStroke}
-            strokeWidth="3"
-          />
-        ))}
-      {lineSeries &&
-        [0, 0.5, 1].map((fraction) => (
-          <text
-            key={fraction}
-            x="596"
-            y={284 - fraction * 230}
-            textAnchor="end"
-            className="axis-label"
-            fill={comboStroke ?? seriesColor(lineSeries, seriesList.length)}
-          >
-            {formatAxisValue(fraction * lineMaximum, lineSeries.numberFormat)}
-          </text>
-        ))}
+      {[...lineIndices].map(seriesIndex => {
+        const series = allSeries[seriesIndex]!
+        const stroke = lineStroke(series,seriesIndex)
+        if (!stroke) return null
+        const segments = lineSegments(Math.min(series.values.length, visibleCount),series.blanks,dispBlanksAs)
+        const secondary = carriesSecondary(series,seriesIndex)
+        return segments.map((points,i) => (
+          <polyline key={`line-${seriesIndex}-${i}`} data-series-index={seriesIndex}
+            points={points.map(at => `${categoryX(at)},${280-scaleValue(series.values[at] ?? 0,secondary)*240}`).join(' ')}
+            fill="none" stroke={stroke} strokeWidth={selectedEl?.kind === 'series' && selectedEl.seriesIndex===seriesIndex ? 4 : 3}
+            onClick={onElement ? event => {event.stopPropagation();onElement({kind:'series',seriesIndex})} : undefined} />
+        ))
+      })}
+      {right.length > 0 && rightBounds.ticks.map(value => (
+        <text key={value} x="597" y={284 - scaleValue(value,true)*240} textAnchor="end" className="axis-label">
+          {formatAxisValue(value, right[0]?.numberFormat)}
+        </text>
+      ))}
+      {xySeries.map(({ series, index, xValues }) => (
+        <g key={index} data-series-index={index}>
+          {series.values.map((value, point) => series.blanks?.includes(point) ? null : (
+            <circle key={point}
+              cx={62 + 480 * ((xValues[point]! - xyBounds.min) / (xyBounds.max - xyBounds.min))}
+              cy={280 - 240 * scaleValue(value, carriesSecondary(series, index))}
+              r={isSelectedPoint(selectedEl, index, point) ? 6 : 4} fill={seriesColor(series, index)}
+              onClick={pickBar ? event => pickBar(event, index, point) : undefined} />
+          ))}
+        </g>
+      ))}
       <TruncationNote shown={visibleCount} total={primary.values.length} />
       <AxisTitleTexts bottom={axisTitles?.category} left={axisTitles?.value} />
     </svg>
@@ -2475,8 +2582,13 @@ type ChartValueAxis = ChartMetadata['valueAxis']
 function axisBounds(
   dataMax: number,
   valueAxis: ChartValueAxis,
+  plottedSeries: readonly ChartSeries[],
 ): { min: number; max: number; ticks: number[] } {
-  return valueAxisScale(dataMax, valueAxis)
+  let minimum = 0
+  for (const series of plottedSeries) {
+    for (const value of series.values) if (Number.isFinite(value) && value < minimum) minimum = value
+  }
+  return valueAxisScale(dataMax, valueAxis, minimum)
 }
 
 function LineChart({
@@ -2532,6 +2644,7 @@ function LineChart({
           ? Math.max(...(stackTotals[stackTotals.length - 1] ?? [0]), 0)
           : Math.max(...seriesList.flatMap((series) => [...series.values]), 0),
         isStacked ? undefined : valueAxis,
+        isStacked ? [] : seriesList,
       )
   const span = bounds.max - bounds.min
   const categories = primary.categories.map((value) => formatCategoryLabel(value, categoryFormat))
@@ -2685,6 +2798,7 @@ function AreaChart({
           ? Math.max(...(stackBounds[stackBounds.length - 1] ?? [0]), 0)
           : Math.max(...seriesList.flatMap((series) => [...series.values]), 0),
         isStacked ? undefined : valueAxis,
+        isStacked ? [] : seriesList,
       )
   const axisSpan = bounds.max - bounds.min
   const stackY = (raw: number, index: number): number =>
@@ -2899,6 +3013,14 @@ function formatScatterTick(value: number, format: string | undefined): string {
   return String(Number(value.toPrecision(4)))
 }
 
+function scatterXValues(series: ChartSeries): number[] {
+  return series.values.map((_, index) => {
+    const value = series.categories[index]
+    const parsed = value === undefined || value.trim() === '' ? NaN : Number(value)
+    return Number.isFinite(parsed) ? parsed : index
+  })
+}
+
 function ScatterChart({
   seriesList,
   axisTitles,
@@ -2916,13 +3038,7 @@ function ScatterChart({
   readonly valueAxis?: ChartValueAxis
   readonly categoryFormat?: string | undefined
 } & ChartElementProps): React.JSX.Element {
-  const points = seriesList.map((series) => {
-    const xValues = series.categories.map((value, index) => {
-      const parsed = Number.parseFloat(value)
-      return Number.isFinite(parsed) ? parsed : index
-    })
-    return { series, xValues }
-  })
+  const points = seriesList.map(series => ({ series, xValues: scatterXValues(series) }))
   const allX = points.flatMap((entry) => entry.xValues)
   const allY = points.flatMap((entry) => [...entry.series.values])
   if (allY.length === 0) return <div className="xlsx-visual-error">{t('appChartCacheEmpty')}</div>

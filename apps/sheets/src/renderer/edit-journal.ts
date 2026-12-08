@@ -1,5 +1,11 @@
+// Modified by TandemFolio contributors: browser-host PivotChart and slicer integration.
+import type { PivotLayoutLine } from '../gateway/xlsx-pivot'
+import type { TimelineUiState } from './TimelinePanel'
+import type { SlicerUiState } from './SlicerPanel'
 import type {
+  WorkbookTableDesign,
   WorkbookCellEdit,
+  WorkbookCellPicture,
   WorkbookChartEdit,
   WorkbookHyperlinkEdit,
   WorkbookRichRun,
@@ -13,9 +19,11 @@ import type {
   WorkbookVisualObject,
 } from '../shared/desktop-api'
 import { columnLabel, parseRange } from '../domain/cell-address'
-import { splitSheetRef } from '../domain/chart-visual'
+import { splitSheetRef, usesComboSeries } from '../domain/chart-visual'
+import { isCategoryComboPlot } from '../domain/chart-plots'
 import { ADDABLE_SHAPE_TYPES } from '../shared/shape-types'
 import { INDENT_STEP_PX } from './selection-format'
+import { screenToFile } from './view-transform'
 
 /// Tracks the user's cell edits on a streamed external workbook. Streaming
 /// evicts and re-installs viewport cells, so the journal is both the save
@@ -30,6 +38,7 @@ export interface JournalEntry {
   readonly style?: WorkbookStyleEdit
   /// Per-run styling of a rich-text cell; value holds the concatenated text.
   readonly rich?: readonly WorkbookRichRun[]
+  readonly picture?: WorkbookCellPicture
   /// Clear Formats / Clear All: the cell returns to the default style before
   /// any remaining `style` delta applies.
   readonly styleReset?: boolean
@@ -100,6 +109,8 @@ export interface SheetJournal {
 }
 
 export interface EditJournal {
+  readonly sourceSession?: string
+  hasCachedTextFormulas?: boolean
   readonly cells: Map<string, Map<string, JournalEntry>>
   /// Ordered per sheet; cell entries are kept in post-operation coordinates.
   readonly structuralOps: Map<string, StructuralJournalOp[]>
@@ -113,6 +124,7 @@ export interface EditJournal {
   readonly visualEdits: Map<string, VisualEditEntry>
   /// Tables created this session; the save writes each as a new xl/tables
   /// part registered on its worksheet.
+  readonly tableStyles: Map<string, WorkbookTableDesign>
   readonly tableAdds: WorkbookTableAdd[]
   /// Pivots created this session; the baked cells ride the normal cell
   /// journal, the save additionally writes native pivot parts.
@@ -141,6 +153,8 @@ export interface EditJournal {
   readonly protectedRangesDirty: Set<string>
   /// The defined-name set changed; the save snapshots the full model.
   readonly definedNames: { dirty: boolean }
+  readonly timelines: { baseline: readonly TimelineUiState[]; current: readonly TimelineUiState[] }
+  readonly slicers: { baseline: readonly SlicerUiState[]; current: readonly SlicerUiState[] }
   /// sheetId → "row:column" → link target ('#Sheet!A1' internal, URL
   /// external), or null for a removed link. Coordinates live in the same
   /// post-operation space as cell entries.
@@ -151,10 +165,11 @@ export interface EditJournal {
   /// Sheets whose notes changed; the save snapshots the live note set (same
   /// recipe as filters).
   readonly noteDirty: Set<string>
+  readonly pictureSheets: Set<string>
   /// pivotCacheDefinition part paths whose pivots were recomputed this
   /// session; the save flags them refreshOnLoad so Excel rebuilds its cache.
   readonly pivotCacheRefresh: Set<string>
-  /// Pivots whose layout grew during refresh: cachePath → new output area. On
+  /// Pending layouts keyed by PivotTable part. Reports may share a cache. On
   /// save, the pivotTableDefinition's location ref is widened to the new area
   /// (multiple refreshes of the same pivot keep only the last one). When relayout
   /// (an A3 layout edit) is present, the saver regenerates from the new layout
@@ -165,7 +180,10 @@ export interface EditJournal {
       sheetId: string
       newOutputRef: string
       relayout?: WorkbookPivotAdd
-      pivotPath?: string
+      pivotPath: string
+      cachePath: string
+      rowLines?: readonly PivotLayoutLine[]
+      colLines?: readonly PivotLayoutLine[]
       memberHiddenItems?: readonly {
         readonly field: number
         readonly hiddenItems: readonly number[]
@@ -225,14 +243,16 @@ interface CellRange {
   readonly endColumn: number
 }
 
-export function createEditJournal(): EditJournal {
+export function createEditJournal(sourceSession?: string): EditJournal {
   return {
+    ...(sourceSession && { sourceSession }),
     cells: new Map(),
     structuralOps: new Map(),
     chartEdits: new Map(),
     visualAdds: [],
     visualEdits: new Map(),
     tableAdds: [],
+    tableStyles: new Map(),
     pivotAdds: [],
     sparklineAdds: [],
     sheets: {
@@ -250,9 +270,12 @@ export function createEditJournal(): EditJournal {
     workbookProtection: { desired: null },
     protectedRangesDirty: new Set(),
     definedNames: { dirty: false },
+    slicers: { baseline: [], current: [] },
+    timelines: { baseline: [], current: [] },
     hyperlinks: new Map(),
     pageSetup: new Map(),
     noteDirty: new Set(),
+    pictureSheets: new Set(),
     pivotCacheRefresh: new Set(),
     pivotRefreshUpdates: new Map(),
   }
@@ -271,23 +294,33 @@ export function recordPivotCacheRefresh(journal: EditJournal, cachePath: string)
 /// regenerates definition/cacheDefinition from it.
 export function recordPivotRefreshUpdate(
   journal: EditJournal,
+  pivotPath: string,
   cachePath: string,
   sheetId: string,
   newOutputRef: string,
   relayout?: WorkbookPivotAdd,
   memberState?: {
-    readonly pivotPath: string
+    readonly rowLines?: readonly PivotLayoutLine[]
+    readonly colLines?: readonly PivotLayoutLine[]
     readonly memberHiddenItems: readonly {
       readonly field: number
       readonly hiddenItems: readonly number[]
     }[]
   },
 ): void {
-  journal.pivotRefreshUpdates.set(cachePath, {
+  // A second field filter and a later resize still belong to the same pending pivot save.
+  const previous = relayout ? undefined : journal.pivotRefreshUpdates.get(pivotPath)
+  const fields = new Map(previous?.memberHiddenItems?.map(record => [record.field, record]))
+  for (const record of memberState?.memberHiddenItems ?? []) fields.set(record.field, record)
+  journal.pivotRefreshUpdates.set(pivotPath, {
+    ...previous,
+    pivotPath,
+    cachePath,
     sheetId,
     newOutputRef,
     ...(relayout === undefined ? {} : { relayout }),
-    ...(memberState === undefined ? {} : memberState),
+    ...memberState,
+    ...(fields.size ? { memberHiddenItems: [...fields.values()] } : {}),
   })
 }
 
@@ -579,7 +612,10 @@ function mergeSeriesEdits(
 ): NonNullable<WorkbookChartEdit['series']> {
   const byIndex = new Map<number, NonNullable<WorkbookChartEdit['series']>[number]>()
   for (const entry of [...(previous ?? []), ...(next ?? [])]) {
-    byIndex.set(entry.index, { ...byIndex.get(entry.index), ...entry })
+    const merged = { ...byIndex.get(entry.index), ...entry }
+    if (entry.values !== undefined && entry.valuesRef === undefined) delete merged.valuesRef
+    if (entry.categories !== undefined && entry.categoriesRef === undefined) delete merged.categoriesRef
+    byIndex.set(entry.index, merged)
   }
   return [...byIndex.values()]
 }
@@ -597,6 +633,7 @@ export function updateTableAdd(
   patch: {
     area?: { startRow: number; startColumn: number; endRow: number; endColumn: number }
     columnNames?: readonly string[]
+    style?: string | undefined
   },
 ): boolean {
   const index = journal.tableAdds.findIndex(
@@ -608,6 +645,7 @@ export function updateTableAdd(
     ...existing,
     ...(patch.area !== undefined ? { area: patch.area } : {}),
     ...(patch.columnNames !== undefined ? { columnNames: [...patch.columnNames] } : {}),
+    ...('style' in patch ? { style: patch.style } : {}),
   }
   return true
 }
@@ -804,7 +842,7 @@ export function toSaveVisualAdds(journal: EditJournal): WorkbookVisualAdd[] {
     }
     if (visual.kind !== 'chart' || !visual.chart) continue
     const chartType =
-      visual.chart.chartTypes.includes('barChart') && visual.chart.chartTypes.includes('lineChart')
+      usesComboSeries(visual.chart)
         ? 'combo'
         : visual.chart.chartTypes.includes('pieChart')
           ? 'pie'
@@ -865,6 +903,12 @@ export function toSaveVisualAdds(journal: EditJournal): WorkbookVisualAdd[] {
                   ]),
                 ),
               }),
+          // Combo Select Data tags ride along; other families never reach a
+          // 'combo' chartType above.
+          ...(isCategoryComboPlot(series.plot)
+            ? { plot: series.plot }
+            : {}),
+          ...(series.secondaryAxis === undefined ? {} : { secondaryAxis: series.secondaryAxis }),
         })),
         ...(visual.chart.legend === undefined ? {} : { legend: visual.chart.legend }),
         ...(visual.chart.dataLabels === undefined ? {} : { dataLabels: visual.chart.dataLabels }),
@@ -884,6 +928,10 @@ export function toSaveVisualAdds(journal: EditJournal): WorkbookVisualAdd[] {
         ...(visual.chart.holeSizePct === undefined
           ? {}
           : { holeSizePct: Math.round(visual.chart.holeSizePct) }),
+        // PivotChart marker rides along so the save writes c:pivotSource.
+        ...(visual.chart.pivotTablePath === undefined
+          ? {}
+          : { pivotTablePath: visual.chart.pivotTablePath }),
       },
     })
   }
@@ -1247,6 +1295,7 @@ export function recordSetRangeValues(
       const column = Number(columnKey)
       if (!Number.isInteger(column) || column < 0) continue
       const entry = mergeIntoJournal(journal, sheetId, row, column, cell)
+      if (entry?.picture) journal.pictureSheets.add(sheetId)
       if (entry) recorded.push(entry)
     }
   }
@@ -1320,6 +1369,12 @@ export function recordNeutralStyleEdit(
   sheetEntries.set(`${row}:${column}`, entry)
 }
 
+/** The original address stays stable when rows or columns move in the native workbook. */
+export function sourceCellAddress(journal: EditJournal, sheetId: string, row: number, column: number) {
+  const ops = journal.structuralOps.get(sheetId) ?? []
+  return JSON.stringify([resolveDuplicateSource(journal, sheetId), screenToFile(ops, 'row', row), screenToFile(ops, 'column', column)])
+}
+
 function mergeIntoJournal(
   journal: EditJournal,
   sheetId: string,
@@ -1329,14 +1384,24 @@ function mergeIntoJournal(
 ): JournalEntry | null {
   let sheetEntries = journal.cells.get(sheetId)
   const previous = sheetEntries?.get(`${row}:${column}`)
-  const entry = mergeCellIntoEntry(previous, row, column, cell)
+  const data = cell as { custom?: { cachedTextFormula?: { session: string; address: string; formula: string } }; f?: string } | null
+  const cached = data?.custom?.cachedTextFormula
+  const restored = cached && !data?.f && cached.address === sourceCellAddress(journal, sheetId, row, column)
+  // Native Undo restores the cached cell snapshot. Its original file still carries
+  // the full formula (including shared/array metadata). After a save the previous
+  // snapshot can refer to a different backing file, so restore its formula explicitly.
+  const entry = mergeCellIntoEntry(previous, row, column, restored ? { ...data, f: cached.formula } : cell)
   if (!entry) return null
+  const saved = restored && cached.session === journal.sourceSession
+    ? { row, column, hasValue: false, value: null, ...(entry.style && { style: entry.style }), ...(entry.styleReset && { styleReset: true }) }
+    : entry
   if (!sheetEntries) {
     sheetEntries = new Map()
     journal.cells.set(sheetId, sheetEntries)
   }
-  sheetEntries.set(`${row}:${column}`, entry)
-  return entry
+  if (saved.hasValue || saved.style || saved.styleReset) sheetEntries.set(`${row}:${column}`, saved)
+  else sheetEntries.delete(`${row}:${column}`)
+  return saved
 }
 
 function mergeCellIntoEntry(
@@ -1422,6 +1487,9 @@ function mergeCellIntoEntry(
   }
 
   if (!hasValue && !style && !styleReset) return null
+  const picture = 'custom' in data
+    ? (data.custom as { cellPicture?: WorkbookCellPicture } | null)?.cellPicture
+    : previous?.picture
   return {
     row,
     column,
@@ -1430,6 +1498,7 @@ function mergeCellIntoEntry(
     ...(formula === undefined ? {} : { formula }),
     ...(style === undefined ? {} : { style }),
     ...(rich === undefined ? {} : { rich }),
+    ...(picture && value === '#VALUE!' && !formula ? { picture } : {}),
     ...(styleReset ? { styleReset: true } : {}),
   }
 }
@@ -1472,11 +1541,13 @@ function extractRichRuns(text: string, textRuns: unknown): WorkbookRichRun[] | u
     if (start > cursor) runs.push(plain(text.slice(cursor, start)))
     const style = (typeof ts === 'object' && ts !== null ? ts : {}) as Record<string, unknown>
     const color = (style.cl as { rgb?: unknown } | undefined)?.rgb
+    const underline = style.ul as { s?: number; t?: number } | undefined
     const run: WorkbookRichRun = {
       text: text.slice(start, end),
       bold: style.bl === 1,
       italic: style.it === 1,
-      underline: (style.ul as { s?: unknown } | undefined)?.s === 1,
+      underline: underline?.s === 1,
+      ...(underline?.s === 1 && underline.t === 10 ? { underlineStyle: 'double' as const } : {}),
       strikethrough: (style.st as { s?: unknown } | undefined)?.s === 1,
       ...(typeof color === 'string' ? { color } : {}),
       ...(typeof style.fs === 'number' ? { size: style.fs } : {}),
@@ -1747,8 +1818,71 @@ export function journalEntriesInRange(
 
 /// Counts what a save would actually write, so entries on removed sheets
 /// don't inflate the pending-edit badge.
+export function toSaveSlicers(journal: EditJournal) {
+  const { current, baseline } = journal.slicers
+  const slicers = current.filter(
+    (panel) => !baseline.includes(panel) && !isSheetRemoved(journal, panel.sheetId),
+  )
+  const removals = baseline.flatMap((panel) =>
+    panel.partPath && panel.cachePath && !current.some((other) => other.id === panel.id)
+      ? [{ partPath: panel.partPath, cachePath: panel.cachePath }]
+      : [],
+  )
+  if (!slicers.length && !removals.length) return null
+  return {
+    slicers: slicers.map((panel) => {
+      const selected = new Set(panel.selected)
+      return {
+        sheetId: panel.sheetId,
+        pivotPath: panel.pivotPath,
+        ...(panel.pivotPaths && { pivotPaths: [...panel.pivotPaths] }),
+        sourceName: panel.fieldName,
+        caption: panel.caption ?? panel.fieldName,
+        name: panel.name,
+        partPath: panel.partPath,
+        cachePath: panel.cachePath,
+        cacheName: panel.cacheName,
+        items: panel.members.map((member) => ({
+          x: member.x,
+          selected: selected.has(member.member),
+        })),
+      }
+    }),
+    removals,
+  }
+}
+
+export function toSaveTimelines(journal: EditJournal) {
+  const { current, baseline } = journal.timelines
+  const timelines = current
+    .filter((panel) => !baseline.includes(panel) && !isSheetRemoved(journal, panel.sheetId))
+    .map((panel) => ({
+      sheetId: panel.sheetId,
+      pivotPath: panel.pivotPath,
+      ...(panel.pivotPaths && { pivotPaths: [...panel.pivotPaths] }),
+      sourceName: panel.fieldName,
+      caption: panel.caption ?? panel.fieldName,
+      minMonth: panel.minMonth,
+      maxMonth: panel.maxMonth,
+      dateBounds: panel.dateBounds,
+      level: panel.level,
+      selectionLevel: panel.selectionLevel,
+      range: panel.range,
+      partPath: panel.partPath,
+      cachePath: panel.cachePath,
+      name: panel.name,
+      cacheName: panel.cacheName,
+    }))
+  const removals = baseline.flatMap((panel) =>
+    panel.partPath && panel.name && !current.some((other) => other.id === panel.id)
+      ? [{ partPath: panel.partPath, name: panel.name }]
+      : [],
+  )
+  return timelines.length || removals.length ? { timelines, removals } : null
+}
+
 export function journalSize(journal: EditJournal): number {
-  let total = journal.chartEdits.size + sheetOpCount(journal)
+  let total = journal.chartEdits.size + sheetOpCount(journal) + [...journal.tableStyles.values()].filter(edit => !isSheetRemoved(journal,edit.sheetId)).length
   for (const visual of journal.visualAdds) {
     if (!isSheetRemoved(journal, visual.sheetId)) total += 1
   }
@@ -1778,6 +1912,16 @@ export function journalSize(journal: EditJournal): number {
   for (const sheetId of journal.sheetProtection.keys()) {
     if (!isSheetRemoved(journal, sheetId)) total += 1
   }
+  if (
+    journal.slicers.current.length !== journal.slicers.baseline.length ||
+    journal.slicers.current.some((panel) => !journal.slicers.baseline.includes(panel))
+  )
+    total += 1
+  if (
+    journal.timelines.current.length !== journal.timelines.baseline.length ||
+    journal.timelines.current.some((panel) => !journal.timelines.baseline.includes(panel))
+  )
+    total += 1
   if (journal.definedNames.dirty) total += 1
   if (journal.theme.colors !== undefined) total += 1
   if (journal.theme.fonts !== undefined) total += 1
@@ -1829,6 +1973,7 @@ export function toSaveEdits(journal: EditJournal): WorkbookCellEdit[] {
         ...(entry.formula === undefined ? {} : { formula: entry.formula }),
         ...(entry.style === undefined ? {} : { style: entry.style }),
         ...(entry.rich === undefined ? {} : { rich: [...entry.rich] }),
+        ...(entry.picture === undefined ? {} : { picture: entry.picture }),
         ...(entry.styleReset ? { styleReset: true } : {}),
       })
     }

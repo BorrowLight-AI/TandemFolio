@@ -31,9 +31,9 @@ describe('timelineDomainOf', () => {
     )
     expect(domain).not.toBeNull()
     expect(domain?.members).toEqual([
-      { member: 0, monthKey: 2023 * 12 + 10 },
-      { member: 1, monthKey: 2024 * 12 },
-      { member: 2, monthKey: 2024 * 12 + 2 },
+      { member: 0, monthKey: 2023 * 12 + 10, date: '2023-11-02' },
+      { member: 1, monthKey: 2024 * 12, date: '2024-01-15' },
+      { member: 2, monthKey: 2024 * 12 + 2, date: '2024-03-01' },
     ])
     expect(domain?.minMonth).toBe(2023 * 12 + 10)
     expect(domain?.maxMonth).toBe(2024 * 12 + 2)

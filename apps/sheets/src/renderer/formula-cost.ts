@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 /// Static cost analysis for user/AI formulas before they reach Univer's
 /// formula engine, which runs on the renderer main thread. Criteria-family
 /// functions (COUNTIF/SUMIF/…) and lookups evaluate once per element when
@@ -6,6 +7,7 @@
 /// |range|×|criteria| ≈ 7.8e9 comparisons and freezes the app for minutes.
 /// Such formulas are rejected at propose/edit time instead.
 
+import { splitFormulaArguments } from '../shared/formula-functions'
 import { offsetFormulaRefs } from '../domain/formula-shift'
 import { FORMULA_REFERENCE_PATTERN, qualifierMatches } from '../gateway/xlsx-structure'
 
@@ -117,41 +119,6 @@ function referenceCellCount(token: string, sheetRows: number, sheetColumns: numb
   return rowCount * columnCount
 }
 
-/// Splits the argument list of the function call whose opening paren sits at
-/// `openParen`, honouring nested parens, double-quoted strings, quoted sheet
-/// names, and array literals. Returns null on unbalanced input.
-function splitArguments(formula: string, openParen: number): string[] | null {
-  const args: string[] = []
-  let depth = 1
-  let braceDepth = 0
-  let argStart = openParen + 1
-  let index = openParen + 1
-  while (index < formula.length) {
-    const character = formula[index]
-    if (character === '"' || character === "'") {
-      const closer = formula.indexOf(character, index + 1)
-      if (closer === -1) return null
-      index = closer + 1
-      continue
-    }
-    if (character === '{') braceDepth += 1
-    else if (character === '}') braceDepth = Math.max(0, braceDepth - 1)
-    else if (character === '(') depth += 1
-    else if (character === ')') {
-      depth -= 1
-      if (depth === 0) {
-        args.push(formula.slice(argStart, index))
-        return args
-      }
-    } else if (character === ',' && depth === 1 && braceDepth === 0) {
-      args.push(formula.slice(argStart, index))
-      argStart = index + 1
-    }
-    index += 1
-  }
-  return null
-}
-
 /// Estimated element operations from array-context criteria/lookup calls in
 /// the formula. 0 means "no quadratic pattern detected".
 export function estimateQuadraticCost(
@@ -169,7 +136,7 @@ export function estimateQuadraticCost(
     if (/[A-Za-z0-9_.$!]/.test(preceding)) continue
     const kind = CRITERIA_PAIRS[match[0].toUpperCase()]
     if (!kind) continue
-    const args = splitArguments(formula, match.index + match[0].length)
+    const args = splitFormulaArguments(formula, match.index + match[0].length)
     if (!args) continue
     for (const [scanIndex, elementIndex] of argPairs(kind, args.length)) {
       const scanFragment = args[scanIndex]

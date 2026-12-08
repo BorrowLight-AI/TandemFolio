@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors: browser-host PivotChart and slicer integration.
 /**
  * Chart/shape/image insertion (ribbon and AI ops). Extracted from App.tsx;
  * the App component passes a VisualActionContext built fresh per call so
@@ -343,6 +344,7 @@ export async function insertAiPivotChartVisual(
         ? { barDirection: chartKind === 'bar' ? 'bar' : 'col' }
         : {}),
       title: chartData.title,
+      pivotTablePath: pivot.path,
       series: chartData.series.map((series) => ({
         name: series.name,
         categories: [...series.categories],

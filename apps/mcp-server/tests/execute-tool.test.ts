@@ -1473,7 +1473,7 @@ describe('office_execute', () => {
     expect(capabilities.discovery.operations).toHaveLength(20)
     expect(capabilities.discovery.pagination).toEqual({
       limit: 20,
-      total: 121,
+      total: 147,
       nextCursor: expect.any(String),
     })
     for (const operation of capabilities.discovery.operations) {
@@ -5494,8 +5494,8 @@ describe('office_execute', () => {
     ],
     [
       'xlsx.table.add',
-      { sheet: 'Budget', range: 'A1:B2', style: 'TableStyleRainbow99' },
-      'Invalid arguments for xlsx.table.add: $.style must be one of "TableStyleLight1", "TableStyleLight9", "TableStyleMedium2", "TableStyleMedium4", "TableStyleMedium7", "TableStyleDark2".',
+      { sheet: 'Budget', range: 'A1:B2', style: 42 },
+      'Invalid arguments for xlsx.table.add: $.style must be a string.',
     ],
     [
       'xlsx.sheet.set_protection',
@@ -6764,7 +6764,11 @@ describe('office_execute', () => {
     })
   })
 
-  it('stages xlsx.image.add paths as an internal image operation without inline bytes', async () => {
+  it.each([
+    { id: 'xlsx.image.add', cell: { anchorCell: 'C3' }, output: { sheet: 'Sheet1', anchorCell: 'C3', visualId: 'added-image-1' } },
+    { id: 'xlsx.note.set_picture', cell: { address: 'C3' }, output: { sheet: 'Sheet1', address: 'C3', changed: 1 } },
+    { id: 'xlsx.cell.set_picture', cell: { address: 'C3' }, output: { sheet: 'Sheet1', address: 'C3', changed: 1 } },
+  ])('stages $id paths as an internal image operation without inline bytes', async ({ id, cell, output }) => {
     const directory = await mkdtemp(join(tmpdir(), 'tandemfolio-xlsx-image-'))
     temporaryDirectories.push(directory)
     const path = join(directory, 'logo.png')
@@ -6779,10 +6783,10 @@ describe('office_execute', () => {
     const sessionId = (created.structuredContent as { session: { id: string } }).session.id
     await client.callTool({ name: 'office_editor_poll', arguments: { sessionId } })
 
-    const inserting = executeOperation(client, sessionId, 0, 'xlsx.image.add', {
+    const inserting = executeOperation(client, sessionId, 0, id, {
       sheet: 'Sheet1',
       path,
-      anchorCell: 'C3',
+      ...cell,
     })
     let command:
       | {
@@ -6810,12 +6814,12 @@ describe('office_execute', () => {
       if (!command) await new Promise((resolve) => setTimeout(resolve, 10))
     }
     expect(command).toMatchObject({
-      operation: 'xlsx.image.add_staged',
+      operation: id + '_staged',
       arguments: {
         name: 'logo.png',
         size: bytes.length,
         sheet: 'Sheet1',
-        anchorCell: 'C3',
+        ...cell,
       },
     })
     expect(command!.arguments).not.toHaveProperty('data')
@@ -6827,7 +6831,7 @@ describe('office_execute', () => {
         commandId: command!.commandId,
         revision: 1,
         dirty: true,
-        output: { sheet: 'Sheet1', anchorCell: 'C3', visualId: 'added-image-1' },
+        output,
       },
     })
     await expect(inserting).resolves.toMatchObject({
@@ -6837,8 +6841,7 @@ describe('office_execute', () => {
           revision: 1,
           operations: [
             {
-              id: 'xlsx.image.add',
-              result: { sheet: 'Sheet1', anchorCell: 'C3', visualId: 'added-image-1' },
+              id, result: output,
             },
           ],
         },
@@ -6846,7 +6849,7 @@ describe('office_execute', () => {
     })
   })
 
-  it('stages docx.document.compare paths as internal DOCX bytes without exposing them inline', async () => {
+  it.each([false, true])('stages docx.document.compare paths as internal DOCX bytes without exposing them inline (redline %s)', async (redline) => {
     const directory = await mkdtemp(join(tmpdir(), 'tandemfolio-docx-compare-'))
     temporaryDirectories.push(directory)
     const path = join(directory, 'other.docx')

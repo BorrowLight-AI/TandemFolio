@@ -1,3 +1,6 @@
+// Modified by TandemFolio contributors for native workbook save fidelity.
+import { readUnderline } from './xlsx-rich-text'
+import { resolveStyleEntry, resolvedStyleEntries, styleEntrySlots } from './xlsx-style-entries'
 import type { WorkbookCellStyle, WorkbookStyleEdit } from '../shared/desktop-api'
 
 /// Copy-on-write editor for xl/styles.xml. Existing entries are never
@@ -23,10 +26,25 @@ export class StylesheetEditor {
   }
   private readonly cache = new Map<string, number>()
   private nextNumFmtId: number
+  private incompatibleStyleEntry = false
 
   constructor(stylesXml: string) {
     this.source = stylesXml
-    this.numFmts = extractElements(sectionInner(stylesXml, 'numFmts') ?? '', 'numFmt')
+    const readEntries = (inner: string, tag: string): string[] => {
+      if (!inner.includes('AlternateContent')) return extractElements(inner, tag)
+      const slots = styleEntrySlots(inner, tag)
+      // An ambiguous wrapper can still be displayed. Adding a style would change
+      // index meaning for readers that use a different compatibility branch.
+      return slots.flatMap((slot) => {
+        try {
+          return [resolveStyleEntry(slot, tag)]
+        } catch {
+          this.incompatibleStyleEntry = true
+          return resolvedStyleEntries(slot, tag)
+        }
+      })
+    }
+    this.numFmts = readEntries(sectionInner(stylesXml, 'numFmts') ?? '', 'numFmt')
     const fontsInner = sectionInner(stylesXml, 'fonts')
     const fillsInner = sectionInner(stylesXml, 'fills')
     const bordersInner = sectionInner(stylesXml, 'borders')
@@ -36,15 +54,15 @@ export class StylesheetEditor {
         'The workbook stylesheet is missing fonts, fills, or cellXfs — style edits cannot be saved.',
       )
     }
-    this.fonts = extractElements(fontsInner, 'font')
-    this.fills = extractElements(fillsInner, 'fill')
+    this.fonts = readEntries(fontsInner, 'font')
+    this.fills = readEntries(fillsInner, 'fill')
     this.hadBordersSection = bordersInner !== null
-    this.borders = bordersInner === null ? ['<border/>'] : extractElements(bordersInner, 'border')
+    this.borders = bordersInner === null ? ['<border/>'] : readEntries(bordersInner, 'border')
     if (this.borders.length === 0) this.borders.push('<border/>')
-    this.cellXfs = extractElements(cellXfsInner, 'xf')
+    this.cellXfs = readEntries(cellXfsInner, 'xf')
     const dxfsInner = sectionInner(stylesXml, 'dxfs')
     this.hadDxfsSection = dxfsInner !== null
-    this.dxfs = dxfsInner === null ? [] : extractElements(dxfsInner, 'dxf')
+    this.dxfs = dxfsInner === null ? [] : readEntries(dxfsInner, 'dxf')
     if (this.fonts.length === 0 || this.cellXfs.length === 0) {
       throw new Error(
         'The workbook stylesheet has no base font or cell format — style edits cannot be saved.',
@@ -58,11 +76,10 @@ export class StylesheetEditor {
       cellXfs: this.cellXfs.length,
       dxfs: this.dxfs.length,
     }
-    this.nextNumFmtId =
-      this.numFmts.reduce(
-        (maximum, entry) => Math.max(maximum, Number(readAttribute(entry, 'numFmtId') ?? 0)),
-        163,
-      ) + 1
+    this.nextNumFmtId = 164
+    for (const match of (sectionInner(stylesXml, 'numFmts') ?? '').matchAll(/\bnumFmtId=["']([0-9]+)["']/g)) {
+      this.nextNumFmtId = Math.max(this.nextNumFmtId, Number(match[1]) + 1)
+    }
   }
 
   get changed(): boolean {
@@ -105,7 +122,7 @@ export class StylesheetEditor {
         ...(fontSize === undefined ? {} : { fontSize }),
         bold: hasEnabledElement(font, 'b'),
         italic: hasEnabledElement(font, 'i'),
-        underline: hasEnabledElement(font, 'u'),
+        ...readUnderline(font),
         strikethrough: hasEnabledElement(font, 'strike'),
         wrapText: booleanAttribute(alignment, 'wrapText'),
         ...(booleanAttribute(alignment, 'shrinkToFit') ? { shrinkToFit: true } : {}),
@@ -138,7 +155,8 @@ export class StylesheetEditor {
       const fill = /<fill\b[^>]*(?:\/>|>[\s\S]*?<\/fill>)/.exec(dxf)?.[0] ?? '<fill/>'
       const border = /<border\b[^>]*(?:\/>|>[\s\S]*?<\/border>)/.exec(dxf)?.[0] ?? '<border/>'
       const fontColor = readColorElement(font, 'color')
-      const fillColor = readColorElement(fill, 'fgColor')
+      const foreground = readColorElement(fill, 'fgColor')
+      const fillColor = foreground.rgb || foreground.theme !== undefined ? foreground : readColorElement(fill, 'bgColor')
       const fontSize = positiveNumber(readChildAttribute(font, 'sz', 'val'))
       return {
         ...(readChildAttribute(font, 'name', 'val')
@@ -147,24 +165,36 @@ export class StylesheetEditor {
         ...(fontSize === undefined ? {} : { fontSize }),
         bold: hasEnabledElement(font, 'b'),
         italic: hasEnabledElement(font, 'i'),
-        underline: hasEnabledElement(font, 'u'),
+        ...readUnderline(font),
         strikethrough: hasEnabledElement(font, 'strike'),
         wrapText: false,
         ...(fontColor.rgb ? { fontColor: fontColor.rgb } : {}),
         ...(fillColor.rgb ? { fillColor: fillColor.rgb } : {}),
+        ...(fontColor.theme === undefined ? {} : { fontColorTheme: fontColor.theme }),
+        ...(fontColor.tint === undefined ? {} : { fontColorTint: fontColor.tint }),
+        ...(fillColor.theme === undefined ? {} : { fillColorTheme: fillColor.theme }),
+        ...(fillColor.tint === undefined ? {} : { fillColorTint: fillColor.tint }),
         ...readBorderCatalog(border),
       }
     })
   }
 
+  private ensureStyleEditable(): void {
+    if (this.incompatibleStyleEntry) {
+      throw new Error('A compatibility block represents multiple or missing style entries; style edits cannot be saved.')
+    }
+  }
+
   /// Conditional-formatting highlight styles; deduped like every other list.
   internDxf(dxfXml: string): number {
+    this.ensureStyleEditable()
     return internElement(this.dxfs, dxfXml)
   }
 
   /// Returns the cellXfs index of a format equal to the base format with the
   /// delta applied, appending new numFmt/font/fill/xf entries as needed.
   resolveStyle(baseXfIndex: number, delta: WorkbookStyleEdit): number {
+    this.ensureStyleEditable()
     const cacheKey = `${baseXfIndex}|${JSON.stringify(delta, Object.keys(delta).sort())}`
     const cached = this.cache.get(cacheKey)
     if (cached !== undefined) return cached
@@ -218,18 +248,18 @@ export class StylesheetEditor {
 
   serialize(): string {
     let result = this.source
-    result = replaceSection(result, 'fonts', this.fonts)
-    result = replaceSection(result, 'fills', this.fills)
+    result = appendSectionEntries(result, 'fonts', this.fonts, this.originalCounts.fonts)
+    result = appendSectionEntries(result, 'fills', this.fills, this.originalCounts.fills)
     if (this.hadBordersSection) {
-      result = replaceSection(result, 'borders', this.borders)
+      result = appendSectionEntries(result, 'borders', this.borders, this.originalCounts.borders)
     } else if (this.borders.length > this.originalCounts.borders) {
       // Schema order: borders comes immediately after fills.
       const section = `<borders count="${this.borders.length}">${this.borders.join('')}</borders>`
       result = result.replace(/<\/fills>|<fills\b[^>]*\/>/, (match) => `${match}${section}`)
     }
-    result = replaceSection(result, 'cellXfs', this.cellXfs)
+    result = appendSectionEntries(result, 'cellXfs', this.cellXfs, this.originalCounts.cellXfs)
     if (this.hadDxfsSection) {
-      result = replaceSection(result, 'dxfs', this.dxfs)
+      result = appendSectionEntries(result, 'dxfs', this.dxfs, this.originalCounts.dxfs)
     } else if (this.dxfs.length > 0) {
       const section = `<dxfs count="${this.dxfs.length}">${this.dxfs.join('')}</dxfs>`
       // Schema order: dxfs follows cellStyles (when present) or cellXfs.
@@ -242,13 +272,10 @@ export class StylesheetEditor {
       }
     }
     if (this.numFmts.length > 0) {
-      const section = `<numFmts count="${this.numFmts.length}">${this.numFmts.join('')}</numFmts>`
       if (sectionInner(result, 'numFmts') !== null) {
-        result = result.replace(
-          /<numFmts\b[^>]*>[\s\S]*?<\/numFmts>|<numFmts\b[^>]*\/>/,
-          () => section,
-        )
+        result = appendSectionEntries(result, 'numFmts', this.numFmts, this.originalCounts.numFmts)
       } else {
+        const section = `<numFmts count="${this.numFmts.length}">${this.numFmts.join('')}</numFmts>`
         // Schema order: numFmts comes immediately before fonts.
         result = result.replace(/<fonts\b/, () => `${section}<fonts`)
       }
@@ -347,6 +374,8 @@ function readBorderCatalog(
   | 'borderLeft'
   | 'borderRight'
   | 'borderDiagonal'
+  | 'borderInnerHorizontal'
+  | 'borderInnerVertical'
   | 'diagonalUp'
   | 'diagonalDown'
 > {
@@ -364,7 +393,10 @@ function readBorderCatalog(
   const left = edge('left')
   const right = edge('right')
   const diagonal = edge('diagonal')
+  const horizontal = edge('horizontal'), vertical = edge('vertical')
   return {
+    ...(horizontal ? { borderInnerHorizontal: horizontal } : {}),
+    ...(vertical ? { borderInnerVertical: vertical } : {}),
     ...(top ? { borderTop: top } : {}),
     ...(bottom ? { borderBottom: bottom } : {}),
     ...(left ? { borderLeft: left } : {}),
@@ -420,6 +452,8 @@ function buildFont(baseFontXml: string, delta: WorkbookStyleEdit): string {
   }
   if (delta.fontFamily !== undefined) {
     override(/<name\b[^>]*\/?>/g, `<name val="${escapeXmlAttribute(delta.fontFamily)}"/>`)
+    // An explicit font takes precedence over the theme-derived cached name.
+    override(/<scheme\b[^>]*\/?>/g, '')
   }
   const content = `${added.join('')}${inner}`
   return content === '' ? '<font/>' : `<font>${content}</font>`
@@ -566,12 +600,17 @@ function sectionInner(xml: string, tag: string): string | null {
   return match?.[1] ?? null
 }
 
-function replaceSection(xml: string, tag: string, elements: readonly string[]): string {
-  const section = `<${tag} count="${elements.length}">${elements.join('')}</${tag}>`
-  return xml.replace(
-    new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?</${tag}>|<${tag}\\b[^>]*/>`),
-    () => section,
-  )
+// The unsplit original markup retains compatibility choices and their namespace bindings.
+function appendSectionEntries(xml: string, tag: string, entries: string[], originalCount: number): string {
+  if (entries.length === originalCount) return xml
+  const section = new RegExp(`<${tag}\\b([^>]*?)(?:/>|>([\\s\\S]*?)</${tag}>)`)
+  return xml.replace(section, (_section, attributes: string, content: string | undefined) => {
+    const count = /(^|\s)count=(["'])[^"']*\2/
+    const counted = count.test(attributes)
+      ? attributes.replace(count, `$1count="${entries.length}"`)
+      : `${attributes} count="${entries.length}"`
+    return `<${tag}${counted}>${content ?? ''}${entries.slice(originalCount).join('')}</${tag}>`
+  })
 }
 
 function extractElements(inner: string, tag: string): string[] {

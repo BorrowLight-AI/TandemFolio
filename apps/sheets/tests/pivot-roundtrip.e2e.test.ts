@@ -1,11 +1,13 @@
+// Modified by TandemFolio contributors to run the LibreOffice check on the available runtime.
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdtemp, readdir, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 import JSZip from 'jszip'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished } from 'vitest'
 
 import {
   assembleWithJsZip,
@@ -18,8 +20,10 @@ import type { SheetPivotAddition } from '../src/gateway/xlsx-gateway'
 /// re-parses the whole package, so a malformed pivot part fails the convert
 /// (or drops the parts). Runs only where soffice is installed.
 
-const SOFFICE = ['/opt/homebrew/bin/soffice', '/usr/local/bin/soffice', '/usr/bin/soffice']
-  .find((path) => existsSync(path))
+const SOFFICE = [
+  ...(process.env.PATH ?? '').split(delimiter).filter(Boolean).map(dir => join(dir, 'soffice')),
+  '/opt/homebrew/bin/soffice', '/usr/local/bin/soffice', '/usr/bin/soffice',
+].find(path => existsSync(path))
 
 async function buildPivotSourceWorkbook(): Promise<Buffer> {
   const zip = new JSZip()
@@ -107,9 +111,11 @@ describe.skipIf(!SOFFICE)('pivot LibreOffice round-trip', () => {
     const mutation = await assembleWithJsZip(sourceBuffer, plan)
 
     const workDir = await mkdtemp(join(tmpdir(), 'pivot-rt-'))
+    onTestFinished(() => rm(workDir, { recursive: true, force: true }))
     const savedPath = join(workDir, 'pivot.xlsx')
     await writeFile(savedPath, mutation.buffer)
     execFileSync(SOFFICE as string, [
+      '-env:UserInstallation=' + pathToFileURL(join(workDir, 'profile')).href,
       '--headless', '--convert-to', 'xlsx', '--outdir', join(workDir, 'out'), savedPath,
     ], { timeout: 120_000 })
     const outputs = await readdir(join(workDir, 'out'))

@@ -1,3 +1,7 @@
+// Modified by TandemFolio contributors: browser-host PivotChart and slicer integration.
+import { PIVOT_AGGREGATIONS, type PivotAggregation } from '../domain/pivot-aggregation'
+import { pushWorkbookUndo } from './univer-sync'
+import type { WorkbookSlicerPart, WorkbookTimelinePart } from '../shared/desktop-api'
 /**
  * Pivot-table and slicer actions (create/edit/refresh dialogs, slicer panels).
  * Extracted from App.tsx; the App component passes a PivotActionContext built
@@ -6,7 +10,7 @@
 import { columnLabel, parseRange } from '../domain/cell-address'
 import type { AddPivotOperation } from '../domain/workbook-dsl'
 import { applyPivotSlicer, growPivotDefinition, recomputePivotData } from '../domain/pivot-engine'
-import { timelineDomainOf, timelineSelection, type MonthKey } from '../domain/pivot-timeline'
+import { timelineCalendarRange, timelineDomainOf, timelinePeriodDates, timelinePeriodKey, timelineSelection, type TimelineLevel } from '../domain/pivot-timeline'
 import type { WorkbookFile, WorkbookPivotDefinition } from '../shared/desktop-api'
 import { journalSize, recordPivotCacheRefresh, recordPivotRefreshUpdate } from './edit-journal'
 import { t } from './i18n/locale'
@@ -16,7 +20,7 @@ import type { TimelineUiState } from './TimelinePanel'
 import type { LazyWorkbookState, UniverRuntime } from './univer-state'
 import {
   applyAiPivotAdd,
-  applyGrownPivotOutput,
+  preparePivotOutput,
   pivotConfigToOpParts,
   readPivotSourceGrid,
 } from './workbook-ops'
@@ -53,6 +57,7 @@ export interface PivotActionContext {
   lazyWorkbookRef: { readonly current: LazyWorkbookState | null }
   pivotEditContextRef: { current: PivotEditContext | null }
   slicers: readonly SlicerUiState[]
+  slicerUndo: { current: boolean }
   slicerPicker: SlicerPickerState | null
   setSlicers: (update: (current: readonly SlicerUiState[]) => readonly SlicerUiState[]) => void
   setSlicerPicker: (value: SlicerPickerState | null) => void
@@ -157,13 +162,15 @@ export function refreshPivotTables(ctx: PivotActionContext, sheetId: string): nu
         .getRange(dataRange)
         .setValues(data.map((line) => line.map((value) => ({ v: value, f: null, si: null }))))
     } else {
-      const newOutputRef = applyGrownPivotOutput(target, grown, data, bounds)
+      const output = preparePivotOutput(target, grown, data, bounds)
+      output.write()
+      const newOutputRef = output.outputRef
       if (pivot.cachePath !== null) {
         // On save, the pivotTableDefinition's location ref is widened to the
         // new area; OOXML write-back of rowItems/colItems and sharedItems is
         // deferred — refreshOnLoad makes Excel rebuild them on open (see the
         // pivot-engine TODO).
-        recordPivotRefreshUpdate(state.editJournal, pivot.cachePath, sheetId, newOutputRef)
+        recordPivotRefreshUpdate(state.editJournal, pivot.path, pivot.cachePath, sheetId, newOutputRef)
       }
       // The grown definition (with the new outputRef) takes over subsequent
       // refreshes and edit protection.
@@ -194,10 +201,11 @@ export function refreshPivotTables(ctx: PivotActionContext, sheetId: string): nu
   return refreshed
 }
 
-export function pivotFieldOptions(ctx: PivotActionContext): { label: string; colIndex: number }[] {
+export function pivotFieldOptions(ctx: PivotActionContext): PivotField[] {
   const range = ctx.univerRef.current?.univerAPI.getActiveWorkbook()?.getActiveRange()
   if (!range || range.getHeight() < 2) return []
-  const headerRow = range.getValues()[0] ?? []
+  const grid = range.getValues()
+  const headerRow = grid[0] ?? []
   const start = range.getColumn()
   return headerRow.slice(0, 26).map((header, offset) => ({
     label:
@@ -205,6 +213,7 @@ export function pivotFieldOptions(ctx: PivotActionContext): { label: string; col
         ? t('appColumnLabel', { col: columnLabel(start + offset) })
         : String(header),
     colIndex: start + offset,
+    members: [...new Set(grid.slice(1).map((row) => String(row[offset] ?? '')))],
   }))
 }
 
@@ -282,7 +291,7 @@ export function pivotEditInitial(ctx: PivotActionContext): PivotEditSeed | null 
     ctx.setMessage(t('appPivotEditValuesOnRows'))
     return null
   }
-  const supportedAggs = new Set(['sum', 'count', 'average', 'max', 'min'])
+  const supportedAggs = new Set<string>(PIVOT_AGGREGATIONS)
   if (definition.dataFields.some((dataField) => !supportedAggs.has(dataField.subtotal))) {
     ctx.setMessage(t('appPivotEditAggUnsupported'))
     return null
@@ -302,6 +311,7 @@ export function pivotEditInitial(ctx: PivotActionContext): PivotEditSeed | null 
   const fields: PivotField[] = definition.fields.map((field, index) => ({
     label: field.name,
     colIndex: sourceBounds.startColumn + index,
+    members: field.sharedItems.map((item) => String(item ?? '')),
   }))
   ctx.pivotEditContextRef.current = {
     sourceSheetId: sourceSheet.id,
@@ -325,7 +335,13 @@ export function pivotEditInitial(ctx: PivotActionContext): PivotEditSeed | null 
       colFieldIndices: definition.colFields.filter((field) => field >= 0),
       values: definition.dataFields.map((dataField) => ({
         fieldIndex: dataField.field,
-        agg: dataField.subtotal as 'sum' | 'count' | 'average' | 'max' | 'min',
+        agg: dataField.subtotal as PivotAggregation,
+        ...(dataField.baseField === undefined ? {} : { baseField: fields[dataField.baseField]?.label }),
+        ...(dataField.baseField === undefined || dataField.baseItem === undefined ? {} : {
+          baseItem: String(definition.fields[dataField.baseField]?.sharedItems[
+            definition.fieldItems[dataField.baseField]?.[dataField.baseItem]?.x ?? -1
+          ] ?? ''),
+        }),
         ...(dataField.showDataAs !== undefined ? { showDataAs: dataField.showDataAs } : {}),
       })),
       targetCell: `${columnLabel(bounds.startColumn)}${bounds.startRow + 1}`,
@@ -485,12 +501,48 @@ export function setPivotMemberFilter(
           }
           return member
         })
-  const failure = applySlicerSelection(
-    ctx,
-    { sheetId: sheetMeta.id, pivotPath: pivot.path, field },
-    selectedMembers,
-  )
-  if (failure !== null) throw new Error(failure)
+  const matches = (panel: FilterPanel) => reportPaths(panel).includes(pivot.path) && panel.fieldName === input.field
+  const panels = ctx.slicers.filter(matches)
+  if (panels.length > 1) throw new Error('Multiple slicers bind this pivot field.')
+  if (panels[0]) {
+    const ownerItems = state.pivotDefinitions.get(panels[0].pivotPath)!.fieldItems[panels[0].field]!
+    const selected = reportSelection(definition.fieldItems[field]!, ownerItems, selectedMembers)
+      ?? panels[0].members.map(member => member.member)
+    updateSlicerSelection(ctx, panels[0], selected)
+    return selected.length
+  }
+  const timeline = ctx.timelines.find(matches)
+  if (timeline) {
+    const domain = reportDateDomain(definition, field, state.file.date1904 === true)
+    if (!domain) throw new Error(t('appTimelineNoDateFields'))
+    const selected = selectedMembers && new Set(selectedMembers)
+    const unit = timeline.selectionLevel ?? 'month'
+    let range: TimelineRange = null
+    if (selected && selected.size !== memberValues.size) {
+      const periods = domain.members
+        .filter((member) => selected.has(member.member))
+        .map((member) => timelinePeriodKey(unit, member.date))
+      if (!periods.length) throw new Error(t('appTimelineEmptyRange'))
+      const first = periods.reduce((a, b) => Math.min(a, b)), last = periods.reduce((a, b) => Math.max(a, b))
+      range = unit === 'month' ? { start: first, end: last } : {
+        start: timelinePeriodDates(unit, first).start, end: timelinePeriodDates(unit, last).end,
+      }
+      const included = timelineSelection(domain, range) ?? []
+      if (included.length !== selected.size || included.some((member) => !selected.has(member))) {
+        throw new Error('A timeline filter must select a contiguous range of complete periods.')
+      }
+    }
+    setPivotTimeline(ctx, { pivotId: timeline.pivotPath, field: input.field, enabled: true, range, level: timeline.level, selectionLevel: unit })
+    return selected?.size ?? memberValues.size
+  }
+  const runtime = ctx.univerRef.current
+  if (!runtime) throw new Error(t('appOpenXlsxFirst'))
+  const before = visibleMemberSelection(definition.fieldItems[field]!)
+  const apply = (selected: readonly number[] | null) => {
+    if (ctx.lazyWorkbookRef.current !== state) return false
+    return writeReportSelections(ctx, [{ path: pivot.path, field, selected }])
+  }
+  if (apply(selectedMembers)) pushWorkbookUndo(runtime, { undo: () => { apply(before) }, redo: () => { apply(selectedMembers) } })
   return selectedMembers?.length ?? memberValues.size
 }
 
@@ -554,10 +606,10 @@ export function handleRefreshPivot(ctx: PivotActionContext): string | null {
 function fieldsWithFilterPanel(ctx: PivotActionContext, pivotPath: string): Set<number> {
   const taken = new Set<number>()
   for (const slicer of ctx.slicers) {
-    if (slicer.pivotPath === pivotPath) taken.add(slicer.field)
+    if (reportPaths(slicer).includes(pivotPath)) taken.add(slicer.field)
   }
   for (const timeline of ctx.timelines) {
-    if (timeline.pivotPath === pivotPath) taken.add(timeline.field)
+    if (reportPaths(timeline).includes(pivotPath)) taken.add(timeline.field)
   }
   return taken
 }
@@ -607,27 +659,276 @@ export function handleOpenSlicerPicker(ctx: PivotActionContext): void {
   ctx.setSlicerPicker({ sheetId: found.sheetId, pivotPath: found.pivot.path, fields: available })
 }
 
+type FilterPanel = SlicerUiState | TimelineUiState
+type FieldItems = WorkbookPivotDefinition['fieldItems'][number]
+
+function reportPaths(panel: FilterPanel): readonly string[] {
+  return panel.pivotPaths ?? [panel.pivotPath]
+}
+
+function reportDateDomain(def: WorkbookPivotDefinition, field: number, date1904: boolean) {
+  const meta = def.fields[field]
+  return meta && !meta.grouping ? timelineDomainOf(meta.sharedItems, def.fieldItems[field] ?? [], date1904) : null
+}
+
+function sameReports(a: readonly string[], b: readonly string[]) {
+  return a.length === b.length && a.every(path => b.includes(path))
+}
+
+function worksheetRangeRef(ref: string) {
+  return ref.replaceAll('$', '').toUpperCase()
+}
+
+export function availableReportConnections(ctx: PivotActionContext, panel: FilterPanel) {
+  const state = ctx.lazyWorkbookRef.current
+  const base = state?.pivotDefinitions.get(panel.pivotPath)
+  if (!state || !base) return []
+  const sheets = state.file.sheets
+  const owner = sheets.flatMap(sheet => sheet.pivotTables).find(pivot => pivot.path === panel.pivotPath)
+  return sheets.flatMap(sheet => sheet.pivotTables.flatMap(pivot => {
+    const target = state.pivotDefinitions.get(pivot.path)
+    if (!target || !pivot.cachePath || !owner?.cachePath) return []
+    const sameSource = 'range' in panel
+      ? !!base.sourceSheet && !!base.sourceRef && target.sourceSheet.toLowerCase() === base.sourceSheet.toLowerCase() &&
+        worksheetRangeRef(target.sourceRef) === worksheetRangeRef(base.sourceRef)
+      : pivot.cachePath === owner.cachePath
+    const field = target.fields.findIndex(meta => meta.name === panel.fieldName)
+    const dimension = target.rowFields.includes(field) || target.colFields.includes(field) ||
+      target.pageFields.some(page => page.field === field)
+    if (!sameSource || field < 0 || !dimension || target.filters.some(filter => filter.field === field)) return []
+    if ('range' in panel && !reportDateDomain(target, field, state.file.date1904 === true)) return []
+    if ([...ctx.slicers, ...ctx.timelines].some(other => other.id !== panel.id &&
+      other.fieldName === panel.fieldName && reportPaths(other).includes(pivot.path))) return []
+    return [{ path: pivot.path, label: sheet.name + ' · ' + (pivot.name ?? pivot.outputRef) }]
+  }))
+}
+
+function checkedReportPaths(ctx: PivotActionContext, panel: FilterPanel, paths: readonly string[]) {
+  const available = new Set(availableReportConnections(ctx, panel).map(report => report.path))
+  if (!paths.length || paths.length > 100 || new Set(paths).size !== paths.length || paths.some(path => !available.has(path))) {
+    throw new Error('Choose distinct compatible PivotTables for this report filter.')
+  }
+  return paths
+}
+
+function slicerMembers(definition: WorkbookPivotDefinition, field: number): SlicerMember[] {
+  return (definition.fieldItems[field] ?? []).flatMap((item, member) => {
+    if (item.x === null) return []
+    const value = definition.fields[field]?.sharedItems[item.x]
+    return [{ member, x: item.x, label: value === '' || value == null ? t('appBlank') : String(value) }]
+  })
+}
+
+function connectSlicer(ctx: PivotActionContext, panel: SlicerUiState, paths: readonly string[]): SlicerUiState {
+  const pivotPaths = checkedReportPaths(ctx, panel, paths)
+  if (sameReports(pivotPaths, reportPaths(panel))) return panel
+  const pivotPath = pivotPaths[0]!
+  const definition = ctx.lazyWorkbookRef.current!.pivotDefinitions.get(pivotPath)!
+  const field = definition.fields.findIndex(meta => meta.name === panel.fieldName)
+  const members = slicerMembers(definition, field)
+  const selected = new Set(panel.selected)
+  const keys = new Set(panel.members.filter(member => selected.has(member.member)).map(member => member.x))
+  const filtered = selected.size < panel.members.length
+  const visible = filtered ? members.filter(member => keys.has(member.x)) : members
+  if (filtered && visible.length !== keys.size) throw new Error('The connected report does not contain all selected members.')
+  return { ...panel, pivotPath, pivotPaths, field, members, selected: visible.map(member => member.member) }
+}
+
+/** Pivot reports may list their field items in different orders. Their shared cache indices agree. */
+function reportSelection(from: FieldItems, to: FieldItems, selected: readonly number[] | null): number[] | null {
+  if (selected === null) return null
+  const keys = new Set(selected.map(index => from[index]?.x))
+  const translated = to.flatMap((item, index) => item.x !== null && keys.has(item.x) ? [index] : [])
+  if (translated.length !== keys.size) throw new Error('The connected report does not contain all selected members.')
+  return translated
+}
+
+function visibleMemberSelection(items: FieldItems) {
+  return items.some(item => item.hidden)
+    ? items.flatMap((item, member) => item.x !== null && !item.hidden ? [member] : []) : null
+}
+
+function writeReportSelections(ctx: PivotActionContext, reports: readonly {
+  path: string; field: number; selected: readonly number[] | null
+}[]): boolean {
+  const updates = reports.flatMap(report => {
+    const update = preparePivotSelection(ctx, report.path, report.field, report.selected)
+    return update ? [update] : []
+  })
+  if (!updates.length) return false
+  const journal = ctx.lazyWorkbookRef.current!.editJournal
+  const sheetIds = new Set(updates.map(update => update.sheetId))
+  const previousCells = new Map([...sheetIds].map(id => [id, journal.cells.has(id) ? new Map(journal.cells.get(id)) : null]))
+  const originals = updates.length > 1 ? updates.map(({ output }) => output.range.getCellDataGrid()) : []
+  // Cell writes still populate the save journal. One native history entry covers the entire filter edit.
+  const suppressed = ctx.slicerUndo.current
+  ctx.slicerUndo.current = true
+  let written = 0
+  try {
+    for (const update of updates) {
+      update.output.write()
+      written++
+    }
+  } catch (error) {
+    // Each native range write is one command. Restore the completed writes before publishing any report metadata.
+    for (let i = written - 1; i >= 0; i--) {
+      const range = updates[i]!.output.range
+      range.setValues(originals[i] as Parameters<typeof range.setValues>[0])
+    }
+    for (const [id, cells] of previousCells) {
+      if (cells) journal.cells.set(id, cells)
+      else journal.cells.delete(id)
+    }
+    ctx.setPendingEdits(journalSize(journal))
+    throw error
+  } finally {
+    ctx.slicerUndo.current = suppressed
+  }
+  for (const update of updates) update.commit()
+  ctx.setPendingEdits(journalSize(journal))
+  return true
+}
+
+/** Use the existing native undo stack for the complete control and its connected reports. */
+function changeFilterPanel<T extends SlicerUiState | TimelineUiState>(
+  ctx: PivotActionContext,
+  journal: { current: readonly T[] },
+  render: (update: (current: readonly T[]) => readonly T[]) => void,
+  previous: T | null,
+  next: T | null,
+  selection: readonly number[] | null,
+  changeFilter: boolean,
+): void {
+  const runtime = ctx.univerRef.current
+  const state = ctx.lazyWorkbookRef.current
+  const panel = next ?? previous
+  if (!runtime || !state || !panel) throw new Error(t('appSlicerPivotStale'))
+  const index = previous ? journal.current.indexOf(previous) : journal.current.length
+  const ownerItems = state.pivotDefinitions.get(panel.pivotPath)?.fieldItems[panel.field] ?? []
+  const reports = changeFilter ? reportPaths(panel).map(path => {
+    const definition = state.pivotDefinitions.get(path)
+    const field = definition?.fields.findIndex(meta => meta.name === panel.fieldName) ?? -1
+    const items = definition?.fieldItems[field]
+    if (!items) throw new Error(t('appPivotDefNotLoaded'))
+    const before = visibleMemberSelection(items)
+    let after: readonly number[] | null
+    if ('range' in panel) {
+      const domain = definition && reportDateDomain(definition, field, state.file.date1904 === true)
+      if (!domain) throw new Error(t('appTimelineNoDateFields'))
+      after = timelineSelection(domain, next && 'range' in next ? next.range : null)
+    } else {
+      after = reportSelection(ownerItems, items, selection)
+    }
+    return { path, field, before, after }
+  }) : []
+  function install(value: T | null, direction: 'before' | 'after') {
+    if (ctx.lazyWorkbookRef.current !== state || !state || !panel) return
+    if (reports.length) writeReportSelections(ctx, reports.map(report => ({ ...report, selected: report[direction] })))
+    const panels = journal.current.filter((entry) => entry.id !== panel.id)
+    if (value) panels.splice(index, 0, value)
+    journal.current = panels
+    render(() => panels)
+    ctx.setPendingEdits(journalSize(state.editJournal))
+  }
+  install(next, 'after')
+  pushWorkbookUndo(runtime, {
+    undo: () => install(previous, 'before'),
+    redo: () => install(next, 'after'),
+  })
+}
+
+function changeSlicerPanel(
+  ctx: PivotActionContext,
+  previous: SlicerUiState | null,
+  next: SlicerUiState | null,
+  changeFilter: boolean,
+): void {
+  const state = ctx.lazyWorkbookRef.current
+  if (!state) throw new Error(t('appSlicerPivotStale'))
+  changeFilterPanel(
+    ctx,
+    state.editJournal.slicers,
+    ctx.setSlicers,
+    previous,
+    next,
+    next && next.selected.length < next.members.length ? next.selected : null,
+    changeFilter,
+  )
+}
+
+function updateSlicerSelection(
+  ctx: PivotActionContext,
+  slicer: SlicerUiState,
+  selected: readonly number[],
+): void {
+  const previous = new Set(slicer.selected)
+  if (selected.length === previous.size && selected.every((member) => previous.has(member))) return
+  changeSlicerPanel(ctx, slicer, { ...slicer, selected }, true)
+}
+
+export function setPivotSlicer(
+  ctx: PivotActionContext,
+  input: { pivotId: string; field: string; enabled: boolean; connectedPivotIds?: readonly string[] },
+): void {
+  const state = ctx.lazyWorkbookRef.current
+  const sheet = state?.file.sheets.find((sheet) =>
+    sheet.pivotTables.some((pivot) => pivot.path === input.pivotId),
+  )
+  const definition = state?.pivotDefinitions.get(input.pivotId)
+  if (!sheet || !definition) throw new Error(t('appPivotDefNotLoaded'))
+  const field = definition.fields.findIndex((meta) => meta.name === input.field)
+  if (
+    field < 0 ||
+    ![
+      ...definition.rowFields,
+      ...definition.colFields,
+      ...definition.pageFields.map((page) => page.field),
+    ].includes(field)
+  ) {
+    throw new Error('Expected an existing PivotTable dimension field.')
+  }
+  const panels = ctx.slicers.filter(
+    (slicer) => reportPaths(slicer).includes(input.pivotId) && slicer.fieldName === input.field,
+  )
+  if (panels.length > 1) throw new Error('Multiple slicers bind this pivot field.')
+  if (panels[0]) {
+    const panel = panels[0]
+    if (!input.enabled) changeSlicerPanel(ctx, panel, null, panel.selected.length !== panel.members.length)
+    else if (input.connectedPivotIds) {
+      const connected = connectSlicer(ctx, panel, input.connectedPivotIds)
+      if (connected !== panel) changeSlicerPanel(ctx, panel, connected, true)
+    }
+    return
+  }
+  if (!input.enabled) return
+  if (fieldsWithFilterPanel(ctx, input.pivotId).has(field))
+    throw new Error(t('appFieldFilterTaken'))
+  const problem = handleCreateSlicer(
+    {
+      ...ctx,
+      slicerPicker: {
+        sheetId: sheet.id,
+        pivotPath: input.pivotId,
+        fields: [{ field, name: input.field }],
+      },
+    },
+    field,
+    input.connectedPivotIds,
+  )
+  if (problem) throw new Error(problem)
+}
+
 /// Creates the slicer panel after field selection: members come from the pivot
 /// cache's sharedItems; initial selection = currently visible (unhidden)
 /// members. Returns an error message; null = success.
-export function handleCreateSlicer(ctx: PivotActionContext, field: number): string | null {
+export function handleCreateSlicer(ctx: PivotActionContext, field: number, connected?: readonly string[]): string | null {
   const state = ctx.lazyWorkbookRef.current
   const picker = ctx.slicerPicker
   if (!state || !picker) return t('appSlicerPivotStale')
   const definition = state.pivotDefinitions.get(picker.pivotPath)
   if (!definition) return t('appPivotDefNotLoaded')
-  const members: SlicerMember[] = []
-  const selected: number[] = []
-  definition.fieldItems[field]?.forEach((item, member) => {
-    if (item.x === null) return
-    const shared = definition.fields[field]?.sharedItems[item.x]
-    members.push({
-      member,
-      label:
-        shared === null || shared === undefined || shared === '' ? t('appBlank') : String(shared),
-    })
-    if (!item.hidden) selected.push(member)
-  })
+  const members = slicerMembers(definition, field)
+  const selected = members.filter(member => !definition.fieldItems[field]![member.member]!.hidden).map(member => member.member)
   if (members.length === 0) return t('appFieldNoMembers')
   const slicer: SlicerUiState = {
     id: `slicer-${Date.now().toString(36)}-${ctx.slicers.length + 1}`,
@@ -638,97 +939,56 @@ export function handleCreateSlicer(ctx: PivotActionContext, field: number): stri
     members,
     selected,
   }
-  ctx.setSlicers((current) => [...current, slicer])
+  const panel = connected ? connectSlicer(ctx, slicer, connected) : slicer
+  changeSlicerPanel(ctx, null, panel, panel !== slicer)
   ctx.setMessage(t('appSlicerCreated', { name: slicer.fieldName }))
   return null
 }
 
-/// Applies the slicer's selection to the pivot: unselected members become
-/// hidden entries, the layout is rebuilt and recomputed, and the output area is
-/// rewritten wholesale via the refresh "growth" path (the layout may shrink or
-/// recover). Returns an error message; null = success (incl. no-change no-ops).
-export function applySlicerSelection(
+/** Prepare the complete grid change before writing any of a control's connected reports. */
+function preparePivotSelection(
   ctx: PivotActionContext,
-  // Both slicers and timelines apply through here (same hidden-items model).
-  slicer: { readonly sheetId: string; readonly pivotPath: string; readonly field: number },
+  pivotPath: string,
+  field: number,
   selectedMembers: readonly number[] | null,
-): string | null {
+) {
   const state = ctx.lazyWorkbookRef.current
-  const runtime = ctx.univerRef.current
-  if (!state || !runtime) return t('appOpenXlsxFirst')
-  if (!state.formulaMode || !state.flags.preloadComplete) {
-    return t('appSlicerNeedsFullLoad')
-  }
-  const workbook = runtime.univerAPI.getActiveWorkbook()
-  const sheetMeta = state.file.sheets.find((sheet) => sheet.id === slicer.sheetId)
-  const pivot = sheetMeta?.pivotTables.find((entry) => entry.path === slicer.pivotPath)
-  if (!workbook || !sheetMeta || !pivot) return t('appSlicerPivotMissing')
-  const target = workbook.getSheetBySheetId(slicer.sheetId)
-  if (!target) return t('appSlicerSheetMissing')
-  const definition = state.pivotDefinitions.get(pivot.path)
-  if (!definition) return t('appPivotDefNotLoaded')
-  const sourceSheet = workbook
-    .getSheets()
-    .find((sheet) => sheet.getSheetName() === definition.sourceSheet)
-  if (!sourceSheet) return t('appPivotSourceSheetMissing', { name: definition.sourceSheet })
-  try {
-    const sourceValues = readPivotSourceGrid(
-      sourceSheet.getRange(definition.sourceRef),
-      ctx.lazyWorkbookRef.current?.file.date1904 === true,
-    )
-    const next = applyPivotSlicer(definition, sourceValues, slicer.field, selectedMembers)
-    if (next === definition) return null
-    const { data } = recomputePivotData(next, sourceValues)
-    const bounds = parseRange(definition.outputRef)
-    const newOutputRef = applyGrownPivotOutput(target, next, data, bounds)
-    if (pivot.cachePath !== null) {
-      // Save both the resized output ref and exact pivotField hidden-item
-      // snapshot; refreshOnLoad then rebuilds the cache without losing the
-      // explicit member filter.
-      recordPivotRefreshUpdate(
-        state.editJournal,
-        pivot.cachePath,
-        slicer.sheetId,
-        newOutputRef,
-        undefined,
-        {
-          pivotPath: pivot.path,
-          memberHiddenItems: next.fieldItems.flatMap((items, field) =>
-            field === slicer.field
-              ? [
-                  {
-                    field,
-                    hiddenItems: items.flatMap((item, member) => (item.hidden ? [member] : [])),
-                  },
-                ]
-              : [],
-          ),
-        },
-      )
+  const workbook = ctx.univerRef.current?.univerAPI.getActiveWorkbook()
+  if (!state || !workbook) throw new Error(t('appOpenXlsxFirst'))
+  if (!state.formulaMode || !state.flags.preloadComplete) throw new Error(t('appSlicerNeedsFullLoad'))
+  const sheet = state.file.sheets.find(sheet => sheet.pivotTables.some(pivot => pivot.path === pivotPath))
+  const pivot = sheet?.pivotTables.find(pivot => pivot.path === pivotPath)
+  if (!sheet || !pivot) throw new Error(t('appSlicerPivotMissing'))
+  const target = workbook.getSheetBySheetId(sheet.id)
+  if (!target) throw new Error(t('appSlicerSheetMissing'))
+  const definition = state.pivotDefinitions.get(pivotPath)
+  if (!definition) throw new Error(t('appPivotDefNotLoaded'))
+  const source = workbook.getSheets().find(sheet => sheet.getSheetName().toLowerCase() === definition.sourceSheet.toLowerCase())
+  if (!source) throw new Error(t('appPivotSourceSheetMissing', { name: definition.sourceSheet }))
+  const values = readPivotSourceGrid(source.getRange(worksheetRangeRef(definition.sourceRef)), state.file.date1904 === true)
+  const next = applyPivotSlicer(definition, values, field, selectedMembers)
+  if (next === definition) return
+  const bounds = parseRange(definition.outputRef)
+  const { data } = recomputePivotData(next, values)
+  const output = preparePivotOutput(target, next, data, bounds)
+  const newBounds = parseRange(output.outputRef)
+  const commit = () => {
+    if (pivot.cachePath) {
+      const hiddenItems = next.fieldItems[field]!.flatMap((item, member) => item.hidden ? [member] : [])
+      recordPivotRefreshUpdate(state.editJournal, pivotPath, pivot.cachePath, sheet.id, output.outputRef, undefined, {
+        ...(next.rowLines !== definition.rowLines ? { rowLines: next.rowLines } : {}),
+        ...(next.colLines !== definition.colLines ? { colLines: next.colLines } : {}),
+        memberHiddenItems: [{ field, hiddenItems }],
+      })
       recordPivotCacheRefresh(state.editJournal, pivot.cachePath)
     }
-    state.pivotDefinitions.set(pivot.path, {
-      ...next,
-      outputRef: newOutputRef,
-    } as WorkbookPivotDefinition)
-    const newBounds = parseRange(newOutputRef)
-    const staleRange = sheetMeta.pivotRanges.find(
-      (range) =>
-        range.startRow === bounds.startRow &&
-        range.startColumn === bounds.startColumn &&
-        range.endRow === bounds.endRow &&
-        range.endColumn === bounds.endColumn,
-    )
-    if (staleRange) {
-      staleRange.endRow = newBounds.endRow
-      staleRange.endColumn = newBounds.endColumn
-    }
-    pivot.outputRef = newOutputRef
-    ctx.setPendingEdits(journalSize(state.editJournal))
-    return null
-  } catch (error) {
-    return error instanceof Error ? error.message : t('appSlicerFilterFailed')
+    state.pivotDefinitions.set(pivotPath, { ...next, outputRef: output.outputRef } as WorkbookPivotDefinition)
+    const stale = sheet.pivotRanges.find(range => range.startRow === bounds.startRow &&
+      range.startColumn === bounds.startColumn && range.endRow === bounds.endRow && range.endColumn === bounds.endColumn)
+    if (stale) Object.assign(stale, newBounds)
+    pivot.outputRef = output.outputRef
   }
+  return { sheetId: sheet.id, output, commit }
 }
 
 export function handleSlicerToggle(
@@ -745,44 +1005,40 @@ export function handleSlicerToggle(
     ctx.setMessage(t('appSlicerKeepOne'))
     return
   }
-  const failure = applySlicerSelection(ctx, slicer, next)
-  if (failure !== null) {
-    ctx.setMessage(failure)
+  try {
+    updateSlicerSelection(ctx, slicer, next)
+  } catch (error) {
+    ctx.setMessage(error instanceof Error ? error.message : t('appSlicerFilterFailed'))
     return
   }
-  ctx.setSlicers((current) =>
-    current.map((entry) => (entry.id === slicerId ? { ...entry, selected: next } : entry)),
-  )
   ctx.setMessage(t('appSlicerApplied', { name: slicer.fieldName }))
 }
 
 export function handleSlicerSelectAll(ctx: PivotActionContext, slicerId: string): void {
   const slicer = ctx.slicers.find((entry) => entry.id === slicerId)
   if (!slicer) return
-  const failure = applySlicerSelection(ctx, slicer, null)
-  if (failure !== null) {
-    ctx.setMessage(failure)
+  try {
+    updateSlicerSelection(
+      ctx,
+      slicer,
+      slicer.members.map((member) => member.member),
+    )
+  } catch (error) {
+    ctx.setMessage(error instanceof Error ? error.message : t('appSlicerFilterFailed'))
     return
   }
-  ctx.setSlicers((current) =>
-    current.map((entry) =>
-      entry.id === slicerId
-        ? { ...entry, selected: entry.members.map((item) => item.member) }
-        : entry,
-    ),
-  )
   ctx.setMessage(t('appSlicerCleared', { name: slicer.fieldName }))
 }
 
 export function handleRemoveSlicer(ctx: PivotActionContext, slicerId: string): void {
   const slicer = ctx.slicers.find((entry) => entry.id === slicerId)
   if (!slicer) return
-  const failure = applySlicerSelection(ctx, slicer, null)
-  if (failure !== null) {
-    ctx.setMessage(failure)
+  try {
+    changeSlicerPanel(ctx, slicer, null, slicer.selected.length !== slicer.members.length)
+  } catch (error) {
+    ctx.setMessage(error instanceof Error ? error.message : t('appSlicerFilterFailed'))
     return
   }
-  ctx.setSlicers((current) => current.filter((entry) => entry.id !== slicerId))
   ctx.setMessage(t('appSlicerRemoved', { name: slicer.fieldName }))
 }
 
@@ -816,7 +1072,7 @@ export function handleOpenTimelinePicker(ctx: PivotActionContext): void {
     seen.add(field)
     const meta = definition.fields[field]
     if (!meta || meta.grouping !== undefined) continue
-    if (timelineDomainOf(meta.sharedItems, definition.fieldItems[field] ?? []) === null) continue
+    if (timelineDomainOf(meta.sharedItems, definition.fieldItems[field] ?? [], state.file.date1904 === true) === null) continue
     fields.push({ field, name: meta.name || t('appFieldN', { n: field + 1 }) })
   }
   if (fields.length === 0) {
@@ -831,72 +1087,222 @@ export function handleOpenTimelinePicker(ctx: PivotActionContext): void {
   ctx.setTimelinePicker({ sheetId: found.sheetId, pivotPath: found.pivot.path, fields: available })
 }
 
-/// Creates the timeline panel after field selection. Returns an error message;
-/// null = success.
-export function handleCreateTimeline(ctx: PivotActionContext, field: number): string | null {
+type TimelineRange = TimelineUiState['range']
+
+export function setPivotTimeline(
+  ctx: PivotActionContext,
+  input: {
+    pivotId: string
+    field: string
+    enabled: boolean
+    connectedPivotIds?: readonly string[]
+    range?: TimelineRange | undefined
+    level?: TimelineLevel | undefined
+    selectionLevel?: TimelineLevel
+  },
+): void {
   const state = ctx.lazyWorkbookRef.current
-  const picker = ctx.timelinePicker
-  if (!state || !picker) return t('appSlicerPivotStale')
-  const definition = state.pivotDefinitions.get(picker.pivotPath)
-  if (!definition) return t('appPivotDefNotLoaded')
+  const matches = ctx.timelines.filter(panel => reportPaths(panel).includes(input.pivotId) && panel.fieldName === input.field)
+  if (matches.length > 1) throw new Error('Multiple timelines bind this pivot field.')
+  const previous = matches[0] ?? null
+  const owner = previous?.pivotPath ?? input.pivotId
+  const definition = state?.pivotDefinitions.get(owner)
+  const host = state?.file.sheets.find((sheet) =>
+    sheet.pivotTables.some((p) => p.path === owner),
+  )
+  if (!state || !definition || !host) throw new Error(t('appPivotDefNotLoaded'))
+  const field = definition.fields.findIndex((meta) => meta.name === input.field)
   const meta = definition.fields[field]
-  const domain = timelineDomainOf(meta?.sharedItems ?? [], definition.fieldItems[field] ?? [])
-  if (!domain) return t('appTimelineNoDateFields')
-  const timeline: TimelineUiState = {
-    id: `timeline-${Date.now().toString(36)}-${ctx.timelines.length + 1}`,
-    sheetId: picker.sheetId,
-    pivotPath: picker.pivotPath,
-    field,
-    fieldName: meta?.name || t('appFieldN', { n: field + 1 }),
-    members: domain.members,
-    minMonth: domain.minMonth,
-    maxMonth: domain.maxMonth,
-    range: null,
+  const dimensions = [
+    ...definition.rowFields,
+    ...definition.colFields,
+    ...definition.pageFields.map((p) => p.field),
+  ]
+  const domain =
+    meta && meta.grouping === undefined && dimensions.includes(field)
+      ? timelineDomainOf(meta.sharedItems, definition.fieldItems[field] ?? [], state.file.date1904 === true)
+      : null
+  if (!domain) throw new Error(t('appTimelineNoDateFields'))
+  if (!input.enabled && !previous) return
+  const level = input.level ?? previous?.level ?? 'month'
+  const selectionLevel = input.range === undefined ? previous?.selectionLevel ?? level : input.selectionLevel ?? input.level ?? 'month'
+  let range = input.enabled ? input.range === undefined ? previous?.range ?? null : input.range : null
+  let dates = range && timelineCalendarRange(range)
+  const limits = previous?.dateBounds ?? timelineCalendarRange({ start: domain.minMonth, end: domain.maxMonth })
+  if (dates && (dates.start < limits.start || dates.end > limits.end)) {
+    if (!['year', 'quarter'].includes(selectionLevel) || dates.end < limits.start || dates.start > limits.end)
+      throw new Error(t('appTimelineEmptyRange'))
+    dates = range = { start: dates.start < limits.start ? limits.start : dates.start, end: dates.end > limits.end ? limits.end : dates.end }
   }
-  ctx.setTimelines((current) => [...current, timeline])
-  ctx.setMessage(t('appTimelineCreated', { name: timeline.fieldName }))
-  return null
+  const prior = previous?.range && timelineCalendarRange(previous.range)
+  const changeFilter = prior?.start !== dates?.start || prior?.end !== dates?.end
+  if (!previous && fieldsWithFilterPanel(ctx, input.pivotId).has(field))
+    throw new Error(t('appFieldFilterTaken'))
+  const selection = timelineSelection(domain, range)
+  if (selection?.length === 0) throw new Error(t('appTimelineEmptyRange'))
+  let next: TimelineUiState | null = input.enabled
+    ? {
+        ...domain,
+        id: previous?.id ?? crypto.randomUUID(),
+        sheetId: host.id,
+        pivotPath: owner,
+        field,
+        fieldName: input.field,
+        ...previous,
+        level, selectionLevel, range,
+      }
+    : null
+  let connectionsChanged = false
+  if (next && input.connectedPivotIds) {
+    const paths = checkedReportPaths(ctx, next, input.connectedPivotIds)
+    connectionsChanged = !sameReports(paths, reportPaths(next))
+    if (connectionsChanged) {
+      const pivotPath = paths[0]!
+      const target = state.pivotDefinitions.get(pivotPath)!
+      const field = target.fields.findIndex(meta => meta.name === input.field)
+      const domain = reportDateDomain(target, field, state.file.date1904 === true)!
+      next = { ...next, ...domain, pivotPath, field, pivotPaths: paths }
+    }
+  }
+  if (previous && next && !changeFilter && !connectionsChanged && level === (previous.level ?? 'month') &&
+      selectionLevel === (previous.selectionLevel ?? 'month')) return
+  changeFilterPanel(
+    ctx,
+    state.editJournal.timelines,
+    ctx.setTimelines,
+    previous,
+    next,
+    selection,
+    changeFilter || connectionsChanged,
+  )
 }
 
-/// Applies a month range (null = clear) through the slicer mechanism.
+export function handleCreateTimeline(ctx: PivotActionContext, field: number): string | null {
+  const picker = ctx.timelinePicker
+  const name = picker?.fields.find((option) => option.field === field)?.name
+  if (!picker || !name) return t('appSlicerPivotStale')
+  try {
+    setPivotTimeline(ctx, { pivotId: picker.pivotPath, field: name, enabled: true, range: null })
+    ctx.setMessage(t('appTimelineCreated', { name }))
+    return null
+  } catch (error) {
+    return error instanceof Error ? error.message : t('appSlicerFilterFailed')
+  }
+}
+
+function updateTimeline(
+  ctx: PivotActionContext,
+  id: string,
+  enabled: boolean,
+  range: TimelineRange | undefined,
+  level?: TimelineLevel,
+): void {
+  const panel = ctx.timelines.find((entry) => entry.id === id)
+  if (!panel) return
+  try {
+    setPivotTimeline(ctx, { pivotId: panel.pivotPath, field: panel.fieldName, enabled, range, level: level ?? panel.level })
+    if (range === undefined) return
+    ctx.setMessage(
+      t(!enabled ? 'appTimelineRemoved' : range ? 'appTimelineApplied' : 'appTimelineCleared', {
+        name: panel.caption ?? panel.fieldName,
+      }),
+    )
+  } catch (error) {
+    ctx.setMessage(error instanceof Error ? error.message : t('appSlicerFilterFailed'))
+  }
+}
+
 export function handleTimelineRange(
   ctx: PivotActionContext,
-  timelineId: string,
-  range: { readonly start: MonthKey; readonly end: MonthKey } | null,
+  id: string,
+  range: TimelineRange | undefined,
+  level?: TimelineLevel,
 ): void {
-  const timeline = ctx.timelines.find((entry) => entry.id === timelineId)
-  if (!timeline) return
-  const selected = timelineSelection(
-    { members: timeline.members, minMonth: timeline.minMonth, maxMonth: timeline.maxMonth },
-    range,
-  )
-  if (selected !== null && selected.length === 0) {
-    ctx.setMessage(t('appTimelineEmptyRange'))
-    return
-  }
-  const failure = applySlicerSelection(ctx, timeline, selected)
-  if (failure !== null) {
-    ctx.setMessage(failure)
-    return
-  }
-  ctx.setTimelines((current) =>
-    current.map((entry) => (entry.id === timelineId ? { ...entry, range } : entry)),
-  )
-  ctx.setMessage(
-    range === null
-      ? t('appTimelineCleared', { name: timeline.fieldName })
-      : t('appTimelineApplied', { name: timeline.fieldName }),
-  )
+  updateTimeline(ctx, id, true, range, level)
 }
 
-export function handleRemoveTimeline(ctx: PivotActionContext, timelineId: string): void {
-  const timeline = ctx.timelines.find((entry) => entry.id === timelineId)
-  if (!timeline) return
-  const failure = applySlicerSelection(ctx, timeline, null)
-  if (failure !== null) {
-    ctx.setMessage(failure)
-    return
+export function handleRemoveTimeline(ctx: PivotActionContext, id: string): void {
+  updateTimeline(ctx, id, false, null)
+}
+
+export function restoreTimelinePanels(
+  state: LazyWorkbookState,
+  entries: readonly WorkbookTimelinePart[],
+): TimelineUiState[] {
+  return entries.flatMap((entry) => {
+    const definition = state.pivotDefinitions.get(entry.pivotPath)
+    const field = definition?.fields.findIndex((meta) => meta.name === entry.sourceName) ?? -1
+    const meta = definition?.fields[field]
+    if (!meta || !definition) return []
+    const domain = timelineDomainOf(meta.sharedItems, definition.fieldItems[field] ?? [], state.file.date1904 === true)
+    if (!domain) return []
+    return [
+      {
+        ...entry,
+        members: domain.members,
+        id: crypto.randomUUID(),
+        field,
+        fieldName: entry.sourceName,
+      },
+    ]
+  })
+}
+
+/// Restores slicer panels from the file's x14 parts after the pivot
+/// definitions have loaded (open flow). Best effort: an entry whose pivot,
+/// field, or member list cannot be resolved is skipped — its parts stay in
+/// the file untouched (and invisible) rather than blocking the open.
+export function restoreSlicerPanels(
+  state: LazyWorkbookState,
+  entries: readonly WorkbookSlicerPart[],
+): SlicerUiState[] {
+  const slicers: SlicerUiState[] = []
+  for (const entry of entries) {
+    if (entry.olap || entry.pivotCacheDefinitionPath === null) continue
+    const reports = state.file.sheets.flatMap(sheet => sheet.pivotTables
+      .filter(pivot => pivot.cachePath === entry.pivotCacheDefinitionPath)
+      .map(pivot => ({ sheet, pivot })))
+    const paths = entry.pivotPaths ?? (reports.length === 1 ? [reports[0]!.pivot.path] : [])
+    if (!paths.every(path => reports.some(report => report.pivot.path === path))) continue
+    const host = reports.find(report => report.pivot.path === paths[0])
+    if (!host) continue
+    const definition = state.pivotDefinitions.get(host.pivot.path)
+    if (!definition) continue
+    const field = definition.fields.findIndex((meta) => meta.name === entry.sourceName)
+    if (field < 0) continue
+    const fieldName = definition.fields[field]?.name || t('appFieldN', { n: field + 1 })
+    const members = slicerMembers(definition, field)
+    if (members.length === 0) continue
+    const selectedX = entry.selectedItems === null ? null : new Set(entry.selectedItems)
+    const selected =
+      selectedX === null
+        ? members.map((item) => item.member)
+        : members.filter((item) => selectedX.has(item.x)).map((item) => item.member)
+    // The control lives on the sheet its worksheet rel names, which for
+    // dashboard files is not the pivot's sheet. Saving uses this id to wire
+    // the rel/ext/frame; the pivot's sheet would strand the original control
+    // and leave one slicer part referenced from two sheets.
+    const panelSheetId =
+      entry.sheetId !== '' && state.file.sheets.some((sheet) => sheet.id === entry.sheetId)
+        ? entry.sheetId
+        : host.sheet.id
+    slicers.push({
+      id: `slicer-${Date.now().toString(36)}-${slicers.length + 1}`,
+      sheetId: panelSheetId,
+      pivotPath: host.pivot.path,
+      pivotPaths: paths,
+      field,
+      fieldName,
+      caption: entry.caption,
+      members,
+      // A cache with no readable selection (or an all-empty one) restores
+      // unfiltered rather than hiding everything.
+      selected: selected.length === 0 ? members.map((item) => item.member) : selected,
+      name: entry.name,
+      partPath: entry.partPath,
+      cachePath: entry.cachePath,
+      cacheName: entry.cacheName,
+    })
   }
-  ctx.setTimelines((current) => current.filter((entry) => entry.id !== timelineId))
-  ctx.setMessage(t('appTimelineRemoved', { name: timeline.fieldName }))
+  return slicers
 }

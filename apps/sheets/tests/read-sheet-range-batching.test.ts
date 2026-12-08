@@ -61,7 +61,7 @@ const sheetMeta = {
   columnCount: 200,
 } as unknown as LazyWorkbookState['file']['sheets'][number]
 
-describe('readSheetRangeMapped: over-cap reads are row-batched', () => {
+describe('streamed worksheet reads', () => {
   beforeEach(() => {
     readWorkbookRange.mockClear()
     vi.stubGlobal('window', { desktopApi: { readWorkbookRange } })
@@ -69,6 +69,43 @@ describe('readSheetRangeMapped: over-cap reads are row-batched', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals()
+  })
+
+  it('shows a localized row count when the first sheet arrives before the interface catalog', async () => {
+    vi.unstubAllGlobals()
+    vi.resetModules()
+    const { loadVisibleRange } = await import('../src/renderer/univer-sync')
+    const initial = state()
+    const current = {
+      ...initial,
+      file: {
+        ...initial.file,
+        name: 'Budget.xlsx',
+        sheets: [{ ...sheetMeta, rowCount: 3, tables: [] }],
+      },
+    }
+    const worksheet = { getSheetId: () => 's1', getVisibleRange: () => null }
+    const runtime = {
+      univerAPI: { getActiveWorkbook: () => ({ getActiveSheet: () => worksheet }) },
+    }
+    vi.stubGlobal('window', {
+      desktopApi: {
+        readWorkbookRange: async () => ({
+          cells: [],
+          rows: [],
+          merges: [],
+          hyperlinks: [],
+          conditionalRules: [],
+          dataValidations: [],
+          indexedThroughRow: null,
+          indexingComplete: true,
+          protectedRanges: [],
+        }),
+      },
+    })
+    const message = vi.fn()
+    await loadVisibleRange(runtime as never, { current }, worksheet as never, message)
+    expect(message).toHaveBeenLastCalledWith('正在流式加载 Budget.xlsx：3 行可用。')
   })
 
   it('splits a range that would exceed the sidecar cell budget', async () => {

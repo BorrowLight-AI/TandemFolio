@@ -1,4 +1,6 @@
-import type { WorkbookFile } from '../shared/desktop-api'
+// Modified by TandemFolio contributors for the browser's native table and pivot styles.
+import type { CustomTableStyle, WorkbookCellStyle, WorkbookFile } from '../shared/desktop-api'
+import { attribute as xmlAttribute, opening, partChildren } from '../gateway/xlsx-package-xml'
 
 type PivotTable = WorkbookFile['sheets'][number]['pivotTables'][number]
 type PivotStyle = Omit<PivotTable, 'path' | 'cachePath' | 'outputRef'>
@@ -360,12 +362,67 @@ export function readPivotStyleMetadata(
   }
 }
 
-/** Resolves Excel's built-in table style families against the workbook theme. */
+/** Workbook-defined table styles refer to entries in the stylesheet's differential-format list. */
+export function readCustomTableStyles(stylesXml: string, styles: readonly WorkbookCellStyle[], theme: readonly string[] = DEFAULT_THEME): CustomTableStyle[] {
+  const section = partChildren(stylesXml, 'tableStyles')[0]
+  if (!section) return []
+  const paletteColor = (rgb?: string, slot?: number, shade?: number) =>
+    rgb ?? (slot !== undefined && theme[slot] ? tint(theme[slot]!, shade ?? 0) : undefined)
+  return partChildren(section.xml, 'tableStyle').flatMap(style => {
+    const tag = opening(style.xml)
+    const name = xmlAttribute(tag, 'name')
+    if (!name || /^(0|false)$/i.test(xmlAttribute(tag, 'table') ?? '')) return []
+    const palette: CustomTableStyle['palette'] = {}
+    for (const element of partChildren(style.xml, 'tableStyleElement')) {
+      const id = xmlAttribute(element.xml, 'dxfId')
+      const dxf = id && /^\d+$/.test(id) ? styles[Number(id)] : undefined
+      if (!dxf) continue
+      const fill = paletteColor(dxf.fillColor, dxf.fillColorTheme, dxf.fillColorTint)
+      const font = paletteColor(dxf.fontColor, dxf.fontColorTheme, dxf.fontColorTint)
+      const edge = (prefix: 'wholeTable' | 'innerHorizontal' | 'innerVertical' | 'headerBottom' | 'totalRow', border: WorkbookCellStyle['borderTop']) => {
+        if (border?.color) palette[`${prefix}BorderColor`] = border.color
+        if (border?.style) palette[`${prefix}BorderStyle`] = border.style
+      }
+      switch (xmlAttribute(element.xml, 'type')) {
+        case 'wholeTable':
+          if (fill) palette.wholeTableFill = fill
+          if (font) palette.bodyFontColor = font
+          edge('wholeTable', dxf.borderLeft ?? dxf.borderTop)
+          edge('innerHorizontal', dxf.borderInnerHorizontal)
+          edge('innerVertical', dxf.borderInnerVertical)
+          break
+        case 'headerRow':
+          if (fill) palette.headerFill = fill
+          if (font) palette.headerFontColor = font
+          edge('headerBottom', dxf.borderBottom)
+          break
+        case 'totalRow':
+          if (fill) palette.totalRowFill = fill
+          if (font) palette.totalRowFontColor = font
+          edge('totalRow', dxf.borderTop)
+          break
+        case 'firstColumn': if (fill) palette.firstColumnFill = fill; break
+        case 'lastColumn': if (fill) palette.lastColumnFill = fill; break
+        case 'firstRowStripe': if (fill) palette.stripeFill = fill; break
+        case 'secondRowStripe': if (fill) palette.secondRowStripeFill = fill; break
+        case 'firstColumnStripe': if (fill) palette.columnStripeFill = fill; break
+        case 'secondColumnStripe': if (fill) palette.secondColumnStripeFill = fill; break
+        case 'firstHeaderCell': if (font) palette.firstHeaderCellFontColor = font; break
+      }
+    }
+    return [{ name, palette }]
+  })
+}
+
+/** Resolves workbook-defined styles and Excel's built-in table style families. */
 export function readTableStyleMetadata(
   styleName: string | undefined,
   themeColors: readonly string[] = DEFAULT_THEME,
+  customStyles?: readonly CustomTableStyle[],
 ): TableStyle {
   if (!styleName) return {}
+  const custom = customStyles?.find(style => style.name.toLowerCase() === styleName.toLowerCase())
+  if (custom) return custom.palette
   const match = /^TableStyle(Light|Medium|Dark)(\d+)$/.exec(styleName)
   const family = match?.[1]?.toLowerCase() ?? 'medium'
   const number = match ? Number(match[2]) : 2

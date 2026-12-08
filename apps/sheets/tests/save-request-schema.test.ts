@@ -35,6 +35,13 @@ function emptyRequest(mode: 'save' | 'save-as') {
 }
 
 describe('workbookSaveRequestSchema', () => {
+  it('accepts cached results for a live formula graph larger than the cell edit batch', () => {
+    const formulaValues = Array.from({ length: 10_002 }, (_, row) => ({
+      sheetId: 'sheet-1', row, column: 0, value: row + 5,
+    }))
+    expect(workbookSaveRequestSchema.safeParse({ ...emptyRequest('save-as'), formulaValues }).success).toBe(true)
+  })
+
   it('accepts an empty save-as request', () => {
     expect(() => workbookSaveRequestSchema.parse(emptyRequest('save-as'))).not.toThrow()
   })

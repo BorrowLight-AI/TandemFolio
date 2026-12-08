@@ -1,3 +1,5 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
+import { rootTail } from './xlsx-root-tail'
 /// Declarative conditional-formatting save: the renderer snapshots the full
 /// Univer rule set of a dirty sheet and this module rewrites every
 /// `<conditionalFormatting>` section from it (mirroring the filter recipe).
@@ -89,9 +91,9 @@ export function applyCfRules(
 ): string {
   // Blocks whose cfRule carries an extLst are the base half of an x14
   // extension (linked via x14:id) — kept verbatim and guarded below. The
-  // x14 part in the worksheet extLst is never rewritten.
+  // x14 companion is removed by its ID only when the base rule was deleted.
   const preserved: PreservedBlock[] = []
-  const xml = worksheetXml.replace(
+  let xml = worksheetXml.replace(
     /<conditionalFormatting\b[^>]*>[\s\S]*?<\/conditionalFormatting>|<conditionalFormatting\b[^>]*\/>/g,
     (block) => {
       if (!/<extLst\b/.test(block)) return ''
@@ -136,12 +138,26 @@ export function applyCfRules(
     }
     sections.push(serializeRule(rule, nextPriority(), dxfs))
   }
-  const removed = preserved.find((block) => !block.matched)
-  if (removed) throw new CfEditError(linkedMessage(removed.text))
+  const deletedIds = new Set<string>()
+  for (const block of preserved.filter((item) => !item.matched)) {
+    const extensions = [...block.text.matchAll(/<ext\b([^>]*?)>([\s\S]*?)<\/ext>/g)]
+    for (const extension of extensions) {
+      if (!/\buri=["']\{B025F937-C7B1-47D3-B67F-A62EFF666E3E\}["']/i.test(extension[1]!)) {
+        throw new CfEditError(linkedMessage(block.text))
+      }
+      const id = /^\s*<((?:[\w.-]+:)?id)>([^<]+)<\/\1>\s*$/.exec(extension[2]!)?.[2]
+      if (!id) throw new CfEditError(linkedMessage(block.text))
+      deletedIds.add(id.trim().toLowerCase())
+    }
+    if (!extensions.length) throw new CfEditError(linkedMessage(block.text))
+    xml = xml.replace(block.text, '')
+  }
+  if (deletedIds.size) xml = removeLinkedCfRules(xml, deletedIds)
 
   if (sections.length === 0) return xml
   const body = sections.join('')
-  const last = preserved[preserved.length - 1]
+  const remaining = preserved.filter((block) => block.matched)
+  const last = remaining[remaining.length - 1]
   if (last) {
     const end = xml.lastIndexOf(last.text) + last.text.length
     return xml.slice(0, end) + body + xml.slice(end)
@@ -156,6 +172,40 @@ export function applyCfRules(
   const end = xml.lastIndexOf('</worksheet>')
   if (end === -1) throw new CfEditError('Worksheet has no closing element.')
   return xml.slice(0, end) + body + xml.slice(end)
+}
+
+// A linked base rule and its x14 refinement have the same ID. Other rules
+// on the same range (including foreign-only x14 rules) must survive a clear.
+function removeLinkedCfRules(xml: string, ids: Set<string>): string {
+  const extensions =
+    /<ext\b[^>]*\buri="\{78C0D931-6437-407D-A8[EF]E-F0AAD7539E65\}"[^>]*>([\s\S]*?)<\/ext>/gi
+  const updated = xml.replace(extensions, (original, body: string) => {
+    let content = body.replace(
+      /<((?:[\w.-]+:)?cfRule)\b([^>]*?)(?:\/>|>[\s\S]*?<\/\1>)/g,
+      (rule, _tag, attrs: string) => {
+        const id = /(?:^|\s)id="([^"]+)"/.exec(attrs)?.[1]
+        return id && ids.has(id.trim().toLowerCase()) ? '' : rule
+      },
+    )
+    if (content === body) return original
+    content = content
+      .replace(
+        /<((?:[\w.-]+:)?conditionalFormatting)\b[^>]*>\s*<(?:[\w.-]+:)?sqref\b[^>]*>[^<]*<\/(?:[\w.-]+:)?sqref>\s*<\/\1>/g,
+        '',
+      )
+      .replace(/<((?:[\w.-]+:)?conditionalFormattings?)\b[^>]*>\s*<\/\1>/g, '')
+    return content.trim() ? original.slice(0, original.indexOf('>') + 1) + content + '</ext>' : ''
+  })
+  if (updated === xml) return xml
+  const tail = rootTail(updated, 'worksheet')
+  if (!tail?.extLst || tail.extLst.selfClosing) return updated
+  const { open, close } = tail.extLst
+  return updated
+    .slice(open, close)
+    .replace(/^<extLst\b[^>]*>/, '')
+    .trim()
+    ? updated
+    : updated.slice(0, open) + updated.slice(close + '</extLst>'.length)
 }
 
 function linkedMessage(block: string): string {

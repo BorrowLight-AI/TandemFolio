@@ -1,8 +1,12 @@
+import { childElements } from './xlsx-style-entries'
+import { type PivotShowDataAs, PIVOT_SHOW_AS_EXT, X14_NS, showDataAsFromOoxml, showDataAsNeedsBaseField, showDataAsNeedsBaseItem, PIVOT_BASE_ITEM_PREVIOUS, PIVOT_BASE_ITEM_NEXT } from '../domain/pivot-value-modes'
+// Modified by TandemFolio contributors for native statistical PivotTable aggregations.
 /// PivotTable definition reader: parses a pivotTable part plus its
 /// pivotCacheDefinition into the layout/fields model the recompute engine
 /// consumes. Anything outside the supported envelope lands in `unsupported`
 /// (with a reason) instead of producing a silently wrong refresh.
 
+import { PIVOT_AGGREGATIONS } from '../domain/pivot-aggregation'
 import type { PivotFilterDef } from '../domain/pivot-filters'
 import { parsePivotFormula } from '../domain/pivot-formula'
 import { isValidGrouping, type PivotFieldGrouping } from '../domain/pivot-grouping'
@@ -48,13 +52,15 @@ export interface PivotLayoutLine {
 
 /// "Show values as" modes that support refresh (subset of the ECMA-376
 /// dataField@showDataAs enum): percent of grand total / row total / column total.
-export type PivotShowDataAs = 'percentOfTotal' | 'percentOfRow' | 'percentOfCol'
+export type { PivotShowDataAs } from '../domain/pivot-value-modes'
 
 export interface PivotDataField {
   readonly name: string
   readonly field: number
   readonly subtotal: string
   /// "Show values as" mode; undefined = normal (show the aggregate directly).
+  readonly baseField?: number | undefined
+  readonly baseItem?: number | undefined
   readonly showDataAs?: PivotShowDataAs | undefined
   /// Formula of a calculated field (present when field points at a cacheField
   /// with a formula): each group first SUMs the referenced source fields, then
@@ -87,17 +93,8 @@ export interface PivotDefinition {
   readonly unsupported: readonly string[]
 }
 
-const SUPPORTED_SUBTOTALS = new Set([
-  'sum',
-  'count',
-  'countNums',
-  'average',
-  'max',
-  'min',
-  'product',
-])
+const SUPPORTED_SUBTOTALS = new Set<string>([...PIVOT_AGGREGATIONS, 'countNums', 'product'])
 
-const SUPPORTED_SHOW_DATA_AS = new Set<string>(['percentOfTotal', 'percentOfRow', 'percentOfCol'])
 
 function attr(element: string, name: string): string | null {
   const found = new RegExp(` ${name}="([^"]*)"`).exec(element)
@@ -304,25 +301,110 @@ export function parsePivotDefinition(
   const rowFields = readAxis('rowFields')
   const colFields = readAxis('colFields')
 
+  const pivotRoot = /<pivotTableDefinition\b[^>]*>/.exec(pivotTableXml)?.[0] ?? ''
   const dataFieldsBlock = firstElement(pivotTableXml, 'dataFields')
   const dataFields: PivotDataField[] = (
     dataFieldsBlock === null ? [] : elements(dataFieldsBlock, 'dataField')
   ).map((fieldXml) => {
-    // showDataAs="normal" (or absent) = normal display, not recorded; unsupported
-    // display modes only record an unsupported reason, and the mode itself is not
-    // carried over (the IPC schema only accepts supported enum values).
-    const showDataAs = attr(fieldXml, 'showDataAs')
-    if (showDataAs !== null && showDataAs !== 'normal' && !SUPPORTED_SHOW_DATA_AS.has(showDataAs)) {
-      unsupported.push(`"show values as" mode "${showDataAs}" does not support recompute`)
+    // showDataAs="normal" (or absent) = normal display, not recorded; the file
+    // spelling "percent" maps to our "% Of…" mode. Unsupported display modes
+    // only record an unsupported reason, and the mode itself is not carried
+    // over (the IPC schema only accepts supported enum values).
+    const fieldOpening = fieldXml.slice(0, fieldXml.indexOf('>') + 1)
+    const extList = firstElement(fieldXml, 'extLst')
+    const extension =
+      extList &&
+      elements(extList, 'ext').find(
+        (ext) =>
+          attr(ext.slice(0, ext.indexOf('>') + 1), 'uri')?.toUpperCase() === PIVOT_SHOW_AS_EXT,
+      )
+    let extendedMode: string | null = null
+    if (extension) {
+      const inner = extension.slice(extension.indexOf('>') + 1, extension.lastIndexOf('</ext>'))
+      const child = childElements(inner).find(
+        (element) => element.name.split(':').at(-1) === 'dataField',
+      )
+      const prefix = child?.name.includes(':') ? child.name.split(':')[0] : ''
+      const binding = prefix ? `xmlns:${prefix}` : 'xmlns'
+      // Namespace declarations inherit from every ancestor, with the nearest
+      // declaration taking precedence over any binding on the workbook root.
+      const ancestry = [
+        pivotRoot,
+        dataFieldsBlock!,
+        fieldOpening,
+        extList!,
+        extension,
+        child?.xml ?? '',
+      ]
+      const namespace = ancestry.reduce((inScope, element) => {
+        const opening = element.slice(0, element.indexOf('>') + 1)
+        const declared = [...opening.matchAll(/\s(xmlns(?::[\w.-]+)?)\s*=\s*(["'])(.*?)\2/g)].find(
+          (attribute) => attribute[1] === binding,
+        )?.[3]
+        return declared ?? inScope
+      }, '')
+      if (!child || namespace !== X14_NS) {
+        unsupported.push('The pivot data field extension has an unrecognized element or namespace.')
+      } else {
+        extendedMode = attr(child.xml, 'pivotShowAs')
+      }
+    }
+    const ooxmlMode = extendedMode ?? attr(fieldOpening, 'showDataAs')
+    const showDataAs =
+      ooxmlMode === null || ooxmlMode === 'normal' ? null : showDataAsFromOoxml(ooxmlMode)
+    if (ooxmlMode !== null && ooxmlMode !== 'normal' && showDataAs === null) {
+      unsupported.push(`"show values as" mode "${ooxmlMode}" does not support recompute`)
     }
     const field = Number(attr(fieldXml, 'fld') ?? '0')
+    const dataFieldName = decodeEntities(attr(fieldXml, 'name') ?? '')
+    // Base-field modes: the base field must be a row/column axis field and the
+    // base item a concrete member of it — Excel's "(previous)"/"(next)" special
+    // values and anything out of range fail closed.
+    let baseField: number | undefined
+    let baseItem: number | undefined
+    if (showDataAs !== null && showDataAsNeedsBaseField(showDataAs)) {
+      const candidateField = attr(fieldXml, 'baseField')
+      const parsedField = candidateField === null ? null : Number(candidateField)
+      const baseFieldOk =
+        parsedField !== null &&
+        Number.isInteger(parsedField) &&
+        fields[parsedField] !== undefined &&
+        (rowFields.includes(parsedField) || colFields.includes(parsedField))
+      if (!baseFieldOk) {
+        unsupported.push(
+          `the base field of data field "${dataFieldName}" does not support recompute`,
+        )
+      } else {
+        baseField = parsedField
+        if (showDataAsNeedsBaseItem(showDataAs)) {
+          const parsedItem = attr(fieldXml, 'baseItem')
+          const item = parsedItem === null ? null : Number(parsedItem)
+          if (item === PIVOT_BASE_ITEM_PREVIOUS || item === PIVOT_BASE_ITEM_NEXT) {
+            unsupported.push(
+              `the "(previous)"/"(next)" base item of data field "${dataFieldName}" does not support recompute`,
+            )
+          } else if (
+            item === null ||
+            !Number.isInteger(item) ||
+            item < 0 ||
+            fieldItems[parsedField!]?.[item] === undefined
+          ) {
+            unsupported.push(
+              `the base item of data field "${dataFieldName}" does not support recompute`,
+            )
+          } else {
+            baseItem = item
+          }
+        }
+      }
+    }
     return {
-      name: decodeEntities(attr(fieldXml, 'name') ?? ''),
+      name: dataFieldName,
       field,
       subtotal: attr(fieldXml, 'subtotal') ?? 'sum',
-      ...(showDataAs !== null && SUPPORTED_SHOW_DATA_AS.has(showDataAs)
-        ? { showDataAs: showDataAs as PivotShowDataAs }
-        : {}),
+      ...(showDataAs !== null ? { showDataAs } : {}),
+      ...(baseField !== undefined ? { baseField } : {}),
+      ...(baseItem !== undefined ? { baseItem } : {}),
       // Data fields pointing at a calculated field carry the formula; refresh
       // evaluates it.
       ...(formulaByField.has(field) ? { formula: formulaByField.get(field)! } : {}),

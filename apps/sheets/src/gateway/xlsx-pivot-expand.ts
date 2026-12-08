@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 /// Pivot layout growth: when a refresh sends an expanded output area (new row
 /// or column items entered the source data), the pivotTableDefinition's
 /// <location ref="…"> must be widened to match, and the new cells must be
@@ -9,9 +10,12 @@ import { columnIndex, columnLabel } from '../domain/cell-address'
 import type { MutablePackage } from './xlsx-drawing-add'
 import {
   buildCacheDefinitionXml,
+  readPageFieldMembers,
   buildPivotTableXml,
+  pivotAxisItemsXml,
   type PivotAddition,
 } from './xlsx-pivot-add'
+import type { PivotLayoutLine } from './xlsx-pivot'
 
 export class PivotExpandError extends Error {}
 
@@ -33,6 +37,8 @@ export interface PivotRefreshUpdate {
   /// e.g. "F1:G7".  May equal the current ref (no-op), larger, or (after a
   /// layout edit) smaller.
   readonly newOutputRef: string
+  readonly rowLines?: readonly PivotLayoutLine[] | undefined
+  readonly colLines?: readonly PivotLayoutLine[] | undefined
   /// Layout edit (A3): the full edited layout in the pivot-addition shape.
   /// The pivotTableDefinition and pivotCacheDefinition are regenerated from
   /// it — the original name, cacheId, and records rel id stay; the emptied
@@ -138,27 +144,22 @@ function updateLocationRef(pivotTableXml: string, newRef: string): string {
 function worksheetHasContentInArea(worksheetXml: string, area: AreaRef): boolean {
   // Walk every <row r="N"> in the range, then every <c r="XX"> in the column band.
   const { start, end } = area
-  const rowPattern = /<row\b([^>]*)>([\s\S]*?)<\/row>/g
+  const rowPattern = /<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g
   for (const rowMatch of worksheetXml.matchAll(rowPattern)) {
     const rAttr = /\br="(\d+)"/.exec(rowMatch[1] ?? '')
     if (!rAttr) continue
     const rowIdx = Number(rAttr[1]) - 1  // 0-based
     if (rowIdx < start.row || rowIdx > end.row) continue
     // Check each cell in this row
-    const cellPattern = /<c\b([^>]*)(?:\/>|>[\s\S]*?<\/c>)/g
-    for (const cellMatch of rowMatch[2]!.matchAll(cellPattern)) {
+    const cellPattern = /<c\b([^>]*?)(?:\/>|>[\s\S]*?<\/c>)/g
+    for (const cellMatch of (rowMatch[2] ?? '').matchAll(cellPattern)) {
       const rCell = /\br="([A-Z]+\d+)"/.exec(cellMatch[1] ?? '')
       if (!rCell) continue
       const colMatch = /^([A-Z]+)/.exec(rCell[1]!)
       if (!colMatch) continue
       const colIdx = columnIndex(colMatch[1]!)
       if (colIdx < start.col || colIdx > end.col) continue
-      // Cell exists in area — is it non-empty?
-      const cellXml = cellMatch[0]!
-      // Self-closing <c .../> or <c with no <v> = empty
-      if (cellXml.endsWith('/>')) continue
-      if (!/<v[^>]*>/.test(cellXml) && !/<is>/.test(cellXml)) continue
-      return true
+      if (/<(?:v|is|f)\b/.test(cellMatch[0])) return true
     }
   }
   return false
@@ -210,6 +211,7 @@ export async function applyPivotLayoutExpansions(
   pkg: MutablePackage,
   updates: readonly PivotRefreshUpdate[],
   touchedEntries: Set<string>,
+  worksheetsBeforeCellEdits?: ReadonlyMap<string, string>,
 ): Promise<void> {
   for (const update of updates) {
     if (
@@ -240,6 +242,7 @@ export async function applyPivotLayoutExpansions(
     if (
       sameArea &&
       update.relayout === undefined &&
+      update.rowLines === undefined && update.colLines === undefined &&
       (update.memberHiddenItems === undefined || update.memberHiddenItems.length === 0)
     ) {
       continue
@@ -260,7 +263,7 @@ export async function applyPivotLayoutExpansions(
       // Growth — check added cells for pre-existing content. Shrinking needs
       // no check: the renderer already cleared the leftover cells and saved
       // them as ordinary cell edits.
-      const worksheetXml = await pkg.readText(update.worksheetPath)
+      const worksheetXml = worksheetsBeforeCellEdits?.get(update.worksheetPath) ?? await pkg.readText(update.worksheetPath)
       const addedAreas = subtractAreas(newArea, oldArea)
       for (const added of addedAreas) {
         if (worksheetHasContentInArea(worksheetXml, added)) {
@@ -277,18 +280,23 @@ export async function applyPivotLayoutExpansions(
       let updatedTableXml = sameArea
         ? pivotTableXml
         : updateLocationRef(pivotTableXml, update.newOutputRef)
-      if (update.memberHiddenItems !== undefined && update.memberHiddenItems.length > 0) {
-        updatedTableXml = updatePivotMemberHiddenItems(
-          updatedTableXml,
-          update.memberHiddenItems,
-        )
-      }
+      updatedTableXml = applyPivotFilterLayout(updatedTableXml, update)
       pkg.write(pivotTablePath, updatedTableXml)
       touchedEntries.add(pivotTablePath)
       continue
     }
     await applyPivotRelayout(pkg, update, pivotTablePath, pivotTableXml, touchedEntries)
   }
+}
+
+function applyPivotFilterLayout(xml: string, update: PivotRefreshUpdate): string {
+  for (const [tag, lines] of [['rowItems', update.rowLines], ['colItems', update.colLines]] as const) {
+    if (!lines) continue
+    const block = new RegExp(`<${tag}\\b[^>]*?(?:/>|>[\\s\\S]*?</${tag}>)`)
+    if (!block.test(xml)) throw new PivotExpandError(`Pivot filter requires an existing ${tag} axis.`)
+    xml = xml.replace(block, () => pivotAxisItemsXml(lines, lines[0]?.members.length ?? 0, tag))
+  }
+  return update.memberHiddenItems?.length ? updatePivotMemberHiddenItems(xml, update.memberHiddenItems) : xml
 }
 
 function updatePivotMemberHiddenItems(
@@ -299,7 +307,7 @@ function updatePivotMemberHiddenItems(
   if (!pivotFieldsMatch || pivotFieldsMatch.index === undefined) {
     throw new PivotExpandError('Pivot member filtering requires a pivotFields block.')
   }
-  const fields = pivotFieldsMatch[1]!.match(/<pivotField\b[^>]*(?:\/>|>[\s\S]*?<\/pivotField>)/g) ?? []
+  const fields = pivotFieldsMatch[1]!.match(/<pivotField\b[^>]*?(?:\/>|>[\s\S]*?<\/pivotField>)/g) ?? []
   const seen = new Set<number>()
   for (const update of updates) {
     if (!Number.isSafeInteger(update.field) || update.field < 0 || update.field >= fields.length) {
@@ -314,7 +322,7 @@ function updatePivotMemberHiddenItems(
     if (!itemsMatch || itemsMatch.index === undefined) {
       throw new PivotExpandError(`Pivot member field ${update.field} has no items block.`)
     }
-    const items = itemsMatch[1]!.match(/<item\b[^>]*(?:\/>|>[\s\S]*?<\/item>)/g) ?? []
+    const items = itemsMatch[1]!.match(/<item\b[^>]*?(?:\/>|>[\s\S]*?<\/item>)/g) ?? []
     const hidden = new Set(update.hiddenItems)
     if (
       hidden.size !== update.hiddenItems.length ||
@@ -331,11 +339,11 @@ function updatePivotMemberHiddenItems(
       .join('')
     fields[update.field] =
       fieldXml.slice(0, itemsMatch.index) +
-      itemsMatch[0].replace(itemsMatch[1]!, nextItems) +
+      itemsMatch[0].replace(itemsMatch[1]!, () => nextItems) +
       fieldXml.slice(itemsMatch.index + itemsMatch[0].length)
   }
   const nextFields = fields.join('')
-  const pivotFieldsXml = pivotFieldsMatch[0].replace(pivotFieldsMatch[1]!, nextFields)
+  const pivotFieldsXml = pivotFieldsMatch[0].replace(pivotFieldsMatch[1]!, () => nextFields)
   return (
     pivotTableXml.slice(0, pivotFieldsMatch.index) +
     pivotFieldsXml +
@@ -368,7 +376,9 @@ async function applyPivotRelayout(
     worksheetPath: update.worksheetPath ?? '',
     location: refToArea(update.newOutputRef),
   }
-  pkg.write(pivotTablePath, buildPivotTableXml(cacheId, addition))
+  const pageMembers = await readPageFieldMembers(pkg, addition)
+  const definition = buildPivotTableXml(cacheId, addition, pageMembers)
+  pkg.write(pivotTablePath, applyPivotFilterLayout(definition, update))
   touchedEntries.add(pivotTablePath)
 
   const cacheXml = await pkg.readText(update.cachePath)
@@ -376,7 +386,7 @@ async function applyPivotRelayout(
   if (!recordsRelId) {
     throw new PivotExpandError('The pivot cache definition is missing its records relationship.')
   }
-  pkg.write(update.cachePath, buildCacheDefinitionXml(recordsRelId, addition, 0))
+  pkg.write(update.cachePath, buildCacheDefinitionXml(recordsRelId, addition, 0, pageMembers))
   touchedEntries.add(update.cachePath)
 
   // Empty the records part (found through the cache's rels); Excel rebuilds

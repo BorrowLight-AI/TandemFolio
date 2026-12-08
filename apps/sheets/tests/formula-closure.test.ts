@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -42,6 +43,13 @@ describe('parseFormulaReferences', () => {
 })
 
 describe('containsUnresolvedNames', () => {
+  it('resolves a bare aggregate only in the function argument of GROUPBY or PIVOTBY', () => {
+    expect(containsUnresolvedNames('INDEX(GROUPBY(IF(A1>1,B1,C1),C1:C8,SUM),1,2)')).toBe(false)
+    expect(containsUnresolvedNames('PIVOTBY(A1:A8,B1:B8,C1:C8,AVERAGE)')).toBe(false)
+    expect(containsUnresolvedNames('GROUPBY(SUM,C1:C8,SUM)')).toBe(true)
+    expect(containsUnresolvedNames('GROUPBY(A1:A8,C1:C8,MyCustomAggregate)')).toBe(true)
+  })
+
   it('accepts plain functions, booleans, and references', () => {
     expect(containsUnresolvedNames('SUM(A1:A5)+IF(TRUE,MAX(B1),0)')).toBe(false)
     expect(containsUnresolvedNames('COUNTIF(C:C,">1")')).toBe(false)
@@ -54,6 +62,32 @@ describe('containsUnresolvedNames', () => {
 })
 
 describe('computeFormulaClosure', () => {
+  it('loads the shifted cells of a fixed OFFSET range on a quoted sheet', () => {
+    const plan = (formula: string) => computeFormulaClosure([
+      sheet('report', 'Report', [{ row: 0, column: 0, formula }]),
+      sheet('data', 'Rates, Raw', []),
+    ], 25)
+    const result = plan("SUM(OFFSET('Rates, Raw'!$B$2,1,-1,2,2))")
+    expect(result.ok).toBe(true)
+    if (result.ok) {
+      expect(result.cellsBySheet.get('data')).toEqual(new Set([
+        cellKey(1, 1), cellKey(2, 0), cellKey(2, 1), cellKey(3, 0), cellKey(3, 1),
+      ]))
+    }
+    for (const formula of ['OFFSET(B2,C3,1)', 'OFFSET(A1,-1,0)', 'OFFSET(A1,0,0,1000,1000)']) {
+      expect(plan(formula).ok).toBe(false)
+    }
+  })
+
+  it('requires the bounded workbook inputs when the OFFSET displacement comes from a cell', () => {
+    const inputs = [
+      sheet('report', 'Report', [{ row: 0, column: 0, formula: "SUM(OFFSET('Rates, Raw'!A1,C1,0,2,1))" }]),
+      sheet('rates', 'Rates, Raw', []),
+    ]
+    expect(computeFormulaClosure(inputs, 100).ok).toBe(false)
+    expect(computeFormulaClosure(inputs, 100, true).ok).toBe(true)
+  })
+
   it('collects formulas plus referenced precedents across sheets', () => {
     const result = computeFormulaClosure([
       sheet('sheet-1', 'Data', [

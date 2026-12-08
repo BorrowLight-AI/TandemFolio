@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import { FORMULA_REFERENCE_PATTERN, qualifierMatches } from './xlsx-structure'
 import { ensureRelationshipNamespace } from './xlsx-namespace'
 
@@ -53,6 +54,39 @@ export function validateSheetName(name: string): void {
   }
   if (name.startsWith("'") || name.endsWith("'")) {
     throw new SheetEditError(`Sheet name "${name}" cannot start or end with an apostrophe.`)
+  }
+}
+
+/// Every per-sheet state names an existing sheet by its original file name and
+/// an added sheet by its final name, so a new sheet that takes the old name of
+/// a sheet renamed in the same save makes both read as one: cell values, row
+/// and column operations, formats and page setup meant for the renamed sheet
+/// would land on the new one. Refuse instead of guessing — but only when some
+/// state in the save names that sheet; the rename and the addition alone are
+/// unambiguous (the CLI's `sheet apply` draws the same line). A new sheet
+/// that takes a removed sheet's name is fine: a removed sheet carries no
+/// states.
+export function assertAddedSheetsKeepRenamedNames(
+  plan: SheetEditPlan,
+  addressedSheets: ReadonlySet<string>,
+): void {
+  const renamedAway = new Set(
+    plan.renames
+      .filter((rename) => rename.newName !== rename.sheetName)
+      .map((rename) => rename.sheetName),
+  )
+  const addressed = (name: string): boolean =>
+    addressedSheets.has(name) ||
+    (plan.hiddenChanges ?? []).some((change) => change.sheetName === name) ||
+    plan.additions.some((addition) => addition.sourceSheetName === name)
+  const taken = plan.additions.find(
+    (addition) => renamedAway.has(addition.name) && addressed(addition.name),
+  )
+  if (taken !== undefined) {
+    throw new SheetEditError(
+      `Sheet "${taken.name}" is renamed while a new sheet takes its old name in the same save — ` +
+        'save with the new sheet under another name first, then rename it.',
+    )
   }
 }
 
@@ -301,8 +335,8 @@ export function maxSheetIdInWorkbook(workbookXml: string): number {
 
 export function maxRelationshipId(relationshipsXml: string): number {
   let max = 0
-  for (const match of relationshipsXml.matchAll(/\bId="rId([0-9]+)"/g)) {
-    max = Math.max(max, Number(match[1]))
+  for (const match of relationshipsXml.matchAll(/\bId\s*=\s*(["'])rId([0-9]+)\1/g)) {
+    max = Math.max(max, Number(match[2]))
   }
   return max
 }

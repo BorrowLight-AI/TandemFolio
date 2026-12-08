@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import JSZip from 'jszip'
 import { describe, expect, it } from 'vitest'
 
@@ -152,5 +153,119 @@ describe('filter save integration', () => {
     expect(sheet).toContain('<row r="2" hidden="1">')
     expect(sheet).toContain('<row r="4" hidden="1">')
     expect(sheet).toContain('<row r="10"><c r="A10">')
+  })
+})
+
+describe('table filter save routing', () => {
+  const range = { startRow: 0, endRow: 4, startColumn: 1, endColumn: 3 }
+  async function source(attributes = '', autoFilter = '<autoFilter ref="B1:D5"/>') {
+    const zip = await JSZip.loadAsync(await buildStructureFixture())
+    const sheet = 'xl/worksheets/sheet1.xml'
+    const xml = (await zip.file(sheet)!.async('text')).replace(/<autoFilter[^>]*\/>/, '')
+    zip.file(
+      sheet,
+      xml.replace(
+        '</worksheet>',
+        '<tableParts count="1"><tablePart r:id="rTable"/></tableParts></worksheet>',
+      ),
+    )
+    zip.file(
+      'xl/worksheets/_rels/sheet1.xml.rels',
+      '<Relationships><Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/sales.xml" Id="rTable"/></Relationships>',
+    )
+    zip.file(
+      'xl/tables/sales.xml',
+      `<table name="Sales" ref="B1:D5" ${attributes}>${autoFilter}<tableColumns/></table>`,
+    )
+    return zip.generateAsync({ type: 'nodebuffer' })
+  }
+
+  it('keeps the totals row and other table metadata intact when criteria are set or cleared', async () => {
+    const state = {
+      sheetName: 'Data',
+      filter: {
+        range,
+        columns: [{ colId: 1, customs: { filters: [{ val: 7, operator: 'greaterThan' }] } }],
+      },
+      visibilityRange: range,
+      hiddenRows: [2, 4],
+    }
+    const first = await applyCellEditsToXlsx(
+      await source('totalsRowCount="1"'),
+      [],
+      [],
+      [],
+      undefined,
+      [state],
+    )
+    const zip = await JSZip.loadAsync(first.buffer)
+    const table = await zip.file('xl/tables/sales.xml')!.async('text')
+    expect(table).toContain('<autoFilter ref="B1:D4"><filterColumn colId="1"><customFilters>')
+    expect(table).toContain('operator="greaterThan" val="7"')
+    const sheet = await zip.file('xl/worksheets/sheet1.xml')!.async('text')
+    expect(sheet).not.toContain('<autoFilter')
+    expect(sheet).not.toMatch(/<row[^>]*r="5"[^>]*hidden="1"/)
+    const cleared = await applyCellEditsToXlsx(first.buffer, [], [], [], undefined, [
+      { ...state, filter: null, hiddenRows: [] },
+    ])
+    const reopened = await JSZip.loadAsync(cleared.buffer)
+    expect(await reopened.file('xl/tables/sales.xml')!.async('text')).toContain(
+      '<autoFilter ref="B1:D4"/><tableColumns/>',
+    )
+  })
+
+  it('rejects a filter spanning a table boundary before writing the package', async () => {
+    const crossing = { ...range, startColumn: 0 }
+    await expect(
+      applyCellEditsToXlsx(await source(), [], [], [], undefined, [
+        {
+          sheetName: 'Data',
+          filter: { range: crossing, columns: [] },
+          visibilityRange: crossing,
+          hiddenRows: [],
+        },
+      ]),
+    ).rejects.toThrow(/table boundary/)
+  })
+
+  it('retains native sort conditions while changing table criteria and protects unsupported filters', async () => {
+    const sort = '<sortState ref="B2:D5"><sortCondition ref="D2:D5"/></sortState>'
+    const criteria = {
+      sheetName: 'Data',
+      filter: { range, columns: [{ colId: 0, values: ['a'] }] },
+      visibilityRange: range,
+      hiddenRows: [],
+    }
+    const native = await source('', `<autoFilter ref="B1:D5">${sort}</autoFilter>`)
+    const saved = await applyCellEditsToXlsx(native, [], [], [], undefined, [criteria])
+    const zip = await JSZip.loadAsync(saved.buffer)
+    expect(await zip.file('xl/tables/sales.xml')!.async('text')).toContain(sort + '</autoFilter>')
+    const unsupported = await source(
+      '',
+      '<autoFilter ref="B1:D5"><filterColumn colId="1"><top10 val="3"/></filterColumn></autoFilter>',
+    )
+    await expect(
+      applyCellEditsToXlsx(unsupported, [], [], [], undefined, [criteria]),
+    ).rejects.toThrow(/unsupported table filter/)
+  })
+
+  it('removes a headerless table’s filter buttons', async () => {
+    const result = await applyCellEditsToXlsx(
+      await source('headerRowCount="0"'),
+      [],
+      [],
+      [],
+      undefined,
+      [
+        {
+          sheetName: 'Data',
+          filter: null,
+          visibilityRange: range,
+          hiddenRows: [],
+        },
+      ],
+    )
+    const zip = await JSZip.loadAsync(result.buffer)
+    expect(await zip.file('xl/tables/sales.xml')!.async('text')).not.toContain('<autoFilter')
   })
 })

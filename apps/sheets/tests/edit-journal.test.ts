@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -17,6 +18,7 @@ import {
   recordSheetRename,
   recordChartEdit,
   recordPivotAdd,
+  recordPivotRefreshUpdate,
   recordPageSetup,
   recordStructuralOp,
   recordTableAdd,
@@ -24,12 +26,29 @@ import {
   toNeutralStyle,
   toRecalcUserInput,
   toSaveChartEdits,
+  toSaveVisualAdds,
   toSaveEdits,
   toSavePivotAdds,
   toSaveTableAdds,
   toSaveSheetOps,
   toSaveStructuralOps,
 } from '../src/renderer/edit-journal'
+
+it('saves all changed member filters on a pivot after another field or its output size changes', () => {
+  const journal = createEditJournal()
+  const cache = 'xl/pivotCache/pivotCacheDefinition1.xml', pivotPath = 'xl/pivotTables/pivotTable1.xml'
+  const filter = (field: number, hiddenItems: number[]) => recordPivotRefreshUpdate(
+    journal, pivotPath, cache, 'sheet-1', 'E1:F3', undefined, { memberHiddenItems: [{ field, hiddenItems }] },
+  )
+  filter(0, [1])
+  filter(2, [0, 1])
+  filter(0, [])
+  recordPivotRefreshUpdate(journal, pivotPath, cache, 'sheet-1', 'E1:F4')
+  const entry = journal.pivotRefreshUpdates.get(pivotPath)!
+  expect(entry.newOutputRef).toBe('E1:F4')
+  expect(entry.memberHiddenItems).toHaveLength(2)
+  expect(entry.memberHiddenItems).toEqual(expect.arrayContaining([{ field: 0, hiddenItems: [] }, { field: 2, hiddenItems: [0, 1] }]))
+})
 
 describe('recordTableAdd', () => {
   const table = {
@@ -738,6 +757,22 @@ describe('recordChartEdit', () => {
       { index: 0, values: [4, 5, 6], valuesRef: "'Data'!$C$2:$C$4" },
     ])
   })
+
+  it('replacing linked chart values with literals detaches only the replaced range', () => {
+    const journal = createEditJournal()
+    const path = 'xl/charts/chart1.xml'
+    recordChartEdit(journal, path, {
+      series: [{ index: 0, values: [1], valuesRef: 'Data!B2', categories: ['East'], categoriesRef: 'Data!A2' }],
+    })
+    recordChartEdit(journal, path, { series: [{ index: 0, values: [9] }] })
+    expect(toSaveChartEdits(journal)[0]?.series).toEqual([
+      { index: 0, values: [9], categories: ['East'], categoriesRef: 'Data!A2' },
+    ])
+    recordChartEdit(journal, path, { series: [{ index: 0, categories: ['West'] }] })
+    expect(toSaveChartEdits(journal)[0]?.series).toEqual([
+      { index: 0, values: [9], categories: ['West'] },
+    ])
+  })
 })
 
 describe('recordStructuralOp visual shifting', () => {
@@ -770,6 +805,17 @@ describe('recordStructuralOp visual shifting', () => {
       ],
     },
   }
+
+  it('retains both value axes when both series in a session-added combo become lines', () => {
+    const journal=createEditJournal()
+    recordVisualAdd(journal,{...chartVisual,chart:{...chartVisual.chart, chartTypes:['lineChart'],series:[
+      {...chartVisual.chart.series[0]!, plot:'lineChart',secondaryAxis:false},
+      {...chartVisual.chart.series[0]!,name:'Other axis',plot:'lineChart',secondaryAxis:true},
+    ]}})
+    expect(toSaveVisualAdds(journal)[0]?.chart).toMatchObject({chartType:'combo',series:[
+      {plot:'lineChart',secondaryAxis:false},{plot:'lineChart',secondaryAxis:true},
+    ]})
+  })
 
   it('shifts session-chart anchors and refs on a row insert', () => {
     const journal = createEditJournal()

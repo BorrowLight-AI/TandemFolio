@@ -1,4 +1,6 @@
+// Modified by TandemFolio contributors for native statistical PivotTable aggregations.
 import { describe, expect, it } from 'vitest'
+import JSZip from 'jszip'
 
 import { growPivotDefinition, recomputePivotData } from '../src/domain/pivot-engine'
 import { createBufferEntrySource, planCellEditsToXlsx } from '../src/gateway/xlsx-gateway'
@@ -27,8 +29,9 @@ function pivotAddition(overrides: Partial<SheetPivotAddition> = {}): SheetPivotA
 async function planWith(
   pivots: SheetPivotAddition[],
   structuralOps: Parameters<typeof planCellEditsToXlsx>[2] = [],
+  sourceBuffer?: Buffer,
 ) {
-  const source = await createBufferEntrySource(await buildEditFixture())
+  const source = await createBufferEntrySource(sourceBuffer ?? await buildEditFixture())
   return planCellEditsToXlsx(
     source,
     [],
@@ -134,6 +137,11 @@ describe('pivot additions', () => {
     expect(table).toContain('<colFields count="1"><field x="1"/></colFields>')
     expect(table).toContain('<colItems count="3">')
     expect(table).toContain('subtotal="average"')
+  })
+
+  it.each(['stdDev', 'stdDevp', 'var', 'varp'] as const)('saves the native %s subtotal', async agg => {
+    const plan = await planWith([pivotAddition({ values: [{ fieldIndex: 2, agg }] })])
+    expect(plan.added.get('xl/pivotTables/pivotTable1.xml')).toContain('subtotal="' + agg + '"')
   })
 
   it('puts multiple value fields on the values pseudo-axis', async () => {
@@ -619,4 +627,36 @@ describe('multi-level column pivots', () => {
       ]),
     ).rejects.toThrow(/inconsistent column line/)
   })
+})
+
+it('serializes page-field members and indexed records so a restored pivot can filter every source row', async () => {
+  const plan = await planWith([pivotAddition({ pageFieldIndices: [1] })])
+  const cache = plan.added.get('xl/pivotCache/pivotCacheDefinition1.xml')!
+  const table = plan.added.get('xl/pivotTables/pivotTable1.xml')!
+  const records = plan.added.get('xl/pivotCache/pivotCacheRecords1.xml')!
+  const restored = parsePivotDefinition(table, cache)
+  expect(restored.fields[1]!.sharedItems).toEqual([null, 5])
+  expect(restored.fieldItems[1]!.map(item => item.x)).toContain(1)
+  expect(records).toContain('<r><m/><x v="0"/><m/></r>')
+  expect(records).toContain('<r><m/><x v="1"/><m/></r>')
+})
+
+it('keeps blank, logical, number and numeric-text filter members distinct in the cache records', async () => {
+  const zip = await JSZip.loadAsync(await buildEditFixture())
+  const sheet = '<worksheet><sheetData>' +
+    '<row r="2"><c r="B2"/><c r="C2"><v>77</v></c></row>' +
+    '<row r="3"><c r="B3" t="b"><v>1</v></c></row>' +
+    '<row r="4"><c r="B4"><v>1</v></c></row>' +
+    '<row r="5"><c r="B5" t="inlineStr"><is><t>1</t></is></c></row>' +
+    '</sheetData></worksheet>'
+  zip.file('xl/worksheets/sheet1.xml', sheet)
+  const plan = await planWith([pivotAddition({ pageFieldIndices: [1], sourceArea: {startRow:0,startColumn:0,endRow:4,endColumn:2} })],
+    [], await zip.generateAsync({ type: 'nodebuffer' }))
+  const table = plan.added.get('xl/pivotTables/pivotTable1.xml')!
+  const cache = plan.added.get('xl/pivotCache/pivotCacheDefinition1.xml')!
+  expect(parsePivotDefinition(table, cache).fields[1]!.sharedItems).toEqual([null, true, 1, '1'])
+  const records = plan.added.get('xl/pivotCache/pivotCacheRecords1.xml')!
+  for (const [i, tail] of ['<n v="77"/>','<m/>','<m/>','<m/>'].entries()) {
+    expect(records).toContain(`<r><m/><x v="${i}"/>${tail}</r>`)
+  }
 })

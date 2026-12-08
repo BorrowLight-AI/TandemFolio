@@ -1,8 +1,9 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import { formatAddress, parseAddress, parseRange } from '../domain/cell-address'
 import { saveLiveEditorFile } from '@tandemfolio/host-bridge'
 import type { StructuralOp } from '../gateway/xlsx-structure'
-import type { BrowserSheet, BrowserWorkbook } from '../host/browser-workbook'
-import { workbookPivotDefinitionSchema } from '../shared/desktop-api'
+import type { BrowserSheet, BrowserWorkbook, CellScalar } from '../host/browser-workbook'
+import { MAX_WORKBOOK_FORMULA_CELLS, workbookFormulaCellsRequestSchema, workbookPivotDefinitionSchema, workbookUsedCellsRequestSchema } from '../shared/desktop-api'
 import type {
   LocalImageRequest,
   LocalImageResult,
@@ -14,7 +15,10 @@ import type {
   WorkbookExportPdfRequest,
   WorkbookExportPdfResult,
   WorkbookFile,
+  WorkbookOpeningPreview,
   WorkbookFormulaCellsRequest,
+  WorkbookUsedCellsRequest,
+  WorkbookUsedCellsResult,
   WorkbookFormulaCellsResult,
   WorkbookMediaRequest,
   WorkbookMediaResult,
@@ -31,6 +35,7 @@ import type {
 interface BrowserSession {
   readonly workbook: BrowserWorkbook
   readonly file: WorkbookFile
+  readonly source: ArrayBuffer
   readonly sheetNames: Map<string, string>
   readonly handle: FileSystemFileHandle | null
 }
@@ -72,13 +77,8 @@ async function sha256(data: ArrayBuffer): Promise<string> {
 }
 
 function dimensions(sheet: BrowserSheet): { rowCount: number; columnCount: number } {
-  let rowCount = 100
-  let columnCount = 26
-  for (const cell of sheet.cells.values()) {
-    const address = parseAddress(cell.address)
-    rowCount = Math.max(rowCount, address.row + 1)
-    columnCount = Math.max(columnCount, address.column + 1)
-  }
+  let rowCount = Math.max(100, sheet.cells.rowCount)
+  let columnCount = Math.max(26, sheet.cells.columnCount)
   for (const row of sheet.rows) rowCount = Math.max(rowCount, row.row + 1)
   for (const column of sheet.columnWidths) {
     columnCount = Math.max(columnCount, column.endColumn + 1)
@@ -90,7 +90,7 @@ function styleCatalog(workbook: BrowserWorkbook): WorkbookCellStyle[] {
   const parsed = workbook.styleCatalog()
   let maximum = 0
   for (const sheet of workbook.sheets) {
-    for (const cell of sheet.cells.values()) maximum = Math.max(maximum, cell.styleIndex ?? 0)
+    maximum = Math.max(maximum, sheet.cells.maxStyle)
   }
   return Array.from({ length: Math.max(maximum + 1, parsed.length) }, (_, index) => ({
     ...DEFAULT_STYLE,
@@ -167,9 +167,9 @@ export class BrowserWorkbookDesktopApi {
     this.#pickFile = pickFile
   }
 
-  async selectWorkbook(): Promise<WorkbookFile | null> {
+  async selectWorkbook(onPreview?: (preview: WorkbookOpeningPreview) => void): Promise<WorkbookFile | null> {
     const file = await this.#pickFile()
-    return file ? this.openBuffer(await file.arrayBuffer(), file.name) : null
+    return file ? this.openBuffer(await file.arrayBuffer(), file.name, null, onPreview) : null
   }
 
   async createBlankWorkbook(name = 'Untitled.xlsx'): Promise<WorkbookFile> {
@@ -181,11 +181,12 @@ export class BrowserWorkbookDesktopApi {
     data: ArrayBuffer,
     name: string,
     handle: FileSystemFileHandle | null = null,
+    onPreview?: (preview: WorkbookOpeningPreview) => void,
   ): Promise<WorkbookFile> {
     // The native blank worksheet does not need ZIP/XML parsing. Keep package I/O
     // in the same renderer, but load it only when this asynchronous open is used.
     const { openBrowserWorkbook } = await import('../host/browser-workbook')
-    const workbook = await openBrowserWorkbook(data, name)
+    const workbook = await openBrowserWorkbook(data, name, onPreview)
     const sessionId = crypto.randomUUID()
     const sheetNames = new Map<string, string>()
     const sheetIds = new Map<string, string>()
@@ -217,6 +218,18 @@ export class BrowserWorkbookDesktopApi {
         sparklines: sheet.sparklines,
       }
     })
+    const slicers = (await workbook.readSlicers()).flatMap((entry) => {
+      const owner = workbook.sheets.find((sheet) => sheet.path === entry.worksheetPath)
+      const sheetId = owner && sheetIds.get(owner.name)
+      return sheetId
+        ? [{ ...entry, sheetId, selectedItems: entry.selectedItems && [...entry.selectedItems] }]
+        : []
+    })
+    const timelines = (await workbook.readTimelines()).flatMap(entry => {
+      const owner = workbook.sheets.find(sheet => sheet.path === entry.worksheetPath)
+      const sheetId = owner && sheetIds.get(owner.name)
+      return sheetId ? [{ ...entry, sheetId }] : []
+    })
     const theme = workbook.theme()
     const workbookProtection = workbook.workbookProtection()
     const file: WorkbookFile = {
@@ -225,7 +238,11 @@ export class BrowserWorkbookDesktopApi {
       sha256: await sha256(data),
       entryCount: 0,
       fileBytes: data.byteLength,
+      ...(workbook.cellPictures.size ? { hasCellPictures: true } : {}),
+      ...(workbook.customTableStyles.length ? { customTableStyles: workbook.customTableStyles } : {}),
       sheets,
+      ...(slicers.length ? { slicers } : {}),
+      ...(timelines.length ? { timelines } : {}),
       styles: styleCatalog(workbook),
       dxfStyles: workbook.dxfCatalog(),
       visuals: workbook.visuals.flatMap(({ sheetName, ...visual }) => {
@@ -247,37 +264,24 @@ export class BrowserWorkbookDesktopApi {
       ...(workbook.date1904() ? { date1904: true } : {}),
       ...(handle ? {} : { needsSaveAs: true }),
     }
-    this.#sessions.set(sessionId, { workbook, file, sheetNames, handle })
+    this.#sessions.set(sessionId, { workbook, file, sheetNames, handle, source: data })
     return file
   }
 
   async readWorkbookRange(request: WorkbookRangeRequest): Promise<WorkbookRangeResult> {
     const session = this.#session(request.sessionId)
     const sheet = this.#sheet(session, request.sheetId)
-    const cells = [...sheet.cells.values()].flatMap((cell) => {
-      const address = parseAddress(cell.address)
-      const { range } = request
-      if (
-        address.row < range.startRow ||
-        address.row > range.endRow ||
-        address.column < range.startColumn ||
-        address.column > range.endColumn
-      ) {
-        return []
-      }
-      return [
-        {
-          row: address.row,
-          column: address.column,
-          value: cell.value,
-          ...(cell.formula
-            ? { formula: cell.formula.startsWith('=') ? cell.formula : `=${cell.formula}` }
-            : {}),
-          ...(cell.styleIndex === undefined ? {} : { styleIndex: cell.styleIndex }),
-          ...(cell.rich === undefined ? {} : { rich: cell.rich.map((run) => ({ ...run })) }),
-        },
-      ]
-    })
+    const cells = Array.from(sheet.cells.range(request.range), ({ row, column, cell }) => ({
+      row,
+      column,
+      value: cell.value,
+      ...(cell.formula
+        ? { formula: cell.formula.startsWith('=') ? cell.formula : `=${cell.formula}` }
+        : {}),
+      ...(cell.styleIndex === undefined ? {} : { styleIndex: cell.styleIndex }),
+      ...(cell.rich === undefined ? {} : { rich: cell.rich.map((run) => ({ ...run })) }),
+      ...(cell.vm && session.workbook.cellPictures.has(cell.vm) ? { picture: session.workbook.cellPictures.get(cell.vm)! } : {}),
+    }))
     const merges = sheet.merges
       .map((range) => parseRange(range))
       .filter(
@@ -301,7 +305,8 @@ export class BrowserWorkbookDesktopApi {
       }
       return [{ row, column, target }]
     })
-    const indexedThroughRow = Math.max(0, dimensions(sheet).rowCount - 1)
+    const metadata = session.file.sheets.find(s => s.id === request.sheetId)
+    const indexedThroughRow = Math.max(0, (metadata?.rowCount ?? dimensions(sheet).rowCount) - 1)
     return {
       cells,
       rows: sheet.rows.filter(
@@ -322,19 +327,29 @@ export class BrowserWorkbookDesktopApi {
   async readWorkbookFormulas(
     request: WorkbookFormulaCellsRequest,
   ): Promise<WorkbookFormulaCellsResult> {
+    const { offset, after, limit = MAX_WORKBOOK_FORMULA_CELLS } = workbookFormulaCellsRequestSchema.parse(request)
     const session = this.#session(request.sessionId)
     const sheet = this.#sheet(session, request.sheetId)
-    return {
-      cells: [...sheet.cells.values()].flatMap((cell) => {
-        if (!cell.formula) return []
-        const address = parseAddress(cell.address)
-        return [
-          { row: address.row, column: address.column, value: cell.value, formula: cell.formula },
-        ]
-      }),
-      indexingComplete: true,
-      truncated: false,
+    const cells: WorkbookFormulaCellsResult['cells'] = []
+    for (const { cell, index } of sheet.cells.formulas(offset, after)) {
+      if (cells.length === limit) {
+        return { cells, indexingComplete: true, truncated: true, nextOffset: index }
+      }
+      const { row, column } = parseAddress(cell.address)
+      cells.push({ row, column, value: cell.value, formula: cell.formula })
     }
+    return { cells, indexingComplete: true, truncated: false }
+  }
+
+  async readWorkbookUsedCells(request: WorkbookUsedCellsRequest): Promise<WorkbookUsedCellsResult> {
+    const { sessionId, sheetId, limit } = workbookUsedCellsRequestSchema.parse(request)
+    const sheet = this.#sheet(this.#session(sessionId), sheetId)
+    const cells: WorkbookUsedCellsResult['cells'] = []
+    for (const { row, column } of sheet.cells.storedCells()) {
+      if (cells.length === limit) return { cells, truncated: true }
+      cells.push({ row, column })
+    }
+    return { cells, truncated: false }
   }
 
   async recalcWorkbook(_request: WorkbookRecalcRequest): Promise<WorkbookRecalcResult> {
@@ -349,7 +364,18 @@ export class BrowserWorkbookDesktopApi {
     request: WorkbookSaveRequest,
     destination: 'document' | 'recovery',
   ): Promise<WorkbookSaveResult> {
-    const session = this.#session(request.sessionId)
+    let session = this.#session(request.sessionId)
+    const pictureEdits = request.edits.filter(edit => edit.writeValue && edit.picture)
+    if (destination === 'document' && (pictureEdits.length || request.tableAdditions.length || request.tableStyles?.length || request.timelineState || request.slicerState || request.visualAdditions.length || request.pivotRefreshUpdates.length)) {
+      // Drawing additions allocate package identities. A cancelled picker or
+      // failed write must leave the source package available for an exact retry.
+      const { openBrowserWorkbook } = await import('../host/browser-workbook')
+      session = {
+        ...session,
+        workbook: await openBrowserWorkbook(session.source, session.file.name),
+        sheetNames: new Map(session.sheetNames),
+      }
+    }
     const { workbook } = session
     // Establish the final worksheet identities before replaying any
     // sheet-scoped mutation. New blank workbooks commonly add sheets and then
@@ -391,16 +417,40 @@ export class BrowserWorkbookDesktopApi {
     for (const state of request.cfStates) {
       workbook.applyConditionalFormats(this.#sheetName(session, state.sheetId), state.rules)
     }
+    // Pivot output cells also appear in the edit journal. Growth checks must see
+    // the target sheet before those output values are replayed.
+    const pivotWorksheets = workbook.pivotDestinationWorksheets(
+      request.pivotRefreshUpdates.map(update => this.#sheetName(session, update.sheetId)),
+    )
     for (const edit of request.edits) {
       const name = this.#sheetName(session, edit.sheetId)
       const address = formatAddress(edit.row, edit.column)
-      if (edit.writeValue) {
+      if (edit.writeValue && !edit.picture) {
         if (edit.formula) workbook.setCellFormula(name, address, edit.formula, edit.value)
-        else workbook.setCellValue(name, address, edit.value)
+        else workbook.setCellValue(name, address, edit.value, edit.rich)
       }
       if (edit.style || edit.styleReset) {
         workbook.setRangeStyle(name, address, edit.styleReset ? {} : (edit.style ?? {}))
       }
+    }
+    await workbook.applyCellPictures(pictureEdits.map(edit => ({
+      sheetName: this.#sheetName(session, edit.sheetId), address: formatAddress(edit.row, edit.column), picture: edit.picture!,
+    })))
+    const caches = new Map<string, Map<string, CellScalar>>()
+    for (const cell of request.formulaValues ?? []) {
+      let values = caches.get(cell.sheetId)
+      if (!values) caches.set(cell.sheetId, (values = new Map()))
+      values.set(formatAddress(cell.row, cell.column), cell.value)
+    }
+    for (const [sheetId, values] of caches) {
+      workbook.refreshFormulaValues(this.#sheetName(session, sheetId), values)
+    }
+    if (
+      request.edits.some((edit) => edit.writeValue) ||
+      request.structuralOps.length ||
+      request.sheetOps.length
+    ) {
+      workbook.requestFormulaRecalculation()
     }
     request.sheetOrder.forEach((sheetId, index) => {
       const name = session.sheetNames.get(sheetId)
@@ -409,10 +459,6 @@ export class BrowserWorkbookDesktopApi {
     for (const state of request.pageSetupStates) {
       const { sheetId, ...patch } = state
       workbook.applyPageSetup(this.#sheetName(session, sheetId), patch)
-    }
-    for (const state of request.filterStates) {
-      const { sheetId, ...filterState } = state
-      workbook.applyFilterState(this.#sheetName(session, sheetId), filterState)
     }
     for (const state of request.sheetProtections) {
       workbook.setSheetProtection(this.#sheetName(session, state.sheetId), state.protected)
@@ -467,6 +513,16 @@ export class BrowserWorkbookDesktopApi {
         bandedRows: addition.bandedRows,
       })),
     )
+    for (const edit of request.tableStyles ?? []) {
+      const { sheetId, table, style, ...design } = edit
+      const name = this.#sheetName(session, sheetId)
+      if (style) workbook.setTableStyle(name, table, style)
+      if (Object.keys(design).length) await workbook.setTableDesign(name, table, design)
+    }
+    for (const state of request.filterStates) {
+      const { sheetId, ...filterState } = state
+      workbook.applyFilterState(this.#sheetName(session, sheetId), filterState)
+    }
     await workbook.applyPivots(
       request.pivotAdditions.map(({ sheetId, sourceSheetId, ...addition }) => ({
         ...addition,
@@ -479,6 +535,8 @@ export class BrowserWorkbookDesktopApi {
         sheetName: this.#sheetName(session, update.sheetId),
         newOutputRef: update.newOutputRef,
         ...(update.pivotPath === undefined ? {} : { pivotPath: update.pivotPath }),
+        ...(update.rowLines && { rowLines: update.rowLines }),
+        ...(update.colLines && { colLines: update.colLines }),
         ...(update.memberHiddenItems === undefined
           ? {}
           : { memberHiddenItems: update.memberHiddenItems }),
@@ -494,7 +552,9 @@ export class BrowserWorkbookDesktopApi {
               })(),
             }),
       })),
+      pivotWorksheets,
     )
+    if (request.definedNamesState) workbook.replaceDefinedNames(request.definedNamesState.names)
     await workbook.applyVisuals(
       request.visualAdditions.map((addition) => ({
         sheetName: this.#sheetName(session, addition.sheetId),
@@ -503,10 +563,22 @@ export class BrowserWorkbookDesktopApi {
         ...(addition.shape === undefined ? {} : { shape: addition.shape }),
         ...(addition.image === undefined ? {} : { image: addition.image }),
       })),
+      request.slicerState
+        ? {
+            removals: request.slicerState.removals,
+            slicers: request.slicerState.slicers.map(({ sheetId, ...slicer }) => {
+              const owner = this.#sheet(session, sheetId)
+              return { ...slicer, worksheetPath: owner.path }
+            }),
+          }
+        : undefined,
+      request.timelineState ? {
+        removals: request.timelineState.removals,
+        timelines: request.timelineState.timelines.map(({ sheetId, ...timeline }) => ({
+          ...timeline, worksheetPath: this.#sheet(session, sheetId).path,
+        })),
+      } : undefined,
     )
-    if (request.definedNamesState) {
-      workbook.replaceDefinedNames(request.definedNamesState.names)
-    }
     if (request.themeState) workbook.applyTheme(request.themeState)
     if (request.workbookProtectionState) {
       workbook.setWorkbookProtection(request.workbookProtectionState.lockStructure)
@@ -564,19 +636,18 @@ export class BrowserWorkbookDesktopApi {
 
   async readWorkbookMedia(request: WorkbookMediaRequest): Promise<WorkbookMediaResult> {
     const session = this.#session(request.sessionId)
+    const cellImageId = /^cell-picture:([1-9]\d*)$/.exec(request.visualId)
+    const cellPicture = cellImageId && session.workbook.cellPictures.get(Number(cellImageId[1]))
+    if (cellPicture) return { mediaType: cellPicture.mediaType, base64: toBase64(await session.workbook.readBinary(cellPicture.mediaPath)) }
     const visual = session.file.visuals.find((candidate) => candidate.id === request.visualId)
-    if (
-      !visual ||
-      (visual.kind !== 'image' && visual.kind !== 'ole') ||
-      !visual.mediaPath ||
-      !visual.mediaType
-    ) {
-      throw new Error(`Unknown workbook image: ${request.visualId}`)
+    if (visual && (visual.kind === 'image' || visual.kind === 'ole') && visual.mediaPath && visual.mediaType) {
+      return { mediaType: visual.mediaType, base64: toBase64(await session.workbook.readBinary(visual.mediaPath)) }
     }
-    return {
-      mediaType: visual.mediaType,
-      base64: toBase64(await session.workbook.readBinary(visual.mediaPath)),
+    for (const sheet of session.file.sheets) {
+      const picture = sheet.comments.find(note => note.picture?.kind === 'part' && 'note-picture:' + note.picture.mediaPath === request.visualId)?.picture
+      if (picture?.kind === 'part') return { mediaType: picture.mediaType, base64: toBase64(await session.workbook.readBinary(picture.mediaPath)) }
     }
+    throw new Error(`Unknown workbook image: ${request.visualId}`)
   }
 
   async readPivotDefinition(request: WorkbookPivotRequest): Promise<WorkbookPivotDefinition> {

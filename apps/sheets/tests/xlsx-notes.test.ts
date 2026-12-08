@@ -112,6 +112,41 @@ describe('note snapshots', () => {
     expect(remaining).toContain(control)
   })
 
+  it('preserves a label line in authorless notes and recognizes literal authors installed by the editor', () => {
+    const model = new SheetsNoteModel()
+    const worksheet = {
+      getNotes: () => Array.from(model.getSheetNotes('unit', 'sheet-1')!.values()),
+      getRange: (row: number, col: number) => ({
+        createOrUpdateNote: (note: ISheetNote) =>
+          model.updateNote('unit', 'sheet-1', row, col, note),
+      }),
+    }
+    const runtime = {
+      univerAPI: { getActiveWorkbook: () => ({ getSheetBySheetId: () => worksheet }) },
+    } as unknown as UniverRuntime
+    const author = 'A long reviewer name '.repeat(4).trim()
+    const comments = [
+      { row: 0, column: 1, author: '', text: 'Checklist:\nVerify amount' },
+      { row: 1, column: 1, author, text: 'Reviewer comment' },
+      { row: 4, column: 1, author: 'Ada', text: 'A separate discussion',
+        thread: { id: 'root', personId: 'ada', author: 'Ada', dT: '2026-01-01T00:00:00Z', done: true,
+          replies: [{ id: 'reply', personId: 'bo', author: 'Bo', dT: '2026-01-02T00:00:00Z', text: 'Agreed', parentId: 'root' }] } },
+    ]
+    const file = { sheets: [{ id: 'sheet-1', comments }] } as LazyWorkbookState['file']
+    const editJournal = createEditJournal()
+    editJournal.noteDirty.add('sheet-1')
+    applyWorkbookNotes(runtime, file)
+    model.updateNotePosition('unit', 'sheet-1', { row: 4, col: 1, newRow: 5, newCol: 1 })
+    model.updateNote('unit', 'sheet-1', 1, 1, { note: author + ':\nRevised comment' })
+    model.updateNote('unit', 'sheet-1', 2, 1, { note: 'TODO:\nReview before Friday' })
+    const notes = collectNoteStates(runtime, { file, editJournal } as LazyWorkbookState)[0]!.notes
+    expect(notes).toEqual([
+      comments[0],
+      { ...comments[1], text: 'Revised comment' },
+      { ...comments[2], row: 5 },
+      { row: 2, column: 1, author: '', text: 'TODO:\nReview before Friday' },
+    ])
+  })
 
   it('adds a note picture to VML, moves its anchor and removes the fill while keeping the text', async () => {
     const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQDDIGAAEOAJdPpIE1AAAAAElFTkSuQmCC', 'base64')

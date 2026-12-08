@@ -8,6 +8,7 @@
  * per call so refs and state never go stale.
  */
 import type { WorkbookFile, WorkbookFilterState } from '../shared/desktop-api'
+import { ERROR_TYPE_SET, type ErrorType } from '@univerjs/engine-formula'
 import {
   isSheetRemoved,
   toSaveChartEdits,
@@ -15,6 +16,8 @@ import {
   toSaveHyperlinkEdits,
   toSavePageSetupStates,
   toSavePivotAdds,
+  toSaveSlicers,
+  toSaveTimelines,
   toSaveSheetOps,
   toSaveSparklineAdds,
   toSaveStructuralOps,
@@ -32,7 +35,7 @@ import {
   collectFilterStates,
   collectNoteStates,
 } from './univer-sync'
-import type { LazyWorkbookState, UniverRuntime } from './univer-state'
+import type { LazyWorkbookState, UniverRuntime, UniverWorksheet } from './univer-state'
 
 /** The App refs/state the save flow needs; built fresh per call. */
 export interface SaveContext {
@@ -94,7 +97,12 @@ export async function handleSave(
   const chartEdits = toSaveChartEdits(state.editJournal)
   const visualEdits = toSaveVisualEdits(state.editJournal)
   const visualAdditions = toSaveVisualAdds(state.editJournal)
+  const tableStyles = [...state.editJournal.tableStyles.values()].filter(
+    (edit) => !isSheetRemoved(state.editJournal, edit.sheetId),
+  )
   const tableAdditions = toSaveTableAdds(state.editJournal)
+  const timelineState = toSaveTimelines(state.editJournal)
+  const slicerState = toSaveSlicers(state.editJournal)
   const pivotAdditions = toSavePivotAdds(state.editJournal)
   const sheetOps = toSaveSheetOps(state.editJournal)
   const hyperlinkEdits = toSaveHyperlinkEdits(state.editJournal)
@@ -117,13 +125,15 @@ export async function handleSave(
   const pivotCacheRefreshPaths = [...state.editJournal.pivotCacheRefresh]
   // Output-area expansion after layout growth (location ref write-back); the
   // count folds into cacheRefresh.
-  const pivotRefreshUpdates = [...state.editJournal.pivotRefreshUpdates].map(
-    ([cachePath, update]) => ({
-      cachePath,
+  const pivotRefreshUpdates = [...state.editJournal.pivotRefreshUpdates.values()].map(
+    (update) => ({
+      cachePath: update.cachePath,
       sheetId: update.sheetId,
       newOutputRef: update.newOutputRef,
       ...(update.relayout === undefined ? {} : { relayout: update.relayout }),
-      ...(update.pivotPath === undefined ? {} : { pivotPath: update.pivotPath }),
+      pivotPath: update.pivotPath,
+      ...(update.rowLines && { rowLines: update.rowLines.map(line => ({ ...line, members: [...line.members] })) }),
+      ...(update.colLines && { colLines: update.colLines.map(line => ({ ...line, members: [...line.members] })) }),
       ...(update.memberHiddenItems === undefined
         ? {}
         : {
@@ -172,6 +182,43 @@ export async function handleSave(
           return [{ sheetId, row, column, value: cell.v }]
         }),
   )
+  if (
+    workbook &&
+    (edits.some((edit) => edit.writeValue) || structuralOps.length || sheetOps.length)
+  ) {
+    const collect = (sheet: UniverWorksheet, row: number, column: number, original: unknown) => {
+      const sheetId = sheet.getSheetId()
+      const key = `${row}:${column}`
+      if (state.editJournal.cells.get(sheetId)?.get(key)?.hasValue || state.recalc?.overlay.get(sheetId)?.has(key)) return
+      const range = sheet.getRange(row, column, 1, 1)
+      if (!range.getFormula()) return
+      const value = range.getRawValue()
+      if (value == null || value === original ||
+          (typeof value === 'number' && !Number.isFinite(value)) ||
+          (typeof value === 'string' && (value.length > 10_000 || ERROR_TYPE_SET.has(value as ErrorType)))) return
+      formulaValues.push({ sheetId, row, column, value })
+    }
+    if (state.formulaMode && state.flags.preloadComplete) {
+      for (const sheet of workbook.getSheets()) {
+        const id = sheet.getSheetId()
+        if (isSheetRemoved(state.editJournal, id)) continue
+        const cached = state.cachedFormulaValues.get(id)
+        sheet.getSheet().getCellMatrix().forValue((row, column, cell) => {
+          if (cell?.f) collect(sheet, row, column, cached?.get(`${row}:${column}`))
+        })
+      }
+    } else {
+      for (const [sheetId, pins] of state.closure?.pinned ?? []) {
+        const sheet = workbook.getSheetBySheetId(sheetId)
+        if (!sheet || isSheetRemoved(state.editJournal, sheetId)) continue
+        for (const [key, pin] of pins) {
+          if (!pin.f) continue
+          const [row, column] = key.split(':').map(Number)
+          collect(sheet, row!, column!, pin.v)
+        }
+      }
+    }
+  }
   // The gateway fails closed when these additions ride with structural or
   // sheet changes (their coordinates entangle). Instead of bouncing the
   // user, hold them back and save in two sequential phases: structure
@@ -199,6 +246,8 @@ export async function handleSave(
     }
   }
   const total =
+    (timelineState ? 1 : 0) +
+    (slicerState ? 1 : 0) +
     edits.length +
     structuralOps.length +
     chartEdits.length +
@@ -217,6 +266,7 @@ export async function handleSave(
     protectedRangeStates.length +
     visualAdditions.length +
     visualEdits.length +
+    tableStyles.length +
     tableAdditions.length +
     pivotAdditions.length
   if (total === 0 && mode === 'recovery' && !forceRecovery) return
@@ -245,6 +295,7 @@ export async function handleSave(
     visualEdits,
     visualAdditions,
     tableAdditions,
+    tableStyles,
     pivotAdditions,
     sheetOps,
     sheetOrder,
@@ -263,6 +314,8 @@ export async function handleSave(
     themeState,
     workbookProtectionState,
     protectedRangeStates,
+    slicerState,
+    timelineState,
   }
   if (mode === 'recovery') {
     // Best-effort; a failure only means this tick's copy is skipped
@@ -281,6 +334,7 @@ export async function handleSave(
       chartEdits,
       visualEdits,
       visualAdditions,
+      tableStyles,
       tableAdditions: splitSave && heldTables.length > 0 ? [] : tableAdditions,
       pivotAdditions: splitSave && heldPivots.length > 0 ? [] : pivotAdditions,
       sheetOps,
@@ -300,6 +354,8 @@ export async function handleSave(
       themeState,
       workbookProtectionState,
       protectedRangeStates,
+      slicerState,
+      timelineState,
     })
     if (ctx.lazyWorkbookRef.current !== state) return
     if (result.canceled) {

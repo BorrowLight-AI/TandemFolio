@@ -1,3 +1,8 @@
+// Modified by TandemFolio contributors for browser and package table filter persistence.
+import { parseRange } from '../domain/cell-address'
+import { resolveRelTarget } from './xlsx-drawing-add'
+import { parseRelationships } from './xlsx-sheets'
+
 /// Writes a declarative filter snapshot into worksheet XML: the
 /// `<autoFilter>` element (with per-column value / custom criteria) plus row
 /// visibility inside the filter's row span. Unsupported criteria fail closed.
@@ -47,6 +52,69 @@ export function applyFilterState(worksheetXml: string, state: SheetFilterState):
     xml = insertAfterSheetData(worksheetXml, element)
   }
   return applyRowVisibility(xml, state.visibilityRange, new Set(state.hiddenRows))
+}
+
+/** Resolve only the table parts actually attached to this worksheet. */
+export function sheetTablePaths(worksheetPath: string, worksheetXml: string, relsXml: string): string[] {
+  const relationships = parseRelationships(relsXml)
+  return Array.from(worksheetXml.matchAll(/<tablePart\b[^>]*\br:id="([^"]+)"/g), ([, id]) => {
+    const rel = relationships.find((item) => item.id === id && !item.external && item.type.endsWith('/table'))
+    if (!rel) throw new FilterEditError(`Missing table relationship ${id} on ${worksheetPath}.`)
+    return resolveRelTarget(worksheetPath, rel.target)
+  })
+}
+
+/** Excel stores the criteria in the owning table, and filtered-out rows in the sheet. */
+export function applyScopedFilter(
+  worksheetXml: string,
+  state: SheetFilterState,
+  tables: ReadonlyMap<string, string>,
+): { worksheetXml: string; table?: { path: string; xml: string } } {
+  const range = state.filter?.range ?? state.visibilityRange
+  let table: { path: string; xml: string } | undefined
+  let visibility = state.visibilityRange
+  for (const [path, xml] of tables) {
+    const root = /<table\b[^>]*>/.exec(xml)?.[0] ?? ''
+    const ref = /\bref="([^"]+)"/.exec(root)?.[1]
+    if (!ref) throw new FilterEditError(`Table ${path} has no range.`)
+    const area = parseRange(ref)
+    if (range.endRow < area.startRow || range.startRow > area.endRow ||
+        range.endColumn < area.startColumn || range.startColumn > area.endColumn) continue
+    if (table || range.startRow < area.startRow || range.endRow > area.endRow ||
+        range.startColumn < area.startColumn || range.endColumn > area.endColumn) {
+      throw new FilterEditError('The filter crosses an Excel table boundary.')
+    }
+    const originalFilter = /<autoFilter\b[^>]*\/>|<autoFilter\b[^>]*>[\s\S]*?<\/autoFilter>/.exec(xml)?.[0] ?? ''
+    if (state.filter?.columns.length &&
+        /<(?:[\w.-]+:)?(?:colorFilter|dynamicFilter|iconFilter|top10|dateGroupItem)\b/.test(originalFilter)) {
+      throw new FilterEditError('Clear the unsupported table filter before replacing its criteria.')
+    }
+    const totals = Number(/\btotalsRowCount="(\d+)"/.exec(root)?.[1] ?? 0)
+    const filterArea = { ...area, endRow: area.endRow - totals }
+    const offset = range.startColumn - area.startColumn
+    const columns = (state.filter?.columns ?? []).map((column) => {
+      const colId = column.colId + offset
+      if (!Number.isInteger(column.colId) || column.colId < 0 ||
+          column.colId > range.endColumn - range.startColumn) {
+        throw new FilterEditError('A filter column falls outside its range.')
+      }
+      return { ...column, colId }
+    })
+    let element = /\bheaderRowCount="0"/.test(root) ? '' : serializeAutoFilter({ range: filterArea, columns })
+    const sortState = /<sortState\b[^>]*\/>|<sortState\b[^>]*>[\s\S]*?<\/sortState>/.exec(originalFilter)?.[0]
+    if (element && sortState) {
+      element = element.endsWith('/>') ? element.slice(0, -2) + '>' + sortState + '</autoFilter>'
+        : element.replace('</autoFilter>', () => sortState + '</autoFilter>')
+    }
+    const existing = /<autoFilter\b[^>]*\/>|<autoFilter\b[^>]*>[\s\S]*?<\/autoFilter>/
+    table = { path, xml: existing.test(xml)
+      ? xml.replace(existing, () => element)
+      : xml.replace(root, () => root + element) }
+    visibility = { ...state.visibilityRange, startRow: Math.max(visibility.startRow, area.startRow),
+      endRow: Math.min(visibility.endRow, filterArea.endRow) }
+  }
+  if (!table) return { worksheetXml: applyFilterState(worksheetXml, state) }
+  return { table, worksheetXml: applyRowVisibility(worksheetXml, visibility, new Set(state.hiddenRows)) }
 }
 
 function serializeAutoFilter(filter: NonNullable<SheetFilterState['filter']>): string {

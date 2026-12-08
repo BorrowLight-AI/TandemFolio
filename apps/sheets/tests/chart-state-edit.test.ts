@@ -1,8 +1,13 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import { describe, expect, it } from 'vitest'
 
 import {
   applyChartStateEdit,
   chartCategoryFormat,
+  chartSupportsSeriesReplace,
+  comboSeriesSetDefaults,
+  isComboChartTypes,
+  transposeChartSeries,
   formatCategoryLabel,
   refIntersects,
   scatterAxisBounds,
@@ -76,6 +81,17 @@ describe('applyChartStateEdit', () => {
     expect(replaced.series[0]?.blanks).toBeUndefined()
   })
 
+  it('shows whether values and categories still follow worksheet ranges after a series patch', () => {
+    const chart = base()
+    chart.series[0]!.categoriesRef = 'Sheet1!$A$2:$A$3'
+    const values = applyChartStateEdit(chart, { series: [{ index: 0, values: [5, 9] }] })
+    expect(values.series[0]?.valuesRef).toBeUndefined()
+    expect(values.series[0]?.categoriesRef).toBe('Sheet1!$A$2:$A$3')
+    const categories = applyChartStateEdit(chart, { series: [{ index: 0, categories: ['May'] }] })
+    expect(categories.series[0]?.valuesRef).toBe('Sheet1!$B$2:$B$3')
+    expect(categories.series[0]?.categoriesRef).toBeUndefined()
+  })
+
   it('merges slice explosions per point over the series default', () => {
     const pie = applyChartStateEdit(base(), { chartType: 'pie', explosionPct: 10 })
     expect(pie.chartTypes).toEqual(['pieChart'])
@@ -98,6 +114,93 @@ describe('applyChartStateEdit', () => {
     expect(next.gridlines).toBe(false)
     expect(next.gapWidthPct).toBe(60)
     expect(next.holeSizePct).toBe(70)
+  })
+})
+
+const comboBase = (): ChartVisualState => ({
+  chartTypes: ['barChart', 'lineChart'],
+  barDirection: 'col',
+  title: 'Combo',
+  secondaryYAxis: { majorGridlines: false, hidden: false, reversed: false },
+  series: [
+    { name: 'Bars', categories: ['a', 'b'], values: [1, 2], plot: 'barChart' },
+    { name: 'Line', categories: ['a', 'b'], values: [3, 4], plot: 'lineChart' },
+  ],
+})
+
+describe('applyChartStateEdit combo series sets', () => {
+  it('carries plot and axis tags and keeps a mixed set a combo', () => {
+    const next = applyChartStateEdit(comboBase(), {
+      seriesSet: [
+        { name: 'B1', values: [9, 8], plot: 'barChart' },
+        { name: 'L1', values: [7, 6], plot: 'lineChart', secondaryAxis: true },
+      ],
+    })
+    expect(next.chartTypes).toEqual(['barChart', 'lineChart'])
+    expect(next.series[0]).toMatchObject({ name: 'B1', plot: 'barChart' })
+    expect(next.series[0]?.secondaryAxis).toBeUndefined()
+    expect(next.series[1]).toMatchObject({
+      name: 'L1',
+      plot: 'lineChart',
+      secondaryAxis: true,
+    })
+  })
+
+  it('collapses the combo when every tag lands on one family', () => {
+    const next = applyChartStateEdit(comboBase(), {
+      seriesSet: [
+        { name: 'L1', values: [9, 8], plot: 'lineChart' },
+        { name: 'L2', values: [7, 6], plot: 'lineChart' },
+      ],
+    })
+    expect(next.chartTypes).toEqual(['lineChart'])
+    expect(next.series.every((series) => series.plot === 'lineChart')).toBe(true)
+  })
+
+  it('keeps chartTypes when the set carries no tags (single-chart path)', () => {
+    const next = applyChartStateEdit(base(), { seriesSet: [{ name: 'N1', values: [9, 8] }] })
+    expect(next.chartTypes).toEqual(['barChart'])
+  })
+
+  it('strips combo tags when a type conversion lands on one family', () => {
+    const next = applyChartStateEdit(comboBase(), { chartType: 'line' })
+    expect(next.chartTypes).toEqual(['lineChart'])
+    expect(next.series.every((series) => series.plot === undefined)).toBe(true)
+    expect(next.series.every((series) => series.secondaryAxis === undefined)).toBe(true)
+  })
+
+  it('tags a transposed set with Insert Chart combo shape', () => {
+    const transposed = transposeChartSeries(comboBase().series, (n) => `Series ${n}`)
+    expect(transposed).not.toBeNull()
+    const tagged = comboSeriesSetDefaults(transposed ?? [])
+    expect(tagged.map((entry) => [entry.plot, entry.secondaryAxis])).toEqual([
+      ['barChart', false],
+      ['lineChart', true],
+    ])
+    const three = comboSeriesSetDefaults([
+      { name: 'A', values: [1] },
+      { name: 'B', values: [2] },
+      { name: 'C', values: [3] },
+    ])
+    expect(three.map((entry) => [entry.plot, entry.secondaryAxis])).toEqual([
+      ['barChart', false],
+      ['barChart', false],
+      ['lineChart', true],
+    ])
+  })
+})
+
+describe('combo support flags', () => {
+  it('rebuilds category-axis combinations while keeping XY groups on their numeric axes', () => {
+    expect(chartSupportsSeriesReplace(['barChart'])).toBe(true)
+    expect(chartSupportsSeriesReplace(['barChart', 'lineChart'])).toBe(true)
+    expect(chartSupportsSeriesReplace(['lineChart', 'barChart'])).toBe(true)
+    expect(chartSupportsSeriesReplace(['barChart', 'lineChart', 'areaChart'])).toBe(true)
+    expect(chartSupportsSeriesReplace(['areaChart', 'lineChart'])).toBe(true)
+    expect(chartSupportsSeriesReplace(['barChart', 'scatterChart'])).toBe(false)
+    expect(isComboChartTypes(['barChart', 'lineChart'])).toBe(true)
+    expect(isComboChartTypes(['lineChart', 'barChart'])).toBe(true)
+    expect(isComboChartTypes(['barChart'])).toBe(false)
   })
 })
 
@@ -442,5 +545,32 @@ describe('chartDataFromValues scatter X column', () => {
     ])
     expect(parsed?.hasCategoryColumn).toBe(false)
     expect(parsed?.series).toHaveLength(2)
+  })
+})
+
+it('retains combination series point styling and cache formats in the live preview after a rename', () => {
+  const original = base()
+  const chart = {
+    ...original,
+    chartTypes: ['barChart', 'lineChart'],
+    series: original.series.map((series, i) => ({
+      ...series,
+      plot: i === 0 ? 'barChart' : 'lineChart',
+      numberFormat: '0.00',
+    })),
+  }
+  const result = applyChartStateEdit(chart, {
+    seriesSet: chart.series.map((s, i) => ({
+      name: i === 0 ? 'New caption' : s.name,
+      values: s.values,
+      categories: s.categories,
+      valuesRef: s.valuesRef,
+      plot: i === 0 ? 'barChart' : 'lineChart',
+    })),
+  })
+  expect(result.series[0]).toMatchObject({
+    name: 'New caption',
+    pointColors: chart.series[0]!.pointColors,
+    numberFormat: '0.00',
   })
 })

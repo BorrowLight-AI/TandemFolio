@@ -1,6 +1,7 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { canonicalFunctionName, extractFunctionNames } from '../src/renderer/formula-functions'
+import { canonicalFunctionName, extractFunctionNames } from '../src/shared/formula-functions'
 import { installSupportedFunctionProbe } from '../src/renderer/function-registry-probe'
 import {
   formulaKeepsCache,

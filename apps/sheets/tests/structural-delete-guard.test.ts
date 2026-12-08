@@ -131,6 +131,15 @@ describe('structuralDeleteFormulaError', () => {
     expect(await structuralDeleteFormulaError(journaled, workbook, delD)).not.toBeNull()
   })
 
+  it('checks references on later formula pages before deleting a column', async () => {
+    ;(globalThis as { window?: unknown }).window = { desktopApi: {
+      readWorkbookFormulas: async ({ offset = 0 }: { offset?: number }) => offset === 0
+        ? { cells: [{ row: 0, column: 0, formula: '=1' }], truncated: true, indexingComplete: true, nextOffset: 1 }
+        : { cells: [{ row: 20, column: 0, formula: '=SUM(D7:D9)' }], truncated: false, indexingComplete: true },
+    } }
+    expect(await structuralDeleteFormulaError(state(), workbook, delD)).toContain('deleted columns')
+  })
+
   it('falls back to the save-time guard when texts are unreliable', async () => {
     stubFormulas({ sh1: ['=SUM($D$7:$D$9)'] })
     const shifted = state({

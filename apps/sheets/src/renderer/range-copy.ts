@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import {
   ICommandService,
   IUndoRedoService,
@@ -31,21 +32,40 @@ export function commitWorkbookRangeCells(
   destination: UniverRange,
   cellValue: ObjectMatrix<ICellData>,
 ): boolean {
+  return commitWorkbookSheetCells(runtime, new Map([[destination.getSheetId(), cellValue]]))
+}
+
+/** Apply sparse worksheet edits together. Each inverse is captured before the first write. */
+export function commitWorkbookSheetCells(
+  runtime: UniverRuntime,
+  sheets: ReadonlyMap<string, ObjectMatrix<ICellData>>,
+): boolean {
+  if (!sheets.size) return true
   const injector = runtime.univer.__getInjector()
-  const params = {
-    unitId: runtime.univerAPI.getActiveWorkbook()!.getId(),
-    subUnitId: destination.getSheetId(),
-    cellValue: cellValue.getMatrix(),
-  }
-  const undoParams = SetRangeValuesUndoMutationFactory(injector, params)
-  const commandService = injector.get(ICommandService)
-  if (!commandService.syncExecuteCommand(SetRangeValuesMutation.id, params)) return false
-  injector.get(IUndoRedoService).pushUndoRedo({
-    unitID: params.unitId,
-    undoMutations: [{ id: SetRangeValuesMutation.id, params: undoParams }],
-    redoMutations: [{ id: SetRangeValuesMutation.id, params }],
+  const unitId = runtime.univerAPI.getActiveWorkbook()!.getId()
+  const command = injector.get(ICommandService)
+  const id = SetRangeValuesMutation.id
+  const edits = [...sheets].map(([subUnitId, cells]) => {
+    const params = { unitId, subUnitId, cellValue: cells.getMatrix() }
+    return { redo: { id, params }, undo: { id, params: SetRangeValuesUndoMutationFactory(injector, params) } }
   })
-  return true
+  const applied: typeof edits = []
+  let recorded = false
+  try {
+    for (const edit of edits) {
+      if (!command.syncExecuteCommand(id, edit.redo.params)) return false
+      applied.push(edit)
+    }
+    injector.get(IUndoRedoService).pushUndoRedo({
+      unitID: unitId, undoMutations: edits.map(edit => edit.undo).reverse(), redoMutations: edits.map(edit => edit.redo),
+    })
+    recorded = true
+    return true
+  } finally {
+    if (!recorded) {
+      for (const edit of applied.reverse()) command.syncExecuteCommand(id, edit.undo.params)
+    }
+  }
 }
 
 /**

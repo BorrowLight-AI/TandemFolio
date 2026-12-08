@@ -1,3 +1,6 @@
+import { childElements } from './xlsx-style-entries'
+import { CATEGORY_COMBO_PLOTS, isCategoryComboPlot, type ComboPlotFamily } from '../domain/chart-plots'
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import type { WorkbookChartEdit } from '../shared/desktop-api'
 
 /// Surgical edits to a chart part (xl/charts/chartN.xml): title text, chart
@@ -30,20 +33,184 @@ const TARGET_PLOTS: Record<NonNullable<WorkbookChartEdit['chartType']>, PlotElem
 const SYNTH_CAT_AXIS_ID = '900000001'
 const SYNTH_VAL_AXIS_ID = '900000002'
 
+interface PlotMatch {
+  readonly family: string
+  readonly inner: string
+  readonly whole: string
+  readonly index: number
+}
+
+/// Match unknown families as well so an edit cannot accidentally detach
+/// their axes by treating the part as a supported single-plot chart.
+function matchPlots(chartXml: string): PlotMatch[] {
+  const pattern = /<c:([A-Za-z][A-Za-z0-9]*Chart)\b[^>]*>([\s\S]*?)<\/c:\1>/g
+  return [...chartXml.matchAll(pattern)].map((match) => ({
+    family: match[1] ?? '',
+    inner: match[2] ?? '',
+    whole: match[0],
+    index: match.index ?? 0,
+  }))
+}
+
+interface AxisMatch {
+  readonly kind: 'cat' | 'val'
+  readonly xml: string
+  readonly id: string | undefined
+  readonly crossAx: string | undefined
+  /// c:delete val="1" — scales its series but is not drawn.
+  readonly hidden: boolean
+  /// Value axis drawn on the right / crossing at max — the secondary scale.
+  readonly right: boolean
+}
+
+/// Every paired-open axis element of the scoped XML, in document order.
+/// (Self-closing axes carry no axId and no formatting — nothing to manage.)
+function matchAxes(scopedXml: string): AxisMatch[] {
+  const pattern = /<c:(catAx|dateAx|valAx)>([\s\S]*?)<\/c:\1>/g
+  return [...scopedXml.matchAll(pattern)].map((match) => {
+    const tag = match[1] ?? ''
+    const inner = match[2] ?? ''
+    return {
+      kind: tag === 'valAx' ? ('val' as const) : ('cat' as const),
+      xml: match[0],
+      id: /<c:axId val="([0-9]+)"\/>/.exec(inner)?.[1],
+      crossAx: /<c:crossAx val="([0-9]+)"\/>/.exec(inner)?.[1],
+      hidden: /<c:delete val="1"\/>/.test(inner),
+      right:
+        tag === 'valAx' &&
+        (/<c:axPos val="r"\/>/.test(inner) || /<c:crosses val="max"\/>/.test(inner)),
+    }
+  })
+}
+
+interface AxisPairSelection {
+  readonly primaryCat: AxisMatch | undefined
+  readonly primaryVal: AxisMatch | undefined
+  readonly secondaryVal: AxisMatch | undefined
+  readonly secondaryCat: AxisMatch | undefined
+  /// Axes outside the two managed pairs — a rebuild fails closed on them.
+  readonly leftovers: readonly AxisMatch[]
+}
+
+/// Splits a plotArea's axes into the primary pair (left value axis and the
+/// category axis crossing it), the secondary pair, and anything else.
+function classifyAxes(axes: readonly AxisMatch[]): AxisPairSelection {
+  const vals = axes.filter((axis) => axis.kind === 'val')
+  const cats = axes.filter((axis) => axis.kind === 'cat')
+  const primaryVal = vals.find((axis) => !axis.right && axis.id !== undefined) ?? vals[0]
+  const primaryCat =
+    primaryVal === undefined
+      ? undefined
+      : (cats.find((axis) => axis.crossAx === primaryVal.id) ?? cats[0])
+  const rest = axes.filter((axis) => axis !== primaryCat && axis !== primaryVal)
+  const secondaryVal = rest.find((axis) => axis.kind === 'val' && axis.right)
+  const secondaryCat =
+    secondaryVal === undefined
+      ? undefined
+      : (rest.find((axis) => axis.kind === 'cat' && axis.crossAx === secondaryVal.id) ??
+        rest.find((axis) => axis.kind === 'cat'))
+  const leftovers = rest.filter((axis) => axis !== secondaryVal && axis !== secondaryCat)
+  return { primaryCat, primaryVal, secondaryVal, secondaryCat, leftovers }
+}
+
+/// Points a kept axis's crossAx at its surviving partner (a primary axis may
+/// have crossed a dropped secondary one).
+function retagCrossAx(axisXml: string, partnerId: string): string {
+  return axisXml.replace(/<c:crossAx val="[0-9]+"\/>/, () => `<c:crossAx val="${partnerId}"/>`)
+}
+
+/// Fresh axIds above every id the plotArea already uses.
+function nextAxisIds(plotAreaInner: string, count: number): string[] {
+  let max = 0
+  for (const found of plotAreaInner.matchAll(/<c:axId val="([0-9]+)"\/>/g)) {
+    const value = Number(found[1])
+    if (Number.isFinite(value) && value > max) max = value
+  }
+  return Array.from({ length: count }, (_, index) => String(max + 1 + index))
+}
+
+/// Secondary pair synthesized when tagged series need one the file lacks —
+/// Insert Chart's shape (hidden category axis, right value axis at max).
+function hiddenCatAxisXml(catId: string, valId: string): string {
+  return (
+    `<c:catAx><c:axId val="${catId}"/>` +
+    '<c:scaling><c:orientation val="minMax"/></c:scaling>' +
+    `<c:delete val="1"/><c:axPos val="b"/><c:crossAx val="${valId}"/></c:catAx>`
+  )
+}
+
+function rightValAxisXml(valId: string, catId: string): string {
+  return (
+    `<c:valAx><c:axId val="${valId}"/>` +
+    '<c:scaling><c:orientation val="minMax"/></c:scaling>' +
+    `<c:delete val="0"/><c:axPos val="r"/><c:crossAx val="${catId}"/><c:crosses val="max"/></c:valAx>`
+  )
+}
+
+/// The plotArea children this rebuild owns removed (plots and axes); the
+/// layout element and any dTable/spPr tail stay in `rest`.
+function plotAreaRemainder(
+  plotAreaInner: string,
+  plots: readonly PlotMatch[],
+  axes: readonly AxisMatch[],
+): { readonly layout: string; readonly rest: string } {
+  let rest = plotAreaInner
+  for (const plot of plots) rest = rest.replace(plot.whole, '')
+  for (const axis of axes) rest = rest.replace(axis.xml, '')
+  rest = rest.replace(/<c:(?:catAx|dateAx|valAx|serAx)\/>/g, '')
+  const layout = /<c:layout\/>|<c:layout>[\s\S]*?<\/c:layout>/.exec(rest)?.[0] ?? ''
+  return { layout, rest: layout === '' ? rest : rest.replace(layout, '') }
+}
+
+/// Swaps every matched plot for one element at the first plot's position.
+export function chartSeriesPlacement(chartXml: string): { plot: string; secondaryAxis: boolean }[] {
+  const plots = matchPlots(chartXml)
+  if (plots.length < 2) return []
+  const right = classifyAxes(matchAxes(chartXml)).secondaryVal?.id
+  return plots.flatMap((plot) => {
+    const secondaryAxis =
+      right !== undefined &&
+      childElements(plot.inner).some(
+        (child) => child.name === 'c:axId' && axisId(child.xml) === right,
+      )
+    return [...plot.inner.matchAll(/<c:ser\b/g)].map(() => ({ plot: plot.family, secondaryAxis }))
+  })
+}
+
+function replacePlots(chartXml: string, plots: readonly PlotMatch[], replacement: string): string {
+  let xml = chartXml
+  for (const plot of [...plots].sort((a, b) => b.index - a.index)) {
+    xml = xml.slice(0, plot.index) + xml.slice(plot.index + plot.whole.length)
+  }
+  const first = Math.min(...plots.map((plot) => plot.index))
+  return xml.slice(0, first) + replacement + xml.slice(first)
+}
+
 export function applyChartEdit(chartXml: string, edit: WorkbookChartEdit): string {
   let xml = chartXml
-  if (edit.chartType !== undefined) xml = convertChartType(xml, edit.chartType)
-  if (edit.title !== undefined) xml = setChartTitle(xml, edit.title)
-  // Full replacement first: the index-keyed edits below target the new set.
+  // Full series replacement runs BEFORE a type conversion in the same batch:
+  // a journal merges both when the user re-points data and later converts the
+  // chart, and the conversion must have the final word — a tagged (combo)
+  // series set rebuilds multiple plot groups the conversion then collapses.
   if (edit.seriesSet !== undefined) xml = replaceSeries(xml, edit.seriesSet)
+  if (edit.chartType !== undefined) xml = convertChartType(xml, edit.chartType)
+  // The dialog orders rows globally. OOXML nests them in plot groups, so a
+  // later edit in the same journal must follow the row's newly assigned idx.
+  const rowIds = edit.seriesSet && (edit.series || edit.seriesColors || edit.pointColors)
+    ? matchPlots(xml).flatMap(plot => childElements(plot.inner)
+        .filter(child => child.name === 'c:ser')
+        .map(child => Number(/<c:idx\b[^>]*\bval="(\d+)"/.exec(child.inner)?.[1])))
+    : undefined
+  const position = (index: number) => rowIds ? rowIds.indexOf(index) : index
+  if (edit.title !== undefined) xml = setChartTitle(xml, edit.title)
   if (edit.seriesColors !== undefined) {
     for (const [index, color] of Object.entries(edit.seriesColors)) {
-      xml = setSeriesColor(xml, Number(index), color)
+      xml = setSeriesColor(xml, position(Number(index)), color)
     }
   }
   if (edit.pointColors !== undefined) {
     for (const [index, points] of Object.entries(edit.pointColors)) {
-      xml = setPointColors(xml, Number(index), points)
+      xml = setPointColors(xml, position(Number(index)), points)
     }
   }
   if (edit.legend !== undefined) xml = setLegend(xml, edit.legend)
@@ -72,7 +239,7 @@ export function applyChartEdit(chartXml: string, edit: WorkbookChartEdit): strin
   if (edit.pointExplosions !== undefined) xml = setPointExplosions(xml, edit.pointExplosions)
   if (edit.series !== undefined) {
     for (const entry of edit.series) {
-      xml = setSeriesData(xml, entry)
+      xml = setSeriesData(xml, { ...entry, index: position(entry.index) })
     }
   }
   return xml
@@ -324,25 +491,24 @@ const REPLACEABLE_PLOTS: readonly string[] = [
 /// Full series replacement (Select Data) on a single-plot chart: every
 /// existing c:ser (with its dPt/trendline baggage) drops, the new set is
 /// written in order at the old series slot, other plot children stay.
+/// Tagged entries (combo Select Data) regroup the plotArea instead.
 function replaceSeries(
   chartXml: string,
   entries: NonNullable<WorkbookChartEdit['seriesSet']>,
 ): string {
-  const plotPattern =
-    /<c:(barChart|lineChart|areaChart|bar3DChart|line3DChart|area3DChart|pieChart|pie3DChart|doughnutChart|scatterChart|radarChart)>([\s\S]*?)<\/c:\1>/g
-  const plots = [...chartXml.matchAll(plotPattern)]
+  const plots = matchPlots(chartXml)
   const plotMatch = plots[0]
-  if (!plotMatch?.[1] || plotMatch[2] === undefined) {
+  if (!plotMatch) {
     throw new ChartEditError('This chart type does not support series replacement.')
   }
-  if (plots.length > 1) {
-    throw new ChartEditError('Combo charts cannot have their series replaced.')
+  if (plots.length > 1 || entries.some((entry) => entry.plot !== undefined)) {
+    return replaceComboSeries(chartXml, plots, entries)
   }
-  const plot = plotMatch[1]
+  const plot = plotMatch.family
   if (!REPLACEABLE_PLOTS.includes(plot)) {
     throw new ChartEditError(`Replacing series on a ${plot} is not supported.`)
   }
-  const inner = plotMatch[2]
+  const inner = plotMatch.inner
   const firstSer = inner.search(/<c:ser>/)
   if (firstSer === -1) throw new ChartEditError('This chart has no series.')
   const built = entries
@@ -359,8 +525,237 @@ function replaceSeries(
   return (
     chartXml.slice(0, plotMatch.index) +
     `<c:${plot}>${nextInner}</c:${plot}>` +
-    chartXml.slice(plotMatch.index + plotMatch[0].length)
+    chartXml.slice(plotMatch.index + plotMatch.whole.length)
   )
+}
+
+// Replace only direct children and keep comments, whitespace and unknown markup.
+function editChildren(inner: string, transform: (name: string, xml: string) => string): string {
+  let start = 0
+  let result = ''
+  for (const child of childElements(inner)) {
+    const at = inner.indexOf(child.xml, start)
+    result += inner.slice(start, at) + transform(child.name, child.xml)
+    start = at + child.xml.length
+  }
+  return result + inner.slice(start)
+}
+
+/// Combo series replacement: series are grouped by their tagged family and
+/// axis set into <c:barChart>/<c:lineChart> elements (c:idx/order stay
+/// global in the dialog's row order), the primary axis pair survives
+/// verbatim, and the secondary pair is kept, synthesized, or dropped to
+/// match the tags.
+function replaceComboSeries(
+  chartXml: string,
+  plots: readonly PlotMatch[],
+  entries: NonNullable<WorkbookChartEdit['seriesSet']>,
+): string {
+  for (const plot of plots) {
+    if (!isCategoryComboPlot(plot.family)) {
+      throw new ChartEditError('Select Data supports combinations of column, line and area groups on category axes.')
+    }
+  }
+  const plotAreaMatch = /<c:plotArea>([\s\S]*?)<\/c:plotArea>/.exec(chartXml)
+  if (!plotAreaMatch || plotAreaMatch[1] === undefined) {
+    throw new ChartEditError('Chart part has no plot area.')
+  }
+  const plotAreaInner = plotAreaMatch[1]
+  // A series axis (3D charts) references its own scale; this rebuild cannot
+  // re-point it, so fail closed rather than orphan it.
+  if (/<c:serAx[>/]/.test(plotAreaInner)) {
+    throw new ChartEditError('This chart has series axes this edit cannot rebuild.')
+  }
+  const axes = matchAxes(plotAreaInner)
+  const { primaryCat, primaryVal, secondaryVal, secondaryCat, leftovers } = classifyAxes(axes)
+  if (!primaryCat || !primaryVal || primaryCat.id === undefined || primaryVal.id === undefined) {
+    throw new ChartEditError('Combo chart is missing its primary axes.')
+  }
+  if (leftovers.length > 0) {
+    throw new ChartEditError('This chart has more axes than this edit can rebuild.')
+  }
+  // Untagged entries default to the first group's family.
+  const firstFamily = plots[0]?.family
+  const defaultFamily = isCategoryComboPlot(firstFamily) ? firstFamily : 'barChart'
+  const wantsSecondary = entries.some((entry) => entry.secondaryAxis === true)
+  let secondaryValId: string | undefined
+  let secondaryCatId: string | undefined
+  let secondaryValXml = ''
+  let secondaryCatXml = ''
+  if (wantsSecondary) {
+    if (
+      secondaryVal &&
+      secondaryCat &&
+      secondaryVal.id !== undefined &&
+      secondaryCat.id !== undefined
+    ) {
+      secondaryValId = secondaryVal.id
+      secondaryCatId = secondaryCat.id
+      secondaryValXml = secondaryVal.xml
+      secondaryCatXml = secondaryCat.xml
+    } else {
+      ;[secondaryCatId, secondaryValId] = nextAxisIds(plotAreaInner, 2) as [string, string]
+      secondaryCatXml = hiddenCatAxisXml(secondaryCatId, secondaryValId)
+      secondaryValXml = rightValAxisXml(secondaryValId, secondaryCatId)
+    }
+  }
+  // Group order: primary groups before secondary, bars before lines.
+  const groupKeys: { family: ComboPlotFamily; secondary: boolean }[] = []
+  for (const secondary of [false, true]) {
+    for (const family of CATEGORY_COMBO_PLOTS) {
+      if (
+        entries.some(
+          (entry) =>
+            (entry.plot ?? defaultFamily) === family &&
+            (entry.secondaryAxis === true) === secondary,
+        )
+      ) {
+        groupKeys.push({ family, secondary })
+      }
+    }
+  }
+  const sources = plots.map(plot => {
+    const children = childElements(plot.inner)
+    const ids = children.filter(child => child.name === 'c:axId')
+    const secondary = secondaryVal?.id !== undefined && ids.some(child => axisId(child.xml) === secondaryVal.id)
+    const kept = groupKeys.some(group => group.family === plot.family && group.secondary === secondary)
+    if (!kept && children.some(child => child.name === 'c:extLst')) {
+      throw new ChartEditError('Moving or removing a plot group with an unknown extension is not supported.')
+    }
+    return { plot, children, secondary, kept }
+  })
+  if (new Set(sources.map(source => `${source.plot.family}:${source.secondary}`)).size < sources.length) {
+    throw new ChartEditError('Multiple plot groups share the same family and axes.')
+  }
+  const originals = sources.flatMap(({plot, children}) => children.filter(child => child.name === 'c:ser')
+    .map(child => ({ family: plot.family, xml: child.xml, used: false })))
+  const take = (original: typeof originals[number] | undefined) => {
+    if (original) original.used = true
+    return original
+  }
+  // Match unchanged rows first, including reorders. Stable captions/references
+  // then identify edited rows; aligned slots identify a renamed series.
+  const matched = entries.map(entry => take(originals.find(o => !o.used && seriesDataUnchanged(o.xml, entry))))
+  entries.forEach((entry, i) => {
+    matched[i] ??= take(originals.find(o => !o.used && (seriesTitle(o.xml) === escapeXmlText(entry.name) ||
+      (entry.valuesRef !== undefined && seriesVectorMatches(o.xml, 'val', entry.valuesRef, entry.values)))))
+  })
+  if (entries.length === originals.length) {
+    entries.forEach((_, i) => { if (!matched[i] && !originals[i]!.used) matched[i] = take(originals[i]) })
+  }
+  const builtGroups = groupKeys.map(group => {
+    const members = entries.map((entry, index) => ({ entry, index })).filter(({entry}) =>
+      (entry.plot ?? defaultFamily) === group.family && (entry.secondaryAxis === true) === group.secondary)
+    const sers = members.map(({entry,index}) => {
+      const original = matched[index]
+      return original ? editComboSeries(original.xml, original.family, group.family, entry, index) : buildSeriesReplacement(entry, index)
+    }).join('')
+    const catId = (group.secondary ? secondaryCatId : primaryCat.id)!
+    const valId = (group.secondary ? secondaryValId : primaryVal.id)!
+    const exact = sources.find(source => source.plot.family === group.family && source.secondary === group.secondary)
+    const template = exact ?? sources.find(source => source.plot.family === group.family && !source.kept)
+    const axisTags = `<c:axId val="${catId}"/><c:axId val="${valId}"/>`
+    if (template) {
+      let wroteSeries = false
+      const rewritten = editChildren(template.plot.inner, (name, xml) => {
+        if (name === 'c:ser') {
+          const replacement = wroteSeries ? '' : sers
+          wroteSeries = true
+          return replacement
+        }
+        if (name !== 'c:axId' || exact) return xml
+        const id = axisId(xml)
+        if (id === primaryCat.id || id === secondaryCat?.id) return xml.replace(/val="[^"]*"/, `val="${catId}"`)
+        if (id === primaryVal.id || id === secondaryVal?.id) return xml.replace(/val="[^"]*"/, `val="${valId}"`)
+        throw new ChartEditError('Unrecognized axis reference on a combo group.')
+      })
+      if (!wroteSeries) throw new ChartEditError('An original plot has no editable series.')
+      return template.plot.whole.replace(template.plot.inner, () => rewritten)
+    }
+    const defaults = group.family === 'barChart'
+      ? '<c:barDir val="col"/><c:grouping val="clustered"/>'
+      : '<c:grouping val="standard"/>'
+    return `<c:${group.family}>${defaults}<c:varyColors val="0"/>${sers}${group.family === 'lineChart' ? '<c:marker val="1"/>' : ''}${axisTags}</c:${group.family}>`
+  }).join('')
+  const { layout, rest } = plotAreaRemainder(plotAreaInner, plots, axes)
+  const axesXml =
+    primaryCat.xml + primaryVal.xml + (wantsSecondary ? `${secondaryValXml}${secondaryCatXml}` : '')
+  return (
+    chartXml.slice(0, plotAreaMatch.index) +
+    `<c:plotArea>${layout}${builtGroups}${axesXml}${rest}</c:plotArea>` +
+    chartXml.slice(plotAreaMatch.index + plotAreaMatch[0].length)
+  )
+}
+
+type SeriesEntry = NonNullable<WorkbookChartEdit['seriesSet']>[number]
+
+function axisId(xml: string): string | undefined {
+  return /\bval="([0-9]+)"/.exec(xml)?.[1]
+}
+
+function seriesTitle(xml: string): string | undefined {
+  const title = /<c:tx>([\s\S]*?)<\/c:tx>/.exec(xml)?.[1] ?? ''
+  return /<c:v>([\s\S]*?)<\/c:v>/.exec(title)?.[1]
+}
+
+/// Excel stores multi-level categories from the innermost level outward.
+export function leafCategoryPoints(xml: string): string {
+  const cache = /<c:multiLvlStrCache\b[^>]*>([\s\S]*?)<\/c:multiLvlStrCache>/.exec(xml)?.[1]
+  return cache === undefined ? xml : /<c:lvl\b[^>]*>([\s\S]*?)<\/c:lvl>/.exec(cache)?.[1] ?? ''
+}
+
+function seriesVectorMatches(xml: string, tag: 'cat'|'val', ref: string|undefined, data: readonly (string|number)[]): boolean {
+    const block = new RegExp(`<c:${tag}>([\\s\\S]*?)</c:${tag}>`).exec(xml)?.[1] ?? ''
+    if (/<c:f>([\s\S]*?)<\/c:f>/.exec(block)?.[1] !== (ref && escapeXmlText(ref))) return false
+    const pointData = tag === 'cat' ? leafCategoryPoints(block) : block
+    const points = [...pointData.matchAll(/<c:pt\b[^>]*idx="(\d+)"[^>]*>\s*<c:v>([\s\S]*?)<\/c:v>/g)]
+    const length = /<c:ptCount val="(\d+)"/.exec(block)?.[1]
+    if (Number(length ?? points.length) !== data.length) return false
+    const indexes = new Set(points.map(point => Number(point[1])))
+    if (data.some((value, index) => !indexes.has(index) && value !== 0 && value !== '')) return false
+    return points.every(point => {
+      const index = Number(point[1])
+      if(index >= data.length) return false
+      return tag === 'val' ? Number(point[2]) === data[index] : point[2] === escapeXmlText(String(data[index]))
+    })
+}
+
+function seriesDataUnchanged(xml: string, entry: SeriesEntry): boolean {
+  return seriesTitle(xml) === escapeXmlText(entry.name) &&
+    seriesVectorMatches(xml, 'val', entry.valuesRef, entry.values) &&
+    seriesVectorMatches(xml, 'cat', entry.categoriesRef, entry.categories?.slice(0, entry.values.length) ?? [])
+}
+
+function editComboSeries(xml: string, from: string, to: string, entry: SeriesEntry, index: number): string {
+  const fresh = buildSeriesReplacement(entry, index)
+  const parts = new Map(childElements(fresh.slice('<c:ser>'.length, -'</c:ser>'.length)).map(child => [child.name, child.xml]))
+  const changed = new Set<string>(['c:idx','c:order'])
+  if (seriesTitle(xml) !== escapeXmlText(entry.name)) changed.add('c:tx')
+  if (!seriesVectorMatches(xml,'cat',entry.categoriesRef,entry.categories?.slice(0,entry.values.length) ?? [])) changed.add('c:cat')
+  if (changed.has('c:cat') && /<c:multiLvlStrRef\b/.test(xml)) {
+    throw new ChartEditError('Replacing multi-level chart categories with a single vector is not supported.')
+  }
+  if (!seriesVectorMatches(xml,'val',entry.valuesRef,entry.values)) changed.add('c:val')
+  const inner = xml.slice(xml.indexOf('>') + 1, xml.lastIndexOf('</c:ser>'))
+  const children = childElements(inner)
+  if (entry.color && !children.find(c=>c.name==='c:spPr')?.xml.includes(`val="${entry.color.slice(1).toUpperCase()}"`)) changed.add('c:spPr')
+  if (from !== to && children.some(child => child.name === 'c:extLst')) {
+    throw new ChartEditError('A series with an unknown extension cannot change plot family.')
+  }
+  const unsupported = to === 'barChart' ? ['c:marker','c:smooth']
+    : to === 'areaChart' ? ['c:marker','c:smooth','c:invertIfNegative','c:shape']
+    : ['c:invertIfNegative','c:shape','c:pictureOptions']
+  // Insert absent title, styling or vectors at their schema position. Existing
+  // point formatting and producer extensions stay attached to the same series.
+  const order = ['c:idx','c:order','c:tx','c:spPr','c:invertIfNegative','c:pictureOptions','c:marker','c:dPt','c:dLbls','c:trendline','c:errBars','c:cat','c:val','c:smooth','c:shape','c:extLst']
+  const missing = order.filter(name=>changed.has(name) && parts.has(name) && !children.some(child=>child.name===name))
+  const rewritten = editChildren(inner,(name, child) => {
+    const inserted: string[] = []
+    while(missing.length && order.indexOf(missing[0]!) < order.indexOf(name)) inserted.push(parts.get(missing.shift()!)!)
+    const content = from !== to && unsupported.includes(name) ? '' : changed.has(name) ? parts.get(name) ?? '' : child
+    return inserted.join('') + content
+  }) + missing.map(name=>parts.get(name)).join('')
+  return xml.replace(inner, () => rewritten)
 }
 
 /// Same cache structure buildSeriesXml (xlsx-drawing-add) produces: refs get
@@ -593,104 +988,114 @@ function setSeriesData(
   chartXml: string,
   entry: NonNullable<WorkbookChartEdit['series']>[number],
 ): string {
-  const isScatter = /<c:scatterChart[\s>]/.test(chartXml)
-  const seriesPattern = /<c:ser>[\s\S]*?<\/c:ser>/g
-  let found = false
-  let position = -1
-  const result = chartXml.replace(seriesPattern, (serXml) => {
-    position += 1
-    if (position !== entry.index) return serXml
-    found = true
-    let next = serXml
-    if (entry.name !== undefined) {
-      const tx = `<c:tx><c:v>${escapeXmlText(entry.name)}</c:v></c:tx>`
-      if (/<c:tx>[\s\S]*?<\/c:tx>/.test(next)) {
-        next = next.replace(/<c:tx>[\s\S]*?<\/c:tx>/, () => tx)
+  let position = 0
+  for (const plot of matchPlots(chartXml)) {
+    let changed = false
+    const inner = editChildren(plot.inner, (name, xml) => {
+      if (name !== 'c:ser' || position++ !== entry.index) return xml
+      changed = true
+      return patchSeriesData(xml, entry, plot.family === 'scatterChart' || plot.family === 'bubbleChart')
+    })
+    if (changed) {
+      const start = plot.index + plot.whole.indexOf('>') + 1
+      return chartXml.slice(0, start) + inner + chartXml.slice(start + plot.inner.length)
+    }
+  }
+  throw new ChartEditError(`Chart has no series with index ${entry.index}.`)
+}
+
+function patchSeriesData(
+  serXml: string,
+  entry: NonNullable<WorkbookChartEdit['series']>[number],
+  numericXY: boolean,
+): string {
+  let next = serXml
+  if (entry.name !== undefined) {
+    const tx = `<c:tx><c:v>${escapeXmlText(entry.name)}</c:v></c:tx>`
+    if (/<c:tx>[\s\S]*?<\/c:tx>/.test(next)) {
+      next = next.replace(/<c:tx>[\s\S]*?<\/c:tx>/, () => tx)
+    } else {
+      const anchor = /<c:order val="[0-9]+"\/>/.exec(next)
+      if (!anchor) throw new ChartEditError('Chart series is missing idx/order structure.')
+      next =
+        next.slice(0, anchor.index + anchor[0].length) +
+        tx +
+        next.slice(anchor.index + anchor[0].length)
+    }
+  }
+  if (entry.categories !== undefined) {
+    if (numericXY) {
+      next = setScatterXValues(next, entry.categories, entry.categoriesRef)
+    } else {
+      const catPattern = /<c:cat\/>|<c:cat>[\s\S]*?<\/c:cat>/
+      const previousCat = catPattern.exec(next)?.[0] ?? ''
+      // Numeric categories cached as numRef/numLit (dates) keep that
+      // shape and its formatCode; a strRef rewrite drops the format for good.
+      const numeric = entry.categories.map((value) => Number(value))
+      const keepNumeric =
+        /<c:num(?:Ref|Lit)[\s>]/.test(previousCat) &&
+        entry.categories.length > 0 &&
+        entry.categories.every(
+          (value, idx) => value.trim() !== '' && Number.isFinite(numeric[idx]),
+        )
+      let cat: string
+      if (keepNumeric) {
+        const formatCode =
+          /<c:formatCode>([^<]*)<\/c:formatCode>/.exec(previousCat)?.[1] ?? 'General'
+        const data =
+          `<c:formatCode>${formatCode}</c:formatCode>` +
+          `<c:ptCount val="${entry.categories.length}"/>` +
+          numeric.map((value, idx) => `<c:pt idx="${idx}"><c:v>${value}</c:v></c:pt>`).join('')
+        // c:f is mandatory inside numRef, so ref-less data must be a literal.
+        cat =
+          entry.categoriesRef === undefined
+            ? `<c:cat><c:numLit>${data}</c:numLit></c:cat>`
+            : `<c:cat><c:numRef><c:f>${escapeXmlText(entry.categoriesRef)}</c:f>` +
+              `<c:numCache>${data}</c:numCache></c:numRef></c:cat>`
       } else {
-        const anchor = /<c:order val="[0-9]+"\/>/.exec(next)
-        if (!anchor) throw new ChartEditError('Chart series is missing idx/order structure.')
-        next =
-          next.slice(0, anchor.index + anchor[0].length) +
-          tx +
-          next.slice(anchor.index + anchor[0].length)
+        const points =
+          `<c:ptCount val="${entry.categories.length}"/>` +
+          entry.categories
+            .map((value, idx) => `<c:pt idx="${idx}"><c:v>${escapeXmlText(value)}</c:v></c:pt>`)
+            .join('')
+        // c:f is mandatory inside strRef, so ref-less data must be a literal.
+        cat =
+          entry.categoriesRef === undefined
+            ? `<c:cat><c:strLit>${points}</c:strLit></c:cat>`
+            : `<c:cat><c:strRef><c:f>${escapeXmlText(entry.categoriesRef)}</c:f>` +
+              `<c:strCache>${points}</c:strCache></c:strRef></c:cat>`
+      }
+      if (previousCat !== '') {
+        next = next.replace(catPattern, () => cat)
+      } else {
+        const valElement = /<c:val\/>|<c:val>/.exec(next)
+        if (!valElement) throw new ChartEditError('Chart series has no value element.')
+        next = next.slice(0, valElement.index) + cat + next.slice(valElement.index)
       }
     }
-    if (entry.categories !== undefined) {
-      if (isScatter) {
-        next = setScatterXValues(next, entry.categories, entry.categoriesRef)
-      } else {
-        const catPattern = /<c:cat\/>|<c:cat>[\s\S]*?<\/c:cat>/
-        const previousCat = catPattern.exec(next)?.[0] ?? ''
-        // Numeric categories cached as numRef/numLit (dates) keep that
-        // shape and its formatCode; a strRef rewrite drops the format for good.
-        const numeric = entry.categories.map((value) => Number(value))
-        const keepNumeric =
-          /<c:num(?:Ref|Lit)[\s>]/.test(previousCat) &&
-          entry.categories.length > 0 &&
-          entry.categories.every(
-            (value, idx) => value.trim() !== '' && Number.isFinite(numeric[idx]),
-          )
-        let cat: string
-        if (keepNumeric) {
-          const formatCode =
-            /<c:formatCode>([^<]*)<\/c:formatCode>/.exec(previousCat)?.[1] ?? 'General'
-          const data =
-            `<c:formatCode>${formatCode}</c:formatCode>` +
-            `<c:ptCount val="${entry.categories.length}"/>` +
-            numeric.map((value, idx) => `<c:pt idx="${idx}"><c:v>${value}</c:v></c:pt>`).join('')
-          // c:f is mandatory inside numRef, so ref-less data must be a literal.
-          cat =
-            entry.categoriesRef === undefined
-              ? `<c:cat><c:numLit>${data}</c:numLit></c:cat>`
-              : `<c:cat><c:numRef><c:f>${escapeXmlText(entry.categoriesRef)}</c:f>` +
-                `<c:numCache>${data}</c:numCache></c:numRef></c:cat>`
-        } else {
-          const points =
-            `<c:ptCount val="${entry.categories.length}"/>` +
-            entry.categories
-              .map((value, idx) => `<c:pt idx="${idx}"><c:v>${escapeXmlText(value)}</c:v></c:pt>`)
-              .join('')
-          // c:f is mandatory inside strRef, so ref-less data must be a literal.
-          cat =
-            entry.categoriesRef === undefined
-              ? `<c:cat><c:strLit>${points}</c:strLit></c:cat>`
-              : `<c:cat><c:strRef><c:f>${escapeXmlText(entry.categoriesRef)}</c:f>` +
-                `<c:strCache>${points}</c:strCache></c:strRef></c:cat>`
-        }
-        if (previousCat !== '') {
-          next = next.replace(catPattern, () => cat)
-        } else {
-          const valElement = /<c:val\/>|<c:val>/.exec(next)
-          if (!valElement) throw new ChartEditError('Chart series has no value element.')
-          next = next.slice(0, valElement.index) + cat + next.slice(valElement.index)
-        }
-      }
-    }
-    if (entry.values !== undefined) {
-      const tag = isScatter ? 'yVal' : 'val'
-      const points = entry.values
-        .map((value, idx) => `<c:pt idx="${idx}"><c:v>${value}</c:v></c:pt>`)
-        .join('')
-      // Keep the original number format: the axis-scale renderer reads it.
-      const valPattern = new RegExp(`<c:${tag}/>|<c:${tag}>[\\s\\S]*?</c:${tag}>`)
-      const previousVal = valPattern.exec(next)?.[0] ?? ''
-      const formatCode = /<c:formatCode>([^<]*)<\/c:formatCode>/.exec(previousVal)?.[1] ?? 'General'
-      const data =
-        `<c:formatCode>${formatCode}</c:formatCode>` +
-        `<c:ptCount val="${entry.values.length}"/>${points}`
-      // c:f is mandatory inside numRef, so ref-less data must be a literal.
-      const val =
-        entry.valuesRef === undefined
-          ? `<c:${tag}><c:numLit>${data}</c:numLit></c:${tag}>`
-          : `<c:${tag}><c:numRef><c:f>${escapeXmlText(entry.valuesRef)}</c:f>` +
-            `<c:numCache>${data}</c:numCache></c:numRef></c:${tag}>`
-      if (!valPattern.test(next)) throw new ChartEditError('Chart series has no value element.')
-      next = next.replace(valPattern, () => val)
-    }
-    return next
-  })
-  if (!found) throw new ChartEditError(`Chart has no series with index ${entry.index}.`)
-  return result
+  }
+  if (entry.values !== undefined) {
+    const tag = numericXY ? 'yVal' : 'val'
+    const points = entry.values
+      .map((value, idx) => `<c:pt idx="${idx}"><c:v>${value}</c:v></c:pt>`)
+      .join('')
+    // Keep the original number format: the axis-scale renderer reads it.
+    const valPattern = new RegExp(`<c:${tag}/>|<c:${tag}>[\\s\\S]*?</c:${tag}>`)
+    const previousVal = valPattern.exec(next)?.[0] ?? ''
+    const formatCode = /<c:formatCode>([^<]*)<\/c:formatCode>/.exec(previousVal)?.[1] ?? 'General'
+    const data =
+      `<c:formatCode>${formatCode}</c:formatCode>` +
+      `<c:ptCount val="${entry.values.length}"/>${points}`
+    // c:f is mandatory inside numRef, so ref-less data must be a literal.
+    const val =
+      entry.valuesRef === undefined
+        ? `<c:${tag}><c:numLit>${data}</c:numLit></c:${tag}>`
+        : `<c:${tag}><c:numRef><c:f>${escapeXmlText(entry.valuesRef)}</c:f>` +
+          `<c:numCache>${data}</c:numCache></c:numRef></c:${tag}>`
+    if (!valPattern.test(next)) throw new ChartEditError('Chart series has no value element.')
+    next = next.replace(valPattern, () => val)
+  }
+  return next
 }
 
 /// Scatter X data (c:xVal): categories numericized, a non-numeric entry
@@ -700,8 +1105,11 @@ function setScatterXValues(
   categories: readonly string[],
   categoriesRef: string | undefined,
 ): string {
+  const xValPattern = /<c:xVal\/>|<c:xVal>[\s\S]*?<\/c:xVal>/
+  const previous = xValPattern.exec(serXml)?.[0] ?? ''
+  const format = /<c:formatCode>([^<]*)<\/c:formatCode>/.exec(previous)?.[1] ?? 'General'
   const points =
-    `<c:formatCode>General</c:formatCode><c:ptCount val="${categories.length}"/>` +
+    `<c:formatCode>${format}</c:formatCode><c:ptCount val="${categories.length}"/>` +
     categories
       .map((value, idx) => {
         const numeric = Number(value)
@@ -714,8 +1122,7 @@ function setScatterXValues(
       ? `<c:xVal><c:numLit>${points}</c:numLit></c:xVal>`
       : `<c:xVal><c:numRef><c:f>${escapeXmlText(categoriesRef)}</c:f>` +
         `<c:numCache>${points}</c:numCache></c:numRef></c:xVal>`
-  const xValPattern = /<c:xVal\/>|<c:xVal>[\s\S]*?<\/c:xVal>/
-  if (xValPattern.test(serXml)) return serXml.replace(xValPattern, () => xVal)
+  if (previous) return serXml.replace(xValPattern, () => xVal)
   // CT_ScatterSer: xVal precedes yVal and smooth.
   const anchor = /<c:yVal[>/]|<c:smooth[\s/>]/.exec(serXml)
   const at = anchor ? anchor.index : serXml.lastIndexOf('</c:ser>')
@@ -767,34 +1174,45 @@ function builtTitle(escapedText: string): string {
 /// rewrite only c:barDir; cross-type conversion rebuilds the plot element
 /// keeping series and dropping type-specific leftovers. Axis↔pie conversions
 /// also remove or synthesize the axis pair, since pie plots reference none.
+/// A combo (bar+line+area groups) collapses into the single target family:
+/// every group's series merge onto the primary axis pair, the secondary pair
+/// drops with the old groups.
 function convertChartType(
   chartXml: string,
   target: NonNullable<WorkbookChartEdit['chartType']>,
 ): string {
-  const plotPattern =
-    /<c:(barChart|lineChart|areaChart|bar3DChart|line3DChart|area3DChart|pieChart|pie3DChart|doughnutChart|scatterChart|radarChart)>([\s\S]*?)<\/c:\1>/g
-  const plots = [...chartXml.matchAll(plotPattern)]
+  const plots = matchPlots(chartXml)
   const plotMatch = plots[0]
-  if (!plotMatch?.[1] || plotMatch[2] === undefined) {
+  if (!plotMatch) {
     throw new ChartEditError('This chart type cannot be converted.')
   }
-  if (plots.length > 1) {
-    throw new ChartEditError('Combo charts cannot be converted.')
+  const combo = plots.length > 1
+  if (combo) {
+    for (const plot of plots) {
+      if (
+        plot.family !== 'barChart' &&
+        plot.family !== 'lineChart' &&
+        plot.family !== 'areaChart'
+      ) {
+        throw new ChartEditError('Only bar, line, and area combos can be converted.')
+      }
+    }
+  } else if (!(CONVERTIBLE_PLOTS as readonly string[]).includes(plotMatch.family)) {
+    throw new ChartEditError(`Converting a ${plotMatch.family} is not supported.`)
   }
-  const current = plotMatch[1]
-  if (!(CONVERTIBLE_PLOTS as readonly string[]).includes(current)) {
-    throw new ChartEditError(`Converting a ${current} is not supported.`)
-  }
-  const inner = plotMatch[2]
+  const current = plotMatch.family
+  const inner = combo ? plots.map((plot) => plot.inner).join('') : plotMatch.inner
   const targetElement = TARGET_PLOTS[target]
-  const currentIsPie = current === 'pieChart' || current === 'doughnutChart'
+  const currentIsPie = !combo && (current === 'pieChart' || current === 'doughnutChart')
   const targetIsPie = targetElement === 'pieChart' || targetElement === 'doughnutChart'
 
-  if (current === 'barChart' && targetElement === 'barChart') {
-    const direction = target === 'column' ? 'col' : 'bar'
-    return chartXml.replace(/<c:barDir val="[^"]*"\/>/, () => `<c:barDir val="${direction}"/>`)
+  if (!combo) {
+    if (current === 'barChart' && targetElement === 'barChart') {
+      const direction = target === 'column' ? 'col' : 'bar'
+      return chartXml.replace(/<c:barDir val="[^"]*"\/>/, () => `<c:barDir val="${direction}"/>`)
+    }
+    if (targetElement === current) return chartXml
   }
-  if (targetElement === current) return chartXml
 
   const series = [...inner.matchAll(/<c:ser>[\s\S]*?<\/c:ser>/g)].map((match) =>
     sanitizeSeries(match[0], targetIsPie),
@@ -822,24 +1240,58 @@ function convertChartType(
   if (targetIsPie) {
     parts.push('<c:firstSliceAng val="0"/>')
     if (targetElement === 'doughnutChart') parts.push('<c:holeSize val="50"/>')
-    const plotReplaced = chartXml.replace(
-      plotMatch[0],
-      () => `<c:${targetElement}>${parts.join('')}</c:${targetElement}>`,
+    const plotReplaced = replacePlots(
+      chartXml,
+      plots,
+      `<c:${targetElement}>${parts.join('')}</c:${targetElement}>`,
     )
     return plotReplaced.replace(
       /<c:(catAx|valAx|dateAx|serAx)>[\s\S]*?<\/c:\1>|<c:(?:catAx|valAx|dateAx|serAx)\/>/g,
       '',
     )
   }
-  if (!currentIsPie) {
+  if (!currentIsPie && !combo) {
     const axisIds = [...inner.matchAll(/<c:axId val="[0-9]+"\/>/g)].map((match) => match[0])
     if (axisIds.length === 0) {
       throw new ChartEditError('This chart has no axes to convert.')
     }
     parts.push(...axisIds)
-    return chartXml.replace(
-      plotMatch[0],
-      () => `<c:${targetElement}>${parts.join('')}</c:${targetElement}>`,
+    return replacePlots(
+      chartXml,
+      plots,
+      `<c:${targetElement}>${parts.join('')}</c:${targetElement}>`,
+    )
+  }
+  if (combo) {
+    // Combo → single axis family: the primary pair stays (crossAx repaired
+    // in case it crossed a dropped axis), everything else goes.
+    const plotAreaMatch = /<c:plotArea>([\s\S]*?)<\/c:plotArea>/.exec(chartXml)
+    if (!plotAreaMatch || plotAreaMatch[1] === undefined) {
+      throw new ChartEditError('Chart part has no plot area.')
+    }
+    const axes = matchAxes(plotAreaMatch[1])
+    if (/<c:serAx[>/]/.test(plotAreaMatch[1])) {
+      throw new ChartEditError('This combo has series axes this conversion cannot keep.')
+    }
+    const { primaryCat, primaryVal, leftovers } = classifyAxes(axes)
+    if (
+      !primaryCat ||
+      !primaryVal ||
+      primaryCat.id === undefined ||
+      primaryVal.id === undefined ||
+      leftovers.length > 0
+    ) {
+      throw new ChartEditError('This combo has axes this conversion cannot keep.')
+    }
+    parts.push(`<c:axId val="${primaryCat.id}"/>`, `<c:axId val="${primaryVal.id}"/>`)
+    const { layout, rest } = plotAreaRemainder(plotAreaMatch[1], plots, axes)
+    const keptAxes =
+      retagCrossAx(primaryCat.xml, primaryVal.id) + retagCrossAx(primaryVal.xml, primaryCat.id)
+    return (
+      chartXml.slice(0, plotAreaMatch.index) +
+      `<c:plotArea>${layout}<c:${targetElement}>${parts.join('')}</c:${targetElement}>` +
+      `${keptAxes}${rest}</c:plotArea>` +
+      chartXml.slice(plotAreaMatch.index + plotAreaMatch[0].length)
     )
   }
   // Pie → axis chart: the plot gains a synthesized category/value axis pair
@@ -857,7 +1309,7 @@ function convertChartType(
     `<c:delete val="0"/><c:axPos val="${valPos}"/><c:majorGridlines/>` +
     `<c:crossAx val="${SYNTH_CAT_AXIS_ID}"/></c:valAx>`
   return chartXml.replace(
-    plotMatch[0],
+    plotMatch.whole,
     () => `<c:${targetElement}>${parts.join('')}</c:${targetElement}>${axes}`,
   )
 }

@@ -16,12 +16,14 @@ import {
   HorizontalAlign,
   ICommandService,
   IUndoRedoService,
+  TextDecoration,
   VerticalAlign,
   WrapStrategy,
   type ICellData,
   type IRange,
   type IStyleData,
 } from '@univerjs/core'
+import { RemoveSheetsFilterMutation, SetSheetsFilterRangeMutation, SetSheetsFilterCriteriaMutation } from '@univerjs/sheets-filter'
 import { FontCache, getFontStyleString, IRenderManagerService } from '@univerjs/engine-render'
 import { CFValueType, type IValueConfig } from '@univerjs/preset-sheets-conditional-formatting'
 
@@ -39,7 +41,7 @@ import {
   rangeCellCount,
 } from '../domain/cell-address'
 import { splitSheetRef, type CellBounds } from '../domain/chart-visual'
-import { applyFlashFillTemplate, inferFlashFillTemplate } from '../domain/flash-fill'
+import { applyFlashFillTemplate, flashFillFirstSource, inferFlashFillTemplate } from '../domain/flash-fill'
 import { InMemoryWorkbookAdapter } from '../domain/in-memory-workbook'
 import { WORST_FIRST_ICON_SETS } from '../gateway/xlsx-cf'
 import {
@@ -70,6 +72,7 @@ import {
   recordNeutralStyleEdit,
   recordSheetProtection,
   recordSetRangeValues,
+  sourceCellAddress,
   toRecalcUserInput,
   type EditJournal,
   type VisualEditEntry,
@@ -79,12 +82,18 @@ import {
   cellKey,
   closureFetchRanges,
   computeFormulaClosure,
+  formulaDependencySheets,
+  keyRow,
+  keyColumn,
   recalcReadRanges,
   type ClosureSheetInput,
 } from './formula-closure'
 import { isPlainArithmeticFormula } from './formula-cached-fallback'
-import { extractFunctionNames } from './formula-functions'
-import { t } from './i18n/locale'
+import { extractFunctionNames } from '../shared/formula-functions'
+import { loadLocaleStrings, t } from './i18n/locale'
+import { importedNoteId, notePicture } from './note-pictures'
+import { pictureCellValue } from './cell-pictures'
+import { isThreadNote } from './threaded-comments'
 import { mapProtectedRanges } from './protected-ranges'
 import { INDENT_STEP_PX } from './selection-format'
 import { CENTER_ACROSS_END_KEY } from './center-continuous'
@@ -113,6 +122,7 @@ import { VISUAL_UNDO_COMMAND_ID } from './undo-carry'
 import {
   installSparklines,
   installWorkbookVisuals,
+  installCellPictures,
   isChartEditorOpen,
   isVisualDragActive,
   type ChartEditData,
@@ -219,15 +229,6 @@ export function loadSnapshotIntoUniver(
   }
 }
 
-/// Excel's data-field caption prefixes for the baked pivot header row.
-export const AGG_CAPTIONS: Record<'sum' | 'count' | 'average' | 'max' | 'min', string> = {
-  sum: 'Sum',
-  count: 'Count',
-  average: 'Average',
-  max: 'Max',
-  min: 'Min',
-}
-
 /// Default session pivot names, mirroring nextSessionTableName.
 export function nextSessionPivotName(journal: EditJournal): string {
   const taken = new Set(journal.pivotAdds.map((pivot) => pivot.name.toLowerCase()))
@@ -238,8 +239,8 @@ export function nextSessionPivotName(journal: EditJournal): string {
 
 /// Default session table names: Table1, Table2, … skipping names the session
 /// already used. Collisions with names in the file fail closed at save time.
-export function nextSessionTableName(journal: EditJournal): string {
-  const taken = new Set(journal.tableAdds.map((table) => table.name.toLowerCase()))
+export function nextSessionTableName(journal: EditJournal, fileNames: readonly string[] = []): string {
+  const taken = new Set([...fileNames, ...journal.tableAdds.map(table => table.name)].map(name => name.toLowerCase()))
   let index = journal.tableAdds.length + 1
   while (taken.has(`table${index}`)) index += 1
   return `Table${index}`
@@ -687,7 +688,16 @@ export function applyWorkbookFlashFill(
 
   const rowCount = endRow - startRow + 1
   if (rowCount < 2) return { blocked: 'needs_rows' }
-  const firstSource = Math.max(0, targetColumn - 6)
+  let missingSource = false
+  const firstSource = flashFillFirstSource(targetColumn, (column) => {
+    if (!streamedWorkbookRectangleAvailable(state, sheetId, startRow, endRow, column, column)) {
+      missingSource = true
+      return false
+    }
+    return worksheet.getRange(startRow, column, rowCount, 1).getValues()
+      .some(([value]) => String(value ?? '').trim() !== '')
+  })
+  if (missingSource) return { blocked: 'streaming' }
   if (
     !streamedWorkbookRectangleAvailable(state, sheetId, startRow, endRow, firstSource, targetColumn)
   ) {
@@ -1094,12 +1104,14 @@ function applyWorkbookNotesInner(
     for (const comment of sheet.comments) {
       try {
         worksheet.getRange(comment.row, comment.column).createOrUpdateNote({
-          id: `note-${sheet.id}-${comment.row}-${comment.column}`,
+          id: comment.thread?.id ?? importedNoteId(sheet.id, comment.row, comment.column),
           row: comment.row,
           col: comment.column,
           width: 220,
           height: 90,
-          note: comment.author ? `${comment.author}:\n${comment.text}` : comment.text,
+          note: !comment.thread && comment.author ? `${comment.author}:\n${comment.text}` : comment.text,
+          ...(comment.thread && { thread: comment.thread }),
+          ...(comment.picture && { picture: comment.picture }),
         })
       } catch {
         // Notes are best-effort decoration.
@@ -1179,84 +1191,136 @@ export async function loadVisibleRange(
   await loadFrozenColumnStrip(lazyWorkbookRef, worksheet, sheet, range)
 }
 
-/// Streams every sheet's formula list, computes the dependency closure, and
-/// — when it fits the budget — installs and pins the closure cells so the
-/// formula engine recalculates them live while the workbook keeps streaming.
+export function formulaClosureStatus(state: LazyWorkbookState, sheetId?: string) {
+  return state.closure.bySheet
+    ? (state.closure.bySheet.get(sheetId ?? '') ?? 'idle')
+    : state.closure.status
+}
+
+/** The visible sheet and its transitive precedents share the session's existing pin budget. */
 export async function activateFormulaClosure(
   runtime: UniverRuntime,
   lazyWorkbookRef: { current: LazyWorkbookState | null },
   setMessage: (message: string) => void,
 ): Promise<void> {
   const state = lazyWorkbookRef.current
-  if (!state || state.formulaMode || state.closure.status !== 'idle') return
-  state.closure.status = 'pending'
-  const giveUp = (): void => {
-    if (lazyWorkbookRef.current === state) state.closure.status = 'unavailable'
+  const workbook = runtime.univerAPI.getActiveWorkbook()
+  if (!state || state.formulaMode || !workbook) return
+  const bySheet = state.closure.bySheet
+  const activeId = bySheet && workbook.getActiveSheet()?.getSheetId()
+  const root = state.file.sheets.find((s) => s.id === activeId)
+  if ((bySheet && !root) || formulaClosureStatus(state, activeId) !== 'idle') return
+  const setStatus = (value: LazyWorkbookState['closure']['status']) => {
+    if (bySheet && root) bySheet.set(root.id, value)
+    else state.closure.status = value
   }
-
-  const inputs: ClosureSheetInput[] = []
-  for (const sheet of state.file.sheets) {
-    const deadline = Date.now() + 180_000
-    for (;;) {
-      if (lazyWorkbookRef.current !== state) return
-      let result
-      try {
-        result = await window.desktopApi.readWorkbookFormulas({
-          sessionId: state.file.sessionId,
+  const sessionId = state.file.sessionId
+  const current = () =>
+    lazyWorkbookRef.current === state &&
+    state.file.sessionId === sessionId &&
+    !state.formulaMode &&
+    (!root || isActiveSheet(runtime, root.id))
+  const compatible = () =>
+    !state.editJournal.structuralOps.size &&
+    !(root && (state.editJournal.sheets?.renamed.size || state.editJournal.sheets?.removed.size))
+  setStatus('pending')
+  try {
+    const inputs: ClosureSheetInput[] = []
+    const requested = new Set(root ? [root] : state.file.sheets)
+    const byName = new Map(state.file.sheets.map((s) => [s.name.toLowerCase(), s]))
+    let formulaCount = 0
+    let includeWorkbookInputs = false
+    for (const sheet of requested) {
+      const deadline = Date.now() + 180_000
+      for (;;) {
+        if (!current()) return
+        if (!compatible()) return setStatus('unavailable')
+        const result = await window.desktopApi.readWorkbookFormulas({
+          sessionId,
           sheetId: sheet.id,
         })
-      } catch {
-        return giveUp()
+        if (!current()) return
+        if (result.truncated) return setStatus('unavailable')
+        if (result.indexingComplete) {
+          storeFormulaText(state, sheet.id, result.cells)
+          const formulas = result.cells.flatMap((c) =>
+            c.formula ? [{ row: c.row, column: c.column, formula: c.formula }] : [],
+          )
+          formulaCount += formulas.length
+          if (formulaCount > CLOSURE_MAX_CELLS) return setStatus('unavailable')
+          const dependencies = formulaDependencySheets(formulas, byName)
+          if (!dependencies) return setStatus('unavailable')
+          includeWorkbookInputs ||= dependencies.variable
+          for (const dependency of dependencies.variable ? state.file.sheets : dependencies.sheets)
+            requested.add(dependency)
+          inputs.push({ ...sheet, formulas })
+          break
+        }
+        if (Date.now() >= deadline) return setStatus('unavailable')
+        await new Promise((resolve) => setTimeout(resolve, 400))
       }
-      if (result.truncated) return giveUp()
-      if (result.indexingComplete) {
-        storeFormulaText(state, sheet.id, result.cells)
-        inputs.push({
-          id: sheet.id,
-          name: sheet.name,
-          rowCount: sheet.rowCount,
-          columnCount: sheet.columnCount,
-          formulas: result.cells.flatMap((cell) =>
-            cell.formula ? [{ row: cell.row, column: cell.column, formula: cell.formula }] : [],
-          ),
-        })
-        break
-      }
-      if (Date.now() > deadline) return giveUp()
-      await new Promise((resolve) => setTimeout(resolve, 400))
     }
-  }
-  if (inputs.every((sheet) => sheet.formulas.length === 0)) return giveUp()
-  const closure = computeFormulaClosure(inputs, CLOSURE_MAX_CELLS)
-  if (!closure.ok) return giveUp()
-  // Structural edits made while analyzing would shift the coordinates the
-  // closure was computed in.
-  if (state.editJournal.structuralOps.size > 0) return giveUp()
-  const workbook = runtime.univerAPI.getActiveWorkbook()
-  if (!workbook) return giveUp()
-
-  for (const [sheetId, cells] of closure.cellsBySheet) {
-    const worksheet = workbook.getSheetBySheetId(sheetId)
-    const sheetMeta = state.file.sheets.find((candidate) => candidate.id === sheetId)
-    if (!worksheet || !sheetMeta) continue
-    const pinned = new Map<string, PinnedClosureCell>()
-    for (const range of closureFetchRanges(cells)) {
-      let result
-      try {
-        result = await window.desktopApi.readWorkbookRange({
-          sessionId: state.file.sessionId,
-          sheetId,
-          range,
+    if ((!root && !formulaCount) || !compatible()) return setStatus('unavailable')
+    const closure = computeFormulaClosure(inputs, CLOSURE_MAX_CELLS, includeWorkbookInputs)
+    if (!closure.ok) return setStatus('unavailable')
+    if (includeWorkbookInputs) {
+      // An address held in a cell can change on the next edit or Undo. Install all
+      // locally stored inputs once, within the same pin budget, before enabling it.
+      let remaining = CLOSURE_MAX_CELLS - closure.totalCells
+      for (const sheet of inputs) {
+        const keys = closure.cellsBySheet.get(sheet.id) ?? new Set<number>()
+        const source = await window.desktopApi.readWorkbookUsedCells({
+          sessionId, sheetId: sheet.id, limit: remaining + keys.size,
         })
-      } catch {
-        return giveUp()
+        if (!current()) return
+        if (!compatible() || source.truncated) return setStatus('unavailable')
+        const previous = keys.size
+        for (const cell of source.cells) keys.add(cellKey(cell.row, cell.column))
+        remaining -= keys.size - previous
+        if (remaining < 0) return setStatus('unavailable')
+        closure.cellsBySheet.set(sheet.id, keys)
       }
-      if (lazyWorkbookRef.current !== state) return
-      if (state.editJournal.structuralOps.size > 0) {
-        state.closure.pinned.clear()
-        return giveUp()
+    }
+    const fitsBudget = () => {
+      let total = 0
+      for (const pins of state.closure.pinned.values()) total += pins.size
+      for (const [id, keys] of closure.cellsBySheet) {
+        const pins = state.closure.pinned.get(id)
+        for (const k of keys) if (!pins?.has(`${keyRow(k)}:${keyColumn(k)}`)) total++
       }
-      const wanted = result.cells.filter((cell) => cells.has(cellKey(cell.row, cell.column)))
+      return total <= CLOSURE_MAX_CELLS
+    }
+    if (!fitsBudget()) return setStatus('unavailable')
+    const ranges: {
+      worksheet: UniverWorksheet
+      sheet: WorkbookFile['sheets'][number]
+      range: IRange
+      cells: WorkbookRangeResult['cells']
+    }[] = []
+    for (const [sheetId, keys] of closure.cellsBySheet) {
+      const worksheet = workbook.getSheetBySheetId(sheetId)
+      const sheet = state.file.sheets.find((s) => s.id === sheetId)
+      if (!worksheet || !sheet) return setStatus('unavailable')
+      for (const range of closureFetchRanges(keys)) {
+        const result = await window.desktopApi.readWorkbookRange({ sessionId, sheetId, range })
+        if (!current()) return
+        if (!compatible() || !result.indexingComplete) return setStatus('unavailable')
+        ranges.push({
+          worksheet,
+          sheet,
+          range,
+          cells: result.cells.filter((c) => keys.has(cellKey(c.row, c.column))),
+        })
+      }
+    }
+    // Install after all reads so a tab switch or structural edit cannot leave a partial formula graph.
+    if (!fitsBudget()) return setStatus('unavailable')
+    for (const { worksheet, sheet, range, cells } of ranges) {
+      let pinned = state.closure.pinned.get(sheet.id)
+      if (!pinned) state.closure.pinned.set(sheet.id, (pinned = new Map()))
+      const wanted = cells.filter(
+        (c) => bySheet?.get(sheet.id) !== 'active' || !pinned.has(`${c.row}:${c.column}`),
+      )
       patchWorksheetRange(
         worksheet,
         undefined,
@@ -1264,23 +1328,30 @@ export async function activateFormulaClosure(
         wanted,
         state.file.styles,
         [],
-        sheetMeta.tables,
-        sheetMeta.pivotTables,
-        sheetMeta.freeze,
+        sheet.tables,
+        sheet.pivotTables,
+        sheet.freeze,
         true,
         state.editJournal,
       )
-      for (const cell of wanted) {
+      for (const c of wanted)
         pinned.set(
-          `${cell.row}:${cell.column}`,
-          cell.formula ? { f: cell.formula, v: cell.value } : { v: cell.value },
+          `${c.row}:${c.column}`,
+          c.formula ? { f: c.formula, v: c.value } : { v: c.value },
         )
-      }
     }
-    state.closure.pinned.set(sheetId, pinned)
+    if (bySheet)
+      for (const sheet of inputs) {
+        bySheet.set(sheet.id, 'active')
+        state.recalc?.overlay.delete(sheet.id)
+      }
+    else setStatus('active')
+    if (formulaCount) setMessage(t('appClosureActive', { count: formulaCount.toLocaleString() }))
+  } catch {
+    if (current()) setStatus('unavailable')
+  } finally {
+    if (bySheet && root && bySheet.get(root.id) === 'pending') bySheet.delete(root.id)
   }
-  state.closure.status = 'active'
-  setMessage(t('appClosureActive', { count: closure.formulaCount.toLocaleString() }))
 }
 
 const SIDECAR_READ_BATCH_CELLS = 18_000
@@ -1705,7 +1776,9 @@ export function queueFormulaRecalc(
   setMessage: (message: string) => void,
 ): void {
   const state = lazyWorkbookRef.current
-  if (!state || state.formulaMode || state.closure.status !== 'unavailable') return
+  if (!state || state.formulaMode) return
+  const sheetId = state.closure.bySheet && runtime.univerAPI.getActiveWorkbook()?.getActiveSheet()?.getSheetId()
+  if (formulaClosureStatus(state, sheetId) !== 'unavailable') return
   if (state.recalc.engineOverBudget) return
   if (state.recalc.failures >= RECALC_MAX_FAILURES) return
   // The engine loads the file from disk; session structural edits would
@@ -1952,7 +2025,11 @@ async function loadRange(
   try {
     const sheetMeta = state.file.sheets.find((candidate) => candidate.id === sheetId)
     if (!sheetMeta) return
-    const mapped = await readSheetRangeMapped(state, sheetId, range, sheetMeta)
+    // The first range can arrive while the shell is still loading its language catalog.
+    const [mapped] = await Promise.all([
+      readSheetRangeMapped(state, sheetId, range, sheetMeta),
+      loadLocaleStrings(),
+    ])
     if (lazyWorkbookRef.current !== state || state.loadingKeys.get(sheetId) !== requestKey) {
       return
     }
@@ -2432,6 +2509,7 @@ function patchWorksheetRange(
       arrayFollowers,
       hiddenRows,
       rowColStyleKeys,
+      journal,
     )
     // Closure cells were just evicted or clobbered with static cached
     // values; re-pin them first — the journal overlay runs after so user
@@ -2439,7 +2517,12 @@ function patchWorksheetRange(
     // sit between the two for the same reason.
     if (pinned?.size) applyPinnedOverlay(worksheet, pinned, previousRange, range)
     if (recalcOverlay?.size) applyPinnedOverlay(worksheet, recalcOverlay, previousRange, range)
-    if (journal) applyJournalOverlay(worksheet, journal, range)
+    if (journal) {
+      // A formula on the new screen may still read an edit on the evicted screen.
+      if (pinned && previousRange && !containsRange(range, previousRange))
+        applyJournalOverlay(worksheet, journal, previousRange)
+      applyJournalOverlay(worksheet, journal, range)
+    }
   } finally {
     journalSuppression.active = false
   }
@@ -2487,7 +2570,8 @@ function applyJournalOverlay(
   for (const entry of journalEntriesInRange(journal, worksheet.getSheetId(), range)) {
     const cellRange = worksheet.getRange(entry.row, entry.column, 1, 1)
     if (entry.hasValue) {
-      if (entry.formula) cellRange.setValues([[{ f: entry.formula }]])
+      if (entry.picture) cellRange.setValues([[pictureCellValue(entry.picture)]])
+      else if (entry.formula) cellRange.setValues([[{ f: entry.formula }]])
       else if (entry.value === null) cellRange.clearContent()
       else if (entry.rich && typeof entry.value === 'string') {
         cellRange.setValues([
@@ -2540,6 +2624,7 @@ export function patchWorksheetRangeInner(
   arrayFollowers?: ReadonlySet<string>,
   hiddenRows?: HiddenRowsInfo,
   rowColStyleKeys?: ReadonlySet<string>,
+  journal?: EditJournal,
 ): void {
   if (previousRange) {
     // Frozen rows/columns stay visible while scrolling, so never evict them —
@@ -2619,7 +2704,7 @@ export function patchWorksheetRangeInner(
       row[cell.column - range.startColumn] = {
         // Explicit string typing: bare `v` lets Univer coerce numeric-looking
         // text ("007", phone numbers) into numbers.
-        ...(cell.rich && typeof displayValue === 'string'
+        ...(cell.picture ? pictureCellValue(cell.picture) : cell.rich && typeof displayValue === 'string'
           ? {
               p: toRichTextDocument(
                 displayValue,
@@ -2659,6 +2744,14 @@ export function patchWorksheetRangeInner(
               },
             }
           : {}),
+      }
+      // A streamed formula can appear as plain text while its calculation is deferred.
+      // Native Undo must be able to restore that source, even after an intervening save.
+      if (journal?.sourceSession && cell.formula && !cell.picture && (!useFormulas || keepsCache) && typeof displayValue === 'string') {
+        journal.hasCachedTextFormulas = true
+        row[cell.column - range.startColumn]!.custom = { cachedTextFormula: {
+          session: journal.sourceSession, address: sourceCellAddress(journal, worksheet.getSheetId(), cell.row, cell.column), formula: cell.formula,
+        } }
       }
       if (effectiveStyle && rowColStyleKeys?.size) {
         overrideCells.push([cell.row - range.startRow, cell.column - range.startColumn])
@@ -2737,12 +2830,12 @@ export function formulaKeepsCache(formula: string, hasCachedValue = true): boole
   let verdict = keepsCacheMemo.get(formula)
   if (verdict === undefined) {
     if (keepsCacheMemo.size > 20_000) keepsCacheMemo.clear()
+    const probe = supportedFunctionProbe
+    const registryReady = probe === null || probe.ready()
     const always =
       formula.includes('__xludf.') ||
       usesLocaleDependentFunction(formula) ||
-      containsUnresolvedNames(formula)
-    const probe = supportedFunctionProbe
-    const registryReady = probe === null || probe.ready()
+      containsUnresolvedNames(formula, registryReady && probe ? name => probe.supports(name) : undefined)
     verdict = {
       always,
       unsupportedFunction:
@@ -2940,8 +3033,8 @@ export function applyTableBanding(
         }
         // Band precedence below header/totals: first/last column emphasis,
         // then row stripes, then column stripes, then the whole-table fill.
-        const isFirstColumn = column === table.range.startColumn && table.firstColumnFill
-        const isLastColumn = column === table.range.endColumn && table.lastColumnFill
+        const isFirstColumn = table.showFirstColumn && column === table.range.startColumn && table.firstColumnFill
+        const isLastColumn = table.showLastColumn && column === table.range.endColumn && table.lastColumnFill
         const columnStripeFill = table.showColumnStripes
           ? (column - table.range.startColumn) % 2 === 0
             ? table.columnStripeFill
@@ -3115,6 +3208,11 @@ export function applyPivotStyling(
   }
 }
 
+function underlineDecoration(style: Pick<WorkbookRichRun, 'underline' | 'underlineStyle'>) {
+  const double = style.underlineStyle === 'double' || style.underlineStyle === 'doubleAccounting'
+  return { s: style.underline ? BooleanNumber.TRUE : BooleanNumber.FALSE, ...(double ? { t: TextDecoration.DOUBLE } : {}) }
+}
+
 export function cellFontTextStyle(style: WorkbookCellStyle | undefined): IStyleData {
   if (!style) return {}
   return {
@@ -3122,7 +3220,7 @@ export function cellFontTextStyle(style: WorkbookCellStyle | undefined): IStyleD
     ...(style.fontSize ? { fs: style.fontSize } : {}),
     ...(style.bold ? { bl: BooleanNumber.TRUE } : {}),
     ...(style.italic ? { it: BooleanNumber.TRUE } : {}),
-    ...(style.underline ? { ul: { s: BooleanNumber.TRUE } } : {}),
+    ...(style.underline ? { ul: underlineDecoration(style) } : {}),
     ...(style.strikethrough ? { st: { s: BooleanNumber.TRUE } } : {}),
     ...(style.fontColor ? { cl: { rgb: style.fontColor } } : {}),
   }
@@ -3135,7 +3233,7 @@ function fontTextStyleOf(style: IStyleData | null | undefined): IStyleData {
     ...(style.fs ? { fs: style.fs } : {}),
     ...(style.bl ? { bl: style.bl } : {}),
     ...(style.it ? { it: style.it } : {}),
-    ...(style.ul?.s ? { ul: { s: BooleanNumber.TRUE } } : {}),
+    ...(style.ul?.s ? { ul: { ...style.ul } } : {}),
     ...(style.st?.s ? { st: { s: BooleanNumber.TRUE } } : {}),
     ...(style.cl?.rgb ? { cl: { rgb: style.cl.rgb } } : {}),
   }
@@ -3176,7 +3274,7 @@ export function toRichTextDocument(
             ...(run.size ? { fs: scaledFontSize(run.size, fontScale) } : {}),
             bl: run.bold ? BooleanNumber.TRUE : BooleanNumber.FALSE,
             it: run.italic ? BooleanNumber.TRUE : BooleanNumber.FALSE,
-            ul: { s: run.underline ? BooleanNumber.TRUE : BooleanNumber.FALSE },
+            ul: underlineDecoration(run),
             st: { s: run.strikethrough ? BooleanNumber.TRUE : BooleanNumber.FALSE },
             ...(run.color ? { cl: { rgb: run.color } } : {}),
             ...(run.vertAlign
@@ -3343,6 +3441,46 @@ export async function preloadEntireWorkbook(
       }
     }
     const finalOps = state.editJournal.structuralOps.get(sheet.id) ?? []
+    if (finalOps.length === 0 && state.filterOrigins.get(sheetId)?.origin === 'table') {
+      const table = sheet.tables.find((item) => item.headerRowCount > 0)
+      const filter = worksheet.getFilter()
+      if (table?.filterColumns?.length && filter) {
+        // Recalculate only after every data row is in Univer. Transfer visibility
+        // from imported hidden-row flags to the live filter, so clearing it reveals those rows.
+        journalSuppression.active = true
+        try {
+          for (const column of table.filterColumns) {
+            const criteria = {
+              colId: column.colId,
+              ...(column.values
+                ? {
+                    filters: {
+                      filters: column.values,
+                      ...(column.blank ? { blank: true as const } : {}),
+                    },
+                  }
+                : {}),
+              ...(column.customs
+                ? {
+                    customFilters: {
+                      ...(column.customs.and ? { and: BooleanNumber.TRUE } : {}),
+                      customFilters: column.customs.filters,
+                    },
+                  }
+                : {}),
+            } as Parameters<typeof filter.setColumnFilterCriteria>[1]
+            filter.setColumnFilterCriteria(table.range.startColumn + column.colId, criteria)
+          }
+          const loadedHidden = state.hiddenFileRows.get(sheetId)
+          forEachRowRun(
+            filter.getFilteredOutRows().filter((row) => loadedHidden?.has(row)),
+            (start, count) => worksheet.showRows(start, count),
+          )
+        } finally {
+          journalSuppression.active = false
+        }
+      }
+    }
     state.loadedRanges.set(sheetId, {
       startRow: 0,
       endRow: sheet.rowCount - 1 + netAxisDelta(finalOps, 'row'),
@@ -3372,6 +3510,40 @@ function recordHyperlinks(
   }
 }
 
+/** Resize or remove the displayed table filter without adding a second workbook undo entry. */
+export function fileTableFilterHistory(runtime: UniverRuntime, worksheet: UniverWorksheet, state: LazyWorkbookState, sheetId: string) {
+  const origin = state.filterOrigins.get(sheetId)
+  const live = worksheet.getFilter()
+  if (origin?.origin === 'worksheet' || (live && !origin)) return
+  const before = origin?.range
+  const criteria = before && live ? Array.from({length:before.endColumn-before.startColumn+1},(_,offset) => {
+    const column = before.startColumn+offset
+    return {column,criterion:live.getColumnFilterCriteria(column)}
+  }) : []
+  const command = runtime.univer.__getInjector().get(ICommandService)
+  const target = {unitId:runtime.univerAPI.getActiveWorkbook()!.getId(),subUnitId:sheetId}
+  return (restore: boolean) => {
+    const table = state.file.sheets.find(s => s.id===sheetId)?.tables.find(t => t.headerRowCount>0 && t.filterButton!==false)
+    const range = restore ? before : table && {...table.range,endRow:table.range.endRow-(table.totalsRowCount ?? 0)}
+    const suppressed = journalSuppression.active
+    journalSuppression.active = true
+    try {
+      if (!range) {
+        if (worksheet.getFilter()) command.syncExecuteCommand(RemoveSheetsFilterMutation.id,target)
+        state.filterOrigins.delete(sheetId)
+      } else {
+        command.syncExecuteCommand(SetSheetsFilterRangeMutation.id,{...target,range})
+        state.filterOrigins.set(sheetId,{origin:'table',range})
+        for (const {column,criterion} of criteria) {
+          if (criterion && column>=range.startColumn && column<=range.endColumn)
+            command.syncExecuteCommand(SetSheetsFilterCriteriaMutation.id,{...target,col:column,criteria:{...criterion,colId:column-range.startColumn}})
+        }
+      }
+      state.appliedFilterSheets.add(sheetId)
+    } finally { journalSuppression.active = suppressed }
+  }
+}
+
 function applySheetFilter(
   worksheet: UniverWorksheet,
   state: LazyWorkbookState,
@@ -3380,9 +3552,14 @@ function applySheetFilter(
 ): void {
   if (state.appliedFilterSheets.has(sheetId)) return
   const sheet = state.file.sheets.find((candidate) => candidate.id === sheetId)
-  // Excel allows one filter per sheet: worksheet autoFilter wins, else the
-  // first table's own filter range.
-  const area = autoFilter ?? sheet?.tables[0]?.range
+  // Univer mounts a single filter per sheet. A table's totals row is outside that filter.
+  const table = sheet?.tables.find((item) => item.headerRowCount > 0 && item.filterButton !== false)
+  const area =
+    autoFilter ??
+    (table && {
+      ...table.range,
+      endRow: table.range.endRow - (table.totalsRowCount ?? 0),
+    })
   if (!area) return
   state.appliedFilterSheets.add(sheetId)
   const range: IRange = {
@@ -3548,8 +3725,7 @@ export function collectDefinedNamesState(
 }
 
 /// Snapshots the live note set of every note-dirty sheet. Notes installed
-/// from the file carry an "Author:\n" first line (see applyWorkbookNotes);
-/// splitting it back keeps the author column on round-trip.
+/// from the file carry their original author prefix and stable note ID.
 export function collectNoteStates(
   runtime: UniverRuntime | null,
   state: LazyWorkbookState,
@@ -3561,13 +3737,22 @@ export function collectNoteStates(
     if (isSheetRemoved(state.editJournal, sheetId)) continue
     const worksheet = workbook.getSheetBySheetId(sheetId)
     if (!worksheet) continue
+    const imported = state.file.sheets.find((sheet) => sheet.id === sheetId)?.comments ?? []
+    const authors = new Map(
+      imported.map((note) => [importedNoteId(sheetId, note.row, note.column), note.author]),
+    )
     const notes = worksheet.getNotes().map((note) => {
-      const split = /^([^\n]{1,60}):\n([\s\S]*)$/.exec(note.note)
+      if (isThreadNote(note)) return {
+        row: note.row, column: note.col, author: note.thread.author, text: note.note, thread: note.thread,
+      }
+      const author = authors.get(note.id) ?? ''
+      const hasAuthor = author.length > 0 && note.note.startsWith(`${author}:\n`)
       return {
         row: note.row,
         column: note.col,
-        author: split?.[1] ?? '',
-        text: split?.[2] ?? note.note,
+        author: hasAuthor ? author : '',
+        text: hasAuthor ? note.note.slice(author.length + 2) : note.note,
+        ...(notePicture(note) !== undefined && { picture: notePicture(note) }),
       }
     })
     noteStates.push({ sheetId, notes })
@@ -4456,7 +4641,7 @@ export function toUniverStyle(style: WorkbookCellStyle): IStyleData {
     ...(style.fontSize ? { fs: style.fontSize } : {}),
     bl: style.bold ? BooleanNumber.TRUE : BooleanNumber.FALSE,
     it: style.italic ? BooleanNumber.TRUE : BooleanNumber.FALSE,
-    ...(style.underline ? { ul: { s: BooleanNumber.TRUE } } : {}),
+    ...(style.underline ? { ul: underlineDecoration(style) } : {}),
     ...(style.strikethrough ? { st: { s: BooleanNumber.TRUE } } : {}),
     tb:
       style.wrapText && style.horizontalAlignment !== 'centerContinuous'
@@ -4731,6 +4916,9 @@ export function queueVisualInstall(
         ? { onEdit: (visualId, changes) => shapeEditRef.current(visualId, changes) }
         : undefined,
     )
+    if (state.file.hasCellPictures || state.editJournal.pictureSheets.has(sheetId)) {
+      visualDisposablesRef.current.push(...installCellPictures(runtime, file.sessionId, sheetId))
+    }
   }, 100)
 }
 

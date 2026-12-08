@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors: preserve imported CSV values in the browser editor.
 import JSZip from 'jszip'
 import { describe, expect, it } from 'vitest'
 
@@ -121,6 +122,23 @@ describe('isNumericCell', () => {
 })
 
 describe('csvToXlsxBuffer', () => {
+  it('keeps long CSV identifiers as text and decimal shortcuts numeric in the saved worksheet', async () => {
+    const zip = await JSZip.loadAsync(
+      await csvToXlsxBuffer('123456789012345,-1234567890123456,9007199254740993,.5,-.25,1.'),
+    )
+    const xml = await zip.file('xl/worksheets/sheet1.xml')!.async('text')
+    expect(xml).toContain('<c r="A1"><v>123456789012345</v></c>')
+    expect(xml).toContain(
+      '<c r="B1" t="inlineStr"><is><t xml:space="preserve">-1234567890123456</t>',
+    )
+    expect(xml).toContain(
+      '<c r="C1" t="inlineStr"><is><t xml:space="preserve">9007199254740993</t>',
+    )
+    expect(xml).toContain('<c r="D1"><v>.5</v></c>')
+    expect(xml).toContain('<c r="E1"><v>-.25</v></c>')
+    expect(xml).toContain('<c r="F1"><v>1.</v></c>')
+  })
+
   it('produces a workbook whose sheet carries typed cells', async () => {
     const buffer = await csvToXlsxBuffer('Item,Qty\n"A, large",007\nB,42')
     const zip = await JSZip.loadAsync(buffer)
@@ -153,4 +171,31 @@ describe('blankXlsxBuffer', () => {
     expect(relationships).toContain('relationships/styles')
     expect(relationships).toContain('relationships/theme')
   })
+})
+
+
+it('imports a quoted empty cell, preserving final quoted rows and ignoring bare trailing newlines', async () => {
+  for (const input of ['""', '""\n', '""\r\n\n']) expect(parseCsv(input)).toEqual([['']])
+  expect(parseCsv('a\n\n""\n\n')).toEqual([['a'], [''], ['']])
+  const zip = await JSZip.loadAsync(await csvToXlsxBuffer('a\n""\n'))
+  expect(await zip.file('xl/worksheets/sheet1.xml')!.async('string')).toContain('<dimension ref="A1:A2"/>')
+  await expect(csvToXlsxBuffer('\n')).rejects.toThrow('no data')
+})
+
+it('imports multiline quoted fields, explicit Excel separators and BOM-less UTF-16', () => {
+  expect(parseCsv('head;tail\n"a\r\n,,,,,,""x""";b')).toEqual([['head', 'tail'], ['a\n,,,,,,"x"', 'b']])
+  expect(parseCsv('sep=|\r\nname|value\r\nA|10')).toEqual([['name', 'value'], ['A', '10']])
+  const text = '项目,总数\n北京,32'
+  const bytes = Buffer.from(text, 'utf16le')
+  expect(decodeCsvBuffer(bytes)).toBe(text)
+  expect(decodeCsvBuffer(Buffer.from(bytes).swap16())).toBe(text)
+})
+
+it('retains one-column prose and recognises a semicolon table below a title', async () => {
+  for (const [input, width] of [
+    ['Title\nHello; world\nAnother note', 'A'], ['Title\nA;B\nC;D', 'B'],
+  ] as const) {
+    const zip = await JSZip.loadAsync(await csvToXlsxBuffer(input))
+    expect(await zip.file('xl/worksheets/sheet1.xml')!.async('string')).toContain('ref="A1:' + width + '3"')
+  }
 })

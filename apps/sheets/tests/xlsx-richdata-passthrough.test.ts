@@ -1,5 +1,8 @@
+// Modified by TandemFolio contributors for the browser's native in-cell picture path.
 import JSZip from 'jszip'
 import { describe, expect, it } from 'vitest'
+import { BrowserWorkbookDesktopApi } from '../src/renderer/browser-desktop-api'
+import { openBrowserWorkbook } from '../src/host/browser-workbook'
 
 import {
   applyCellEditsToXlsx,
@@ -70,7 +73,55 @@ async function buildRichDataFixture(): Promise<Buffer> {
   return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
 }
 
+it('reads the native rich-value picture at its worksheet cell and serves its original media', async () => {
+  const api = new BrowserWorkbookDesktopApi(async () => null)
+  const file = await api.openBuffer(Uint8Array.from(await buildRichDataFixture()).buffer, 'cell-picture.xlsx')
+  const sheetId = file.sheets[0]!.id
+  const { cells } = await api.readWorkbookRange({
+    sessionId: file.sessionId, sheetId, range: { startRow: 0, startColumn: 0, endRow: 1, endColumn: 1 },
+  })
+  expect(cells).toMatchObject([{ row: 1, column: 1, picture: {
+    kind: 'part', mediaType: 'image/png', mediaPath: 'xl/media/image1.png', vm: 1,
+  } }])
+  const media = await api.readWorkbookMedia({ sessionId: file.sessionId, visualId: 'cell-picture:1' })
+  expect(Buffer.from(media.base64, 'base64').toString()).toBe('fake-png-bytes')
+})
+
 describe('richData passthrough on save', () => {
+  it('extends relationship-selected rich data without disturbing a different metadata type or the first picture', async () => {
+    const zip = await JSZip.loadAsync(await buildRichDataFixture())
+    const move = async (from: string, to: string) => {
+      zip.file(to, await zip.file(from)!.async('uint8array'))
+      zip.remove(from)
+    }
+    await move('xl/richData/richValueRel.xml', 'xl/extras/links.xml')
+    const linkRels = await zip.file('xl/richData/_rels/richValueRel.xml.rels')!.async('string')
+    zip.remove('xl/richData/_rels/richValueRel.xml.rels')
+    zip.file('xl/extras/_rels/links.xml.rels', linkRels.replace('<Relationships xmlns=', '<p:Relationships xmlns:p=')
+      .replace('<Relationship ', '<p:Relationship ').replace('</Relationships>', '</p:Relationships>').replace('Id="rId1"', "Id='rId3'"))
+    const links = await zip.file('xl/extras/links.xml')!.async('string')
+    zip.file('xl/extras/links.xml', links.replace('r:id="rId1"', 'r:id="rId3"'))
+    const rels = await zip.file('xl/_rels/workbook.xml.rels')!.async('string')
+    zip.file('xl/_rels/workbook.xml.rels', rels.replace('Target="richData/richValueRel.xml"', 'Target="/xl/extras/links.xml"'))
+    const types = await zip.file('[Content_Types].xml')!.async('string')
+    zip.file('[Content_Types].xml', types.replace('/xl/richData/richValueRel.xml', '/xl/extras/links.xml'))
+    const metadata = await zip.file('xl/metadata.xml')!.async('string')
+    const dynamic = '<futureMetadata name="XLDAPR" count="1"><bk><extLst><ext uri="keep-me"/></extLst></bk></futureMetadata>'
+    zip.file('xl/metadata.xml', metadata.replace('<metadataTypes count="1">', '<metadataTypes count="2"><metadataType name="XLDAPR"/>')
+      .replace('<futureMetadata', dynamic + '<futureMetadata').replace('rc t="1"', 'rc t="2"'))
+    const book = await openBrowserWorkbook(await zip.generateAsync({ type: 'uint8array' }), 'custom.xlsx')
+    expect(book.cellPictures.get(1)?.mediaPath).toBe('xl/media/image1.png')
+    await book.applyCellPictures([{ sheetName: 'Sheet1', address: 'B3', picture: {
+      kind: 'inline', mediaType: 'image/gif', name: 'A & B', base64: 'R0lGODlhAQABAAAAACw=',
+    } }])
+    const bytes = await book.save()
+    const saved = await JSZip.loadAsync(bytes)
+    expect(saved.file('xl/richData/richValueRel.xml')).toBeNull()
+    expect(await saved.file('xl/metadata.xml')!.async('text')).toContain(dynamic)
+    const reopened = await openBrowserWorkbook(bytes, 'custom.xlsx')
+    expect(reopened.cellPictures.get(reopened.cell('Sheet1', 'B2')!.vm!)).toMatchObject({ mediaPath: 'xl/media/image1.png' })
+    expect(reopened.cellPictures.get(reopened.cell('Sheet1', 'B3')!.vm!)).toMatchObject({ name: 'A & B', mediaType: 'image/gif' })
+  })
   it('keeps the metadata, richData, and media parts byte-identical', async () => {
     const edit: CellEdit = {
       sheetName: 'Sheet1',

@@ -1,6 +1,8 @@
+// Modified by TandemFolio contributors for chart axes in the mounted workbook.
 import { numfmt } from '@univerjs/core'
 
 import { columnLabel, parseAddress, parseRange, rangeCellCount } from './cell-address'
+import { CATEGORY_COMBO_PLOTS, isCategoryComboPlot, type ComboPlotFamily } from './chart-plots'
 
 /// Chart visual built from a data range. Structurally a subset of the shared
 /// WorkbookVisualObject so both the demo snapshot and the lazy edit journal
@@ -31,6 +33,9 @@ export type ChartGridValue = string | number | boolean | null | undefined
 /// Full chart shape shared by the demo snapshot, the lazy journal, and the
 /// renderer's WorkbookVisualObject.chart (structurally identical).
 export interface ChartSeriesVisualState {
+  multiLevelCategories?: boolean | undefined
+  plot?: string | undefined
+  secondaryAxis?: boolean | undefined
   name: string
   categories: string[]
   values: number[]
@@ -136,14 +141,35 @@ export function scatterAxisBounds(
 export function valueAxisScale(
   dataMax: number,
   explicit?: { min?: number | undefined; max?: number | undefined; majorUnit?: number | undefined },
+  dataMin = 0,
 ): { min: number; max: number; ticks: number[] } {
-  const min = explicit?.min ?? 0
-  const target = explicit?.max ?? Math.max(dataMax, min)
+  // A caller with no values at all passes Infinity/NaN; treat it as the
+  // non-negative default rather than scaling to -Infinity. Folding dataMax in
+  // keeps the invariant that the axis always contains the data it was given:
+  // a bare valueAxisScale(-100) can only be scaled by a negative floor.
+  const finiteMax = Number.isFinite(dataMax) ? dataMax : 0
+  const floor = Math.min(Number.isFinite(dataMin) ? dataMin : 0, finiteMax)
+  // Below-zero data gets the same 5% headroom under its floor that the
+  // maximum gets above (Excel: -100 -> -120, -500 -> -600).
+  const autoMin =
+    floor >= 0
+      ? 0
+      : explicit?.majorUnit
+        ? -Math.ceil((-floor * 1.05) / explicit.majorUnit) * explicit.majorUnit
+        : -niceCeiling(-floor * 1.05)
+  const min = explicit?.min ?? autoMin
+  // Data that never rises above zero tops out AT zero, not above it: Excel
+  // shows no headroom over a zero baseline, and a bar/column needs that
+  // baseline inside the plot to have something to stand on.
+  const zeroTop = explicit?.max === undefined && finiteMax <= 0
+  const target = explicit?.max ?? (zeroTop ? 0 : Math.max(finiteMax, min))
   const span = target - min
+  // Flat data (all zeros, or one repeated negative value): Excel scales
+  // 0..1 in 0.2 steps.
   if (!(span > 0)) {
-    return { min, max: min + 1, ticks: [min, min + 0.5, min + 1] }
+    return { min, max: min + 1, ticks: unitTicks(min, min + 1, 0.2) }
   }
-  const bumped = explicit?.max === undefined ? span * 1.05 : span
+  const bumped = explicit?.max === undefined && !zeroTop ? span * 1.05 : span
   const unit = explicit?.majorUnit ?? autoAxisUnit(bumped)
   const max = explicit?.max ?? min + Math.ceil(bumped / unit - 1e-9) * unit
   return { min, max: max > min ? max : min + unit, ticks: unitTicks(min, max, unit) }
@@ -154,6 +180,8 @@ function autoAxisUnit(span: number): number {
   for (let guard = 0; guard < 6; guard += 1) {
     for (const base of [1, 2, 5]) {
       const unit = base * 10 ** exponent
+      // Excel allows up to 10 intervals (877 bumps to 920.85 → unit 100 /
+      // max 1000; 1000 bumps to 1050 → 11 intervals reject 100, unit 200).
       if (span / unit <= 10 + 1e-9) return unit
     }
     exponent += 1
@@ -161,9 +189,21 @@ function autoAxisUnit(span: number): number {
   return 10 ** Math.ceil(Math.log10(span))
 }
 
+/// Ceiling for `unitTicks`; far above any axis a reader can draw, and only
+/// reachable when a c:majorUnit is finer than float noise.
+const MAX_AXIS_TICKS = 10_000
+
 function unitTicks(min: number, max: number, unit: number): number[] {
+  // A zero or non-finite unit has no tick count at all: min + index · 0
+  // never advances, so fall back to the bounds pair instead of looping.
+  if (!Number.isFinite(unit) || !(unit > 0)) return [min, max]
   const ticks: number[] = []
-  for (let index = 0; index < 25; index += 1) {
+  // Walk exactly the ticks min..max imply, rather than a fixed number of
+  // iterations: a fine c:majorUnit (0.1 over 0..10) needs 101 of them, and a
+  // fixed cap left the axis short of its own data. MAX_AXIS_TICKS only stops
+  // a unit so fine that the implied count is effectively unbounded.
+  const count = Math.min(Math.floor((max - min) / unit + 1e-6) + 1, MAX_AXIS_TICKS)
+  for (let index = 0; index < count; index += 1) {
     const tick = min + index * unit
     if (tick > max + unit * 1e-6) break
     ticks.push(Number(tick.toPrecision(12)))
@@ -243,9 +283,17 @@ export interface ChartStateEdit {
         valuesRef?: string | undefined
         categoriesRef?: string | undefined
         color?: string | undefined
+        /// Combo Select Data: plot group the series joins. A fully-tagged
+        /// set re-derives the chart's plot groups (a single family collapses
+        /// the combo into a plain chart).
+        plot?: ComboPlotFamily | undefined
+        /// Combo Select Data: the series rides the secondary axis pair.
+        secondaryAxis?: boolean | undefined
       }[]
     | undefined
 }
+
+export type { ComboPlotFamily } from './chart-plots'
 
 /// Switch Row/Column: cache-based transpose — old series names become the
 /// categories, each old category becomes a series (cell references cannot
@@ -262,6 +310,23 @@ export function transposeChartSeries(
     values: series.map((entry) => entry.values[index] ?? 0),
     categories: seriesNames,
   }))
+}
+
+/// Combo tagging for a full series replacement that carries no plot tags
+/// (Switch Row/Column): clustered columns on the primary axes, the last
+/// series a line on the secondary axis — Insert Chart's combo shape, so a
+/// transposed combo stays a combo instead of degrading to all-bars.
+export function comboSeriesSetDefaults(
+  entries: NonNullable<ChartStateEdit['seriesSet']>,
+): NonNullable<ChartStateEdit['seriesSet']> {
+  return entries.map((entry, index) => {
+    const line = entries.length >= 2 && index === entries.length - 1
+    return {
+      ...entry,
+      plot: (line ? 'lineChart' : 'barChart') as ComboPlotFamily,
+      secondaryAxis: line,
+    }
+  })
 }
 
 /// Chart families whose plot-level data labels the save pipeline can write
@@ -284,8 +349,22 @@ const SERIES_REPLACEABLE_PLOTS = new Set([
   'scatterChart',
 ])
 
+/// Category-axis combinations share the series representation. XY plots
+/// have their own numeric X and Y data and keep their native groups.
+export function isComboChartTypes(chartTypes: readonly string[]): boolean {
+  return chartTypes.length > 1 && chartTypes.every(isCategoryComboPlot)
+}
+
+export function usesComboSeries(chart: Pick<ChartVisualState, 'chartTypes' | 'series'>): boolean {
+  return isComboChartTypes(chart.chartTypes) || (
+    chart.chartTypes.length === 1 && isCategoryComboPlot(chart.chartTypes[0]) &&
+    chart.series.some(series => series.secondaryAxis === true)
+  )
+}
+
 export function chartSupportsSeriesReplace(chartTypes: readonly string[]): boolean {
-  return chartTypes.length === 1 && SERIES_REPLACEABLE_PLOTS.has(chartTypes[0] ?? '')
+  if (chartTypes.length === 1) return SERIES_REPLACEABLE_PLOTS.has(chartTypes[0] ?? '')
+  return isComboChartTypes(chartTypes)
 }
 
 export const CHART_EDIT_TYPES: Record<
@@ -353,21 +432,54 @@ export function applyChartStateEdit(
       ? 'standard'
       : edit.grouping
   const fallbackCategories = chart.series[0]?.categories ?? []
-  // A full replacement drops every existing series (and their per-point
-  // styling — matching the save-side rewrite).
+  // A fully-tagged series set re-derives the plot groups: mixed families
+  // stay a combo, a single family collapses it into a plain chart.
+  const taggedPlots = edit.seriesSet?.map((entry) => entry.plot)
+  const derivedTypes =
+    taggedPlots !== undefined && taggedPlots.every((plot) => plot !== undefined)
+      ? CATEGORY_COMBO_PLOTS.filter((family) => taggedPlots.includes(family))
+      : undefined
   const baseSeries: ChartSeriesVisualState[] = edit.seriesSet
-    ? edit.seriesSet.map((entry) => ({
-        name: entry.name,
-        categories: entry.categories ?? fallbackCategories.slice(0, entry.values.length),
-        values: entry.values,
-        ...(entry.valuesRef === undefined ? {} : { valuesRef: entry.valuesRef }),
-        ...(entry.categoriesRef === undefined ? {} : { categoriesRef: entry.categoriesRef }),
-        ...(entry.color === undefined ? {} : { color: entry.color }),
-      }))
+    ? edit.seriesSet.map((entry, index, entries) => {
+        // A combo dialog submits every row, including unchanged series.
+        const previous =
+          entry.plot === undefined
+            ? undefined
+            : (chart.series.find(
+                (series) =>
+                  series.name === entry.name ||
+                  (entry.valuesRef !== undefined && series.valuesRef === entry.valuesRef),
+              ) ?? (entries.length === chart.series.length ? chart.series[index] : undefined))
+        const categories = entry.categories ?? fallbackCategories.slice(0, entry.values.length)
+        if (previous?.multiLevelCategories && (previous.categoriesRef !== entry.categoriesRef ||
+            previous.categories.length !== categories.length || previous.categories.some((value,i) => value !== categories[i]))) {
+          throw new Error('Replacing multi-level chart categories with a single vector is not supported.')
+        }
+        const sameValues =
+          previous?.valuesRef === entry.valuesRef &&
+          previous?.values.length === entry.values.length &&
+          previous.values.every((v, i) => v === entry.values[i])
+        return {
+          ...previous,
+          name: entry.name,
+          values: entry.values,
+          categories,
+          valuesRef: entry.valuesRef,
+          categoriesRef: entry.categoriesRef,
+          ...(previous && !sameValues ? { blanks: undefined, numberFormat: undefined } : {}),
+          ...(previous && previous.categoriesRef !== entry.categoriesRef
+            ? { categoryFormat: undefined }
+            : {}),
+          ...(entry.color === undefined ? {} : { color: entry.color }),
+          ...(entry.plot === undefined ? {} : { plot: entry.plot }),
+          ...(entry.plot === undefined ? {} : { secondaryAxis: entry.secondaryAxis }),
+        }
+      })
     : chart.series
   const valueAxis = mergeValueAxis(chart.valueAxis, edit.valueAxis)
   return {
     ...chart,
+    ...(derivedTypes === undefined ? {} : { chartTypes: derivedTypes }),
     ...(edit.title === undefined ? {} : { title: edit.title }),
     ...(edit.legend === undefined ? {} : { legend: edit.legend }),
     ...(edit.dataLabels === undefined ? {} : { dataLabels: edit.dataLabels }),
@@ -391,6 +503,10 @@ export function applyChartStateEdit(
           : series.pointExplosions
       const data = edit.series?.find((entry) => entry.index === index)
       const seriesBase = { ...series }
+      if (typeOverride.chartTypes) {
+        delete seriesBase.plot
+        delete seriesBase.secondaryAxis
+      }
       if (data?.values !== undefined) delete seriesBase.blanks
       return {
         ...seriesBase,
@@ -401,10 +517,8 @@ export function applyChartStateEdit(
           ? { explosionPct: edit.explosionPct }
           : {}),
         ...(data?.name === undefined ? {} : { name: data.name }),
-        ...(data?.values === undefined ? {} : { values: data.values }),
-        ...(data?.categories === undefined ? {} : { categories: data.categories }),
-        ...(data?.valuesRef === undefined ? {} : { valuesRef: data.valuesRef }),
-        ...(data?.categoriesRef === undefined ? {} : { categoriesRef: data.categoriesRef }),
+        ...(data?.values === undefined ? {} : { values: data.values, valuesRef: data.valuesRef }),
+        ...(data?.categories === undefined ? {} : { categories: data.categories, categoriesRef: data.categoriesRef }),
       }
     }),
   }

@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors: browser-host PivotChart and slicer integration.
 import { createHash } from 'node:crypto'
 import { open, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -17,6 +18,7 @@ import type {
   WorkbookVisualEdit,
 } from '../shared/desktop-api'
 import { withFutureFunctionMarkers } from './future-functions'
+import { ensureFullCalcOnLoad, patchFormulaCachedValues } from './xlsx-formula-cache'
 import { applyChartEdit } from './xlsx-chart'
 import { applyVisualEdits } from './xlsx-drawing-edit'
 import {
@@ -25,6 +27,7 @@ import {
   type DrawingAnchor,
   type ImageAdd,
   relsPathFor,
+  resolveChartPivotSource,
   resolveRelTarget,
   type ShapeAdd,
 } from './xlsx-drawing-add'
@@ -37,13 +40,14 @@ import {
   type PivotValueSpec,
 } from './xlsx-pivot-add'
 import type { SheetFilterState } from './xlsx-filter'
-import { applyFilterState } from './xlsx-filter'
+import { applyScopedFilter, sheetTablePaths } from './xlsx-filter'
 import { normalizeOoxmlPartPrefix } from './xlsx-namespace'
 import type { SheetAllocation, SheetEditPlan, SheetElement } from './xlsx-sheets'
 import {
   addWorksheetOverride,
   addWorksheetRelationship,
   applySheetPlanToWorkbookXml,
+  assertAddedSheetsKeepRenamedNames,
   assertNoSheetScopedDefinedNames,
   buildWorksheetPartXml,
   chartReferencesSheet,
@@ -103,8 +107,10 @@ import {
   shiftDrawingAnchors,
   shiftTablePart,
   StructuralShiftError,
-  translateSharedFormula,
+  materializeSharedFormulaGroups,
+  type SharedFormulaCell,
 } from './xlsx-structure'
+import { escapeXmlText, escapeXmlAttribute, serializeRichRuns } from './xlsx-rich-text'
 import { StylesheetEditor } from './xlsx-styles'
 
 const MAX_ENTRY_COUNT = 10_000
@@ -626,6 +632,28 @@ export async function planCellEditsToXlsx(
         'changes — save one of them first.',
     )
   }
+  if (sheetPlan !== undefined) {
+    const sheetStates: readonly (readonly { readonly sheetName: string }[])[] = [
+      edits,
+      structuralOps,
+      filterStates,
+      hyperlinkEdits,
+      cfStates,
+      dvStates,
+      sheetProtections,
+      visualAdditions,
+      pageSetupStates,
+      noteStates,
+      tableAdditions,
+      pivotAdditions,
+      sparklineAdditions,
+      formulaValues,
+    ]
+    assertAddedSheetsKeepRenamedNames(
+      sheetPlan,
+      new Set(sheetStates.flatMap((states) => states.map((state) => state.sheetName))),
+    )
+  }
   const pkg = new PackageEditor(source)
   const touchedEntries = new Set<string>()
 
@@ -813,13 +841,10 @@ export async function planCellEditsToXlsx(
     if (sheet.cells.length === 0) continue
     let worksheetXml = worksheetXmls.get(sheet.sheetName)
     if (worksheetXml === undefined) continue
-    for (const cell of sheet.cells) {
-      worksheetXml = patchFormulaCachedValue(
-        worksheetXml,
-        toA1Address(cell.row, cell.column),
-        cell.value,
-      )
-    }
+    const values = new Map(
+      sheet.cells.map((cell) => [toA1Address(cell.row, cell.column), cell.value]),
+    )
+    worksheetXml = patchFormulaCachedValues(worksheetXml, values)
     worksheetXmls.set(sheet.sheetName, worksheetXml)
   }
   // Hyperlink edits carry final coordinates, so they apply after the
@@ -873,14 +898,6 @@ export async function planCellEditsToXlsx(
     worksheetXmls.set(state.sheetName, applyPageSetupState(worksheetXml, state))
   }
 
-  // Filter snapshots run after structural replay and cell edits, so their
-  // coordinates and row set match the sheet's final content.
-  for (const state of filterStates) {
-    const worksheetXml = worksheetXmls.get(state.sheetName)
-    if (worksheetXml === undefined) continue
-    worksheetXmls.set(state.sheetName, applyFilterState(worksheetXml, state))
-  }
-
   for (const [sheetName, worksheetXml] of worksheetXmls) {
     const worksheetPath = worksheetPaths.get(sheetName)
     if (!worksheetPath) continue
@@ -920,7 +937,12 @@ export async function planCellEditsToXlsx(
           additionPaths.get(addition.sheetName) ??
           (await resolveWorksheetPath(pkg, addition.sheetName)),
         anchor: addition.anchor,
-        chart: addition.chart,
+        // A pivot-bound chart resolves its pivotTable part into the
+        // chartSpace pivotSource name here, where the sheet name is known.
+        chart:
+          addition.chart === undefined
+            ? undefined
+            : await resolveChartPivotSource(pkg, addition.sheetName, addition.chart),
         shape: addition.shape,
         image: addition.image,
       })
@@ -962,6 +984,33 @@ export async function planCellEditsToXlsx(
       })
     }
     await applyTableAdditions(pkg, resolvedTables, touchedEntries)
+  }
+
+  // Route against the final table relationships and ranges, including tables added in this save.
+  for (const state of filterStates) {
+    const path = worksheetPaths.get(state.sheetName)
+    if (!path) continue
+    const source = await pkg.readText(path)
+    const rels = relsPathFor(path)
+    const tables = new Map<string, string>()
+    for (const tablePath of sheetTablePaths(
+      path,
+      source,
+      (await pkg.has(rels)) ? await pkg.readText(rels) : '',
+    )) {
+      if (!(await pkg.canPatch(tablePath)))
+        throw new Error(`Cannot update table part ${tablePath}.`)
+      tables.set(tablePath, await pkg.readText(tablePath))
+    }
+    const { worksheetXml, table } = applyScopedFilter(source, state, tables)
+    if (table && table.xml !== tables.get(table.path)) {
+      pkg.write(table.path, table.xml)
+      touchedEntries.add(table.path)
+    }
+    if (worksheetXml !== source) {
+      pkg.write(path, worksheetXml)
+      touchedEntries.add(path)
+    }
   }
 
   // New sparklines also run on the flushed worksheet XML (extLst is the
@@ -1038,10 +1087,11 @@ export async function planCellEditsToXlsx(
   // Print areas / title rows are sheet-scoped _xlnm names; they apply to the
   // final workbook.xml (post sheet-plan, post defined-names rewrite — which
   // keeps _xlnm entries verbatim).
+  const renamedTo = new Map(sheetPlan?.renames.map((rename) => [rename.sheetName, rename.newName]))
   const printAreas = pageSetupStates
     .filter((state) => state.printArea !== undefined || state.printTitles !== undefined)
     .map((state) => ({
-      sheetName: state.sheetName,
+      sheetName: renamedTo.get(state.sheetName) ?? state.sheetName,
       printArea: state.printArea,
       printTitles: state.printTitles,
     }))
@@ -1699,45 +1749,6 @@ function patchCellKeepingStyle(
   return insertMissingCell(worksheetXml, address, replacement)
 }
 
-/**
- * Refresh a formula cell's cached value: replace (or insert) <v> inside the existing
- * <c>, keeping <f> and every attribute. Cells that don't exist or aren't formulas are
- * left alone — the recalc overlay only ever names formula cells, and a cell the user
- * turned into a literal must keep the literal.
- */
-function patchFormulaCachedValue(
-  worksheetXml: string,
-  address: string,
-  value: string | number | boolean | null,
-): string {
-  // Paired form only: a self-closing <c/> has no formula to keep.
-  const cellPattern = new RegExp(`<c\\b([^>]*)\\br="${address}"([^>]*)>([\\s\\S]*?)</c>`)
-  const existing = cellPattern.exec(worksheetXml)
-  if (!existing) return worksheetXml
-  const body = existing[3] ?? ''
-  if (!/<f[\s/>]/.test(body)) return worksheetXml
-  const attrs = `${existing[1] ?? ''}${existing[2] ?? ''}`
-  // Formula results carry t="str" for text, no t (numeric default) otherwise;
-  // booleans use t="b" with 1/0. A null result drops the cached value entirely.
-  const numeric = typeof value === 'number' && Number.isFinite(value)
-  const stripped = attrs.replace(/\st="[^"]*"/g, '')
-  let typeAttr = ''
-  let valueXml = ''
-  if (numeric) {
-    valueXml = `<v>${value}</v>`
-  } else if (typeof value === 'boolean') {
-    typeAttr = ' t="b"'
-    valueXml = `<v>${value ? 1 : 0}</v>`
-  } else if (value !== null && value !== undefined && value !== '') {
-    typeAttr = ' t="str"'
-    valueXml = `<v>${escapeXmlText(String(value))}</v>`
-  }
-  // Keep <f> (and any other children apart from the cached value) verbatim.
-  const kept = body.replace(/<v\b[^>]*\/>|<v\b[^>]*>[\s\S]*?<\/v>/g, '')
-  const replacement = `<c r="${address}"${stripped}${typeAttr}>${kept}${valueXml}</c>`
-  return worksheetXml.replace(cellPattern, () => replacement)
-}
-
 function insertMissingCell(worksheetXml: string, address: string, cellXml: string): string {
   const rowNumber = Number(/[1-9][0-9]*$/.exec(address)?.[0])
   if (!Number.isFinite(rowNumber)) throw new Error(`Invalid cell address: ${address}`)
@@ -1831,83 +1842,8 @@ function materializeEditedSharedFormulaGroups(
   )
   if (rewritten.size === 0) return worksheetXml
 
-  interface SharedFragment {
-    start: number
-    end: number
-    address: string
-    row: number
-    column: number
-    si: string
-    isMaster: boolean
-    body: string
-  }
-  const fragments: SharedFragment[] = []
-  const sharedOpen = /<f\b[^>]*?\bt="shared"[^>]*?(\/?)>/g
-  let match: RegExpExecArray | null
-  while ((match = sharedOpen.exec(worksheetXml)) !== null) {
-    const openTag = match[0]
-    const si = /\bsi="([^"]+)"/.exec(openTag)?.[1]
-    if (si === undefined) continue
-    const openEnd = match.index + openTag.length
-    let end = openEnd
-    let body = ''
-    if (match[1] !== '/') {
-      const close = worksheetXml.indexOf('</f>', openEnd)
-      if (close === -1) continue
-      body = worksheetXml.slice(openEnd, close)
-      end = close + '</f>'.length
-    }
-    const cellOpen = worksheetXml.lastIndexOf('<c', match.index)
-    const address = /\br="([A-Z]{1,3}[0-9]+)"/.exec(
-      worksheetXml.slice(cellOpen, match.index),
-    )?.[1]
-    if (address === undefined) continue
-    const parsed = /^([A-Z]{1,3})([0-9]+)$/.exec(address)
-    if (!parsed) continue
-    fragments.push({
-      start: match.index,
-      end,
-      address,
-      row: Number(parsed[2]) - 1,
-      column: parseA1Column(address),
-      si,
-      isMaster: /\bref="/.test(openTag),
-      body,
-    })
-  }
-
-  const killedMasters = new Map<string, SharedFragment>()
-  for (const fragment of fragments) {
-    if (fragment.isMaster && fragment.body !== '' && rewritten.has(fragment.address)) {
-      killedMasters.set(fragment.si, fragment)
-    }
-  }
-  if (killedMasters.size === 0) return worksheetXml
-
-  const parts: string[] = []
-  let cursor = 0
-  for (const fragment of fragments) {
-    const master = killedMasters.get(fragment.si)
-    if (
-      master === undefined ||
-      fragment.isMaster ||
-      fragment.body !== '' ||
-      rewritten.has(fragment.address)
-    ) {
-      continue
-    }
-    const translated = translateSharedFormula(
-      decodeXmlText(master.body),
-      fragment.row - master.row,
-      fragment.column - master.column,
-    )
-    parts.push(worksheetXml.slice(cursor, fragment.start))
-    if (translated !== null) parts.push(`<f>${escapeXmlText(translated)}</f>`)
-    cursor = fragment.end
-  }
-  if (parts.length === 0) return worksheetXml
-  parts.push(worksheetXml.slice(cursor))
-  return parts.join('')
+  const isRewritten = (cell: SharedFormulaCell) => rewritten.has(toA1Address(cell.row, cell.column))
+  return materializeSharedFormulaGroups(worksheetXml, group => isRewritten(group.anchor), isRewritten, 'cached-value')
 }
 
 function serializeStyledCell(
@@ -1926,12 +1862,7 @@ function serializeStyledCell(
   }
   if (typeof cell.value === 'string') {
     if (rich && rich.length > 0) {
-      const runs = rich
-        .map(
-          (run) =>
-            `<r>${serializeRunProperties(run)}<t xml:space="preserve">${escapeXmlText(run.text)}</t></r>`,
-        )
-        .join('')
+      const runs = serializeRichRuns(rich)
       return `<c r="${address}"${style} t="inlineStr"><is>${runs}</is></c>`
     }
     return `<c r="${address}"${style} t="inlineStr"><is><t xml:space="preserve">${escapeXmlText(cell.value)}</t></is></c>`
@@ -1940,42 +1871,6 @@ function serializeStyledCell(
     return `<c r="${address}"${style} t="b"><v>${cell.value ? 1 : 0}</v></c>`
   }
   return `<c r="${address}"${style}><v>${cell.value}</v></c>`
-}
-
-/// `<rPr>` for one inline-string run; empty string when the run is plain.
-function serializeRunProperties(run: WorkbookRichRun): string {
-  const parts: string[] = []
-  if (run.bold) parts.push('<b/>')
-  if (run.italic) parts.push('<i/>')
-  if (run.strikethrough) parts.push('<strike/>')
-  if (run.underline) parts.push('<u/>')
-  if (run.size !== undefined) parts.push(`<sz val="${run.size}"/>`)
-  if (run.color !== undefined) {
-    const hex = run.color.replace(/^#/, '').toUpperCase()
-    if (/^[0-9A-F]{6}$/.test(hex)) parts.push(`<color rgb="FF${hex}"/>`)
-  }
-  if (run.family !== undefined) {
-    parts.push(`<rFont val="${escapeXmlAttribute(run.family)}"/>`)
-  }
-  if (run.vertAlign !== undefined) parts.push(`<vertAlign val="${run.vertAlign}"/>`)
-  return parts.length === 0 ? '' : `<rPr>${parts.join('')}</rPr>`
-}
-
-function ensureFullCalcOnLoad(workbookXml: string): string {
-  if (/<calcPr\b[^>]*\bfullCalcOnLoad="1"/.test(workbookXml)) return workbookXml
-  if (/<calcPr\b/.test(workbookXml)) {
-    return workbookXml.replace(
-      /<calcPr\b([^>]*?)(\/?>)/,
-      (_full, attributes: string, close: string) => {
-        const cleaned = attributes.replace(/\s*fullCalcOnLoad="[^"]*"/, '')
-        return `<calcPr${cleaned} fullCalcOnLoad="1"${close}`
-      },
-    )
-  }
-  // Schema order places calcPr after definedNames (or after sheets).
-  const anchor = workbookXml.includes('</definedNames>') ? '</definedNames>' : '</sheets>'
-  if (!workbookXml.includes(anchor)) return workbookXml
-  return workbookXml.replace(anchor, `${anchor}<calcPr fullCalcOnLoad="1"/>`)
 }
 
 function parseA1Column(address: string): number {
@@ -2088,10 +1983,6 @@ function cellsEqual(left: CellState, right: CellState): boolean {
   return left.value === right.value && left.formula === right.formula
 }
 
-function escapeXmlText(input: string): string {
-  return input.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
-}
-
 const XML_NAMED_ENTITIES: Record<string, string> = {
   quot: '"',
   apos: "'",
@@ -2111,10 +2002,6 @@ function decodeXmlText(input: string): string {
       return code <= 0x10ffff ? String.fromCodePoint(code) : match
     },
   )
-}
-
-function escapeXmlAttribute(input: string): string {
-  return escapeXmlText(input).replaceAll('"', '&quot;').replaceAll("'", '&apos;')
 }
 
 function escapeRegExp(input: string): string {

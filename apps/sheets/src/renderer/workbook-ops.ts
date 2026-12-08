@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for native statistical PivotTable aggregations.
 /**
  * Workbook operation appliers for the sheets renderer.
  *
@@ -5,7 +6,12 @@
  * helpers applied against the live Univer runtime. Extracted from App.tsx;
  * every function receives its runtime and state explicitly.
  */
-import { isDefaultFormat, numfmt } from '@univerjs/core'
+import { readTableStyleMetadata } from '../host/xlsx-pivot-style'
+import { resolveTableStyle } from '../shared/table-styles'
+import { buildPivotLayout, PivotLayoutError, type PivotLayoutErrorCode } from '../domain/pivot-layout'
+import { IUndoRedoService, isDefaultFormat, numfmt } from '@univerjs/core'
+import { RangeThemeStyle, SheetRangeThemeService } from '@univerjs/sheets'
+import { TableColumnDataTypeEnum } from '@univerjs/sheets-table'
 import type {
   AddPivotOperation,
   AddTableColumnOperation,
@@ -16,53 +22,78 @@ import type {
 } from '../domain/workbook-dsl'
 import { columnLabel, parseAddress, parseRange } from '../domain/cell-address'
 import { renameRefSheet } from '../domain/chart-visual'
-import {
-  allowedByValueFilter,
-  matchesLabelFilter,
-  type PivotFilterDef,
-} from '../domain/pivot-filters'
-import { evaluatePivotFormula, parsePivotFormula } from '../domain/pivot-formula'
-import { groupValue, type PivotFieldGrouping } from '../domain/pivot-grouping'
 import type { WorkbookVisualObject } from '../shared/desktop-api'
 import {
   recordPivotAdd,
   recordPivotCacheRefresh,
   recordPivotRefreshUpdate,
   recordTableAdd,
+  removeTableAdd,
   updateTableAdd,
 } from './edit-journal'
-import { t } from './i18n/locale'
+import { t, type StringKey } from './i18n/locale'
 import type { OoXmlPivotConfig, PivotField } from './PivotDialog'
 import type { PivotDefinition } from '../gateway/xlsx-pivot'
 import {
-  AGG_CAPTIONS,
   applyFormatPatchToRange,
   nextSessionPivotName,
+  pushWorkbookUndo,
   nextSessionTableName,
 } from './univer-sync'
 import type { LazyWorkbookState, UniverRuntime, UniverWorksheet } from './univer-state'
 import { DATE_1904_OFFSET, isCalendarDatePattern } from './numfmt-fix'
 
-export function applyWorkbookTableAdd(
+/** Register a palette once on this Univer workbook. The table itself owns the undoable style selection. */
+export function nativeTableTheme(
   runtime: UniverRuntime,
-  state: Pick<LazyWorkbookState, 'editJournal'>,
+  unitId: string,
+  file: LazyWorkbookState['file'] | undefined,
+  style: string = 'TableStyleMedium2',
+  bandedRows = true,
+): string {
+  const name = `xlsx-table-${bandedRows ? 'banded' : 'plain'}-${style}`
+  const themes = runtime.univer.__getInjector().get(SheetRangeThemeService)
+  if (themes.getALLRegisterThemes(unitId).includes(name)) return name
+  const palette = readTableStyleMetadata(style, file?.themeColors, file?.customTableStyles)
+  const band = (background?: string, color?: string) => ({
+    ...(background && { bg: { rgb: background } }),
+    ...(color && { cl: { rgb: color } }),
+  })
+  themes.registerRangeTheme(unitId, new RangeThemeStyle(name, {
+    wholeStyle: band(palette.wholeTableFill, palette.bodyFontColor),
+    headerRowStyle: band(palette.headerFill, palette.headerFontColor),
+    ...(bandedRows && {
+      firstRowStyle: band(palette.stripeFill),
+      secondRowStyle: band(palette.secondRowStripeFill ?? palette.wholeTableFill),
+    }),
+  }))
+  return name
+}
+
+export async function applyWorkbookTableAdd(
+  runtime: UniverRuntime,
+  state: Pick<LazyWorkbookState, 'editJournal'> & Partial<Pick<LazyWorkbookState, 'file'>>,
   op: AddTableOperation,
-): void {
-  const worksheet = runtime.univerAPI.getActiveWorkbook()?.getSheetBySheetId(op.sheetId)
-  if (!worksheet) throw new Error(`Unknown sheet: ${op.sheetId}`)
+): Promise<void> {
+  const workbook = runtime.univerAPI.getActiveWorkbook()
+  const worksheet = workbook?.getSheetBySheetId(op.sheetId)
+  if (!workbook || !worksheet) throw new Error(`Unknown sheet: ${op.sheetId}`)
+  const style = op.style === undefined ? undefined : resolveTableStyle(op.style, state.file?.customTableStyles)
   const bounds = parseRange(op.range)
   if (bounds.endRow <= bounds.startRow) {
     throw new Error(t('appTableNeedsRows'))
   }
   const width = bounds.endColumn - bounds.startColumn + 1
   if (width > 1_000) throw new Error(t('appTableTooWide'))
-  const name = op.name ?? nextSessionTableName(state.editJournal)
-  if (
-    state.editJournal.tableAdds.some((table) => table.name.toLowerCase() === name.toLowerCase())
-  ) {
+  const fileTables = (state.file?.sheets ?? []).flatMap(sheet => sheet.tables.map(table => ({
+    name: table.name, sheetId: sheet.id, area: table.range,
+  })))
+  const existing = [...fileTables, ...state.editJournal.tableAdds]
+  const name = op.name ?? nextSessionTableName(state.editJournal, fileTables.flatMap(table => table.name ? [table.name] : []))
+  if (existing.some(table => table.name?.toLowerCase() === name.toLowerCase())) {
     throw new Error(t('appTableNameUsed', { name }))
   }
-  for (const table of state.editJournal.tableAdds) {
+  for (const table of existing) {
     if (table.sheetId !== op.sheetId) continue
     const apart =
       bounds.endRow < table.area.startRow ||
@@ -70,53 +101,57 @@ export function applyWorkbookTableAdd(
       bounds.endColumn < table.area.startColumn ||
       table.area.endColumn < bounds.startColumn
     if (!apart) {
-      throw new Error(t('appTableOverlapsSession', { name: table.name }))
+      throw new Error(t('appTableOverlapsSession', { name: table.name ?? '' }))
     }
   }
   const headerValues =
     worksheet.getRange(bounds.startRow, bounds.startColumn, 1, width).getValues()[0] ?? []
   const columnNames: string[] = []
+  const changedHeaders: number[] = []
   const used = new Set<string>()
   for (let index = 0; index < width; index += 1) {
     const raw = String(headerValues[index] ?? '')
-      .trim()
-      .slice(0, 255)
-    const base = raw.length === 0 ? `Column${index + 1}` : raw
+    const base = raw.trim().slice(0, 255) || `Column${index + 1}`
     let candidate = base
     for (let suffix = 2; used.has(candidate.toLowerCase()); suffix += 1) {
-      candidate = `${base}${suffix}`
+      candidate = `${base.slice(0, 255 - String(suffix).length)}${suffix}`
     }
     used.add(candidate.toLowerCase())
     columnNames.push(candidate)
-    if (candidate !== raw) {
-      worksheet.getRange(bounds.startRow, bounds.startColumn + index).setValue(candidate)
-    }
+    if (candidate !== raw) changedHeaders.push(index)
   }
-  // Rendering is best-effort (the facade call is async); the journal entry
-  // below is what the save writes, and the gateway re-checks conflicts.
-  void worksheet.addTable(
-    name,
-    {
-      startRow: bounds.startRow,
-      startColumn: bounds.startColumn,
-      endRow: bounds.endRow,
-      endColumn: bounds.endColumn,
-    },
-    `ai-table-${state.editJournal.tableAdds.length + 1}-${Date.now().toString(36)}`,
-  )
-  recordTableAdd(state.editJournal, {
-    sheetId: op.sheetId,
-    area: {
-      startRow: bounds.startRow,
-      startColumn: bounds.startColumn,
-      endRow: bounds.endRow,
-      endColumn: bounds.endColumn,
-    },
-    name,
-    columnNames,
-    ...(op.style === undefined ? {} : { style: op.style }),
-    bandedRows: op.bandedRows ?? true,
-  })
+  const tableId = `table-${crypto.randomUUID()}`
+  const bandedRows = op.bandedRows ?? true
+  const addition = { sheetId: op.sheetId, area: bounds, name, columnNames, ...(style && { style }), bandedRows }
+  const journal = state.editJournal
+  const batch = runtime.univer.__getInjector().get(IUndoRedoService).__tempBatchingUndoRedo(workbook.getId())
+  let created = false
+  try {
+    const added = await worksheet.addTable(name, bounds, tableId, {
+      tableStyleId: nativeTableTheme(runtime, workbook.getId(), state.file, style, bandedRows),
+      columns: columnNames.map((displayName, index) => ({
+        id: `${tableId}-col-${index}`,
+        displayName,
+        dataType: TableColumnDataTypeEnum.None,
+        formula: '',
+        meta: {},
+        style: {},
+      })),
+    })
+    if (!added) throw new Error(t('appTableCreateFailed'))
+    created = true
+    for (const index of changedHeaders) worksheet.getRange(bounds.startRow, bounds.startColumn + index).setValue(columnNames[index]!)
+    recordTableAdd(journal, addition)
+    pushWorkbookUndo(runtime, {
+      undo: () => { removeTableAdd(journal, op.sheetId, name) },
+      redo: () => recordTableAdd(journal, addition),
+    })
+  } catch (error) {
+    batch.dispose()
+    if (created && runtime.univerAPI.getActiveWorkbook()?.getId() === workbook.getId()) await runtime.univerAPI.undo()
+    throw error
+  }
+  batch.dispose()
 }
 
 /// AI add_table_row: inserts one or more rows into a session-added table.
@@ -259,6 +294,26 @@ export function readPivotSourceGrid(
   )
 }
 
+const PIVOT_ERROR_LABELS: Record<PivotLayoutErrorCode, StringKey> = {
+  sourceNeedsRows: 'appPivotSourceNeedsRows',
+  sourceRowLimit: 'appPivotSourceRowLimit',
+  sourceColLimit: 'appPivotSourceColLimit',
+  headerBlank: 'appPivotHeaderBlank',
+  headerDuplicate: 'appPivotHeaderDuplicate',
+  fieldNotHeader: 'appPivotFieldNotHeader',
+  calcFieldNameClash: 'appCalcFieldNameClash',
+  calcFieldNameDuplicate: 'appCalcFieldNameDuplicate',
+  valueFilterFieldMissing: 'appValueFilterFieldMissing',
+  tooManyRowItems: 'appPivotTooManyRowItems',
+  tooManyColItems: 'appPivotTooManyColItems',
+  tooManyColLines: 'appPivotTooManyColLines',
+  tooManyRowLines: 'appPivotTooManyRowLines',
+  needsValues: 'appPivotNeedsValues',
+  baseFieldMissing: 'appPivotBaseFieldMissing',
+  baseFieldNotAxis: 'appPivotBaseFieldNotAxis',
+  baseItemMissing: 'appPivotBaseItemMissing',
+}
+
 export function applyAiPivotAdd(
   runtime: UniverRuntime,
   state: LazyWorkbookState,
@@ -299,447 +354,18 @@ export function applyAiPivotAdd(
     sourceSheet.getRange(source.startRow, source.startColumn, sourceRows, sourceColumns),
     state.file.date1904 === true,
   )
-  const fieldNames = (grid[0] ?? []).map((value) => String(value ?? '').trim())
-  if (fieldNames.some((name) => name.length === 0)) {
-    throw new Error(t('appPivotHeaderBlank'))
-  }
-  if (new Set(fieldNames.map((name) => name.toLowerCase())).size !== fieldNames.length) {
-    throw new Error(t('appPivotHeaderDuplicate'))
-  }
-  const fieldIndex = (label: string): number => {
-    const index = fieldNames.indexOf(label)
-    if (index < 0) throw new Error(t('appPivotFieldNotHeader', { label }))
-    return index
-  }
-  // rowFields is normalized to an array by the DSL expander
-  const rowFieldsArray = Array.isArray(op.rowFields) ? op.rowFields : [op.rowFields]
-  const rowFieldIndices = rowFieldsArray.map(fieldIndex)
-  const levels = rowFieldIndices.length
-  // Column dimensions mirror rows: 0-8 levels, outer first (single level
-  // accepts a bare string).
-  const columnFieldsArray =
-    op.columnField === undefined
-      ? []
-      : Array.isArray(op.columnField)
-        ? op.columnField
-        : [op.columnField]
-  const columnFieldIndices = columnFieldsArray.map(fieldIndex)
-  const colLevels = columnFieldIndices.length
-  const pageFieldIndices = (op.pageFields ?? []).map(fieldIndex)
-  // Dimension-field grouping (date/numeric ranges): member collection and
-  // bucketing both use group labels; on save the rule (fieldIndex form) goes
-  // into the journal → OOXML extLst.
-  const groupings = (op.groupings ?? []).map(({ field, ...rule }) => ({
-    fieldIndex: fieldIndex(field),
-    ...rule,
-  }))
-  const groupingByField = new Map<number, PivotFieldGrouping>()
-  for (const { fieldIndex: groupedField, ...rule } of groupings) {
-    groupingByField.set(groupedField, rule)
-  }
-  // Dimension value → member label (grouped fields group first; sort orders
-  // the group labels for display).
-  const dimGroupValue = (
-    fieldIdx: number,
-    row: readonly (string | number | boolean | null)[],
-  ): { label: string; sort: number | null } => {
-    const grouping = groupingByField.get(fieldIdx)
-    if (!grouping) return { label: String(row[fieldIdx] ?? ''), sort: null }
-    return groupValue(grouping, row[fieldIdx])
-  }
-  const dimValue = (fieldIdx: number, row: readonly (string | number | boolean | null)[]): string =>
-    dimGroupValue(fieldIdx, row).label
-  // Calculated fields: field is the new data-field name (must not clash with
-  // source headers); the formula is parsed once (a failed reference check
-  // throws, with the message surfaced to the dialog/DSL caller).
-  const valueSpecs = op.values.map((value) => {
-    const isCalc = value.formula !== undefined
-    if (
-      isCalc &&
-      fieldNames.some((name) => name.toLowerCase() === value.field.trim().toLowerCase())
-    ) {
-      throw new Error(t('appCalcFieldNameClash', { name: value.field }))
-    }
-    return {
-      fieldIndex: isCalc ? -1 : fieldIndex(value.field),
-      agg: value.agg,
-      // Percent display modes default to 0.00% when no format is given,
-      // matching dataField numFmtId=10.
-      numFmt: value.numFmt ?? (value.showDataAs !== undefined ? '0.00%' : undefined),
-      showDataAs: value.showDataAs,
-      ...(isCalc ? { formula: value.formula, calcName: value.field } : {}),
-      caption: `${AGG_CAPTIONS[value.agg]} of ${value.field}`,
-      ast: isCalc ? parsePivotFormula(value.formula!, fieldNames) : null,
-    }
-  })
-  const calcNameKeys = valueSpecs
-    .filter((spec) => spec.calcName !== undefined)
-    .map((spec) => spec.calcName!.trim().toLowerCase())
-  if (new Set(calcNameKeys).size !== calcNameKeys.length) {
-    throw new Error(t('appCalcFieldNameDuplicate'))
-  }
-
-  // Per-level member collection: one globally deduplicated list per row/column
-  // level (first-seen order, i.e. each level's sharedItems order on save); the
-  // combination set enumerates branches that actually exist in the hierarchy —
-  // expansion order is the same under every parent group,
-  // rather than first-seen within each parent.
-  const levelItems: string[][] = rowFieldIndices.map(() => [])
-  const comboKeys = new Set<string>()
-  const colLevelItems: string[][] = columnFieldIndices.map(() => [])
-  const colComboKeys = new Set<string>()
-  // Sort keys for grouped-field labels (label → bucket order; pass-through
-  // values are null and keep first-seen order).
-  const levelSortKeys: Map<string, number | null>[] = rowFieldIndices.map(() => new Map())
-  const colLevelSortKeys: Map<string, number | null>[] = columnFieldIndices.map(() => new Map())
-  const joinPath = (path: readonly string[]): string => path.join('\u0000')
-  // The first pass only collects members (all data rows, including ones later
-  // filtered out — they must enter sharedItems and be marked hidden); the
-  // combination set is enumerated over rows visible after filtering.
-  for (const row of grid.slice(1)) {
-    rowFieldIndices.forEach((fieldIdx, level) => {
-      const { label: key, sort } = dimGroupValue(fieldIdx, row)
-      if (!levelItems[level]!.includes(key)) {
-        levelItems[level]!.push(key)
-        levelSortKeys[level]!.set(key, sort)
-      }
+  let layout: ReturnType<typeof buildPivotLayout>
+  try {
+    layout = buildPivotLayout(grid, op, {
+      subtotal: t('appPivotSubtotal'),
+      grandTotal: 'Grand Total',
     })
-    columnFieldIndices.forEach((fieldIdx, level) => {
-      const { label: key, sort } = dimGroupValue(fieldIdx, row)
-      if (!colLevelItems[level]!.includes(key)) {
-        colLevelItems[level]!.push(key)
-        colLevelSortKeys[level]!.set(key, sort)
-      }
-    })
+  } catch (error) {
+    if (error instanceof PivotLayoutError)
+      throw new Error(t(PIVOT_ERROR_LABELS[error.code], error.params))
+    throw error
   }
-  // Grouped levels display members in ascending bucket order (e.g. months
-  // Jan…Dec, intervals small to large); pass-through values sort last keeping
-  // first-seen order; ungrouped levels keep first-seen order untouched.
-  const sortGroupedLevel = (
-    items: string[],
-    fieldIdx: number,
-    sortKeys: Map<string, number | null>,
-  ): void => {
-    if (!groupingByField.has(fieldIdx)) return
-    items.sort((a, b) => {
-      const sortA = sortKeys.get(a) ?? null
-      const sortB = sortKeys.get(b) ?? null
-      if (sortA !== null && sortB !== null) return sortA - sortB
-      if (sortA !== null) return -1
-      if (sortB !== null) return 1
-      return 0
-    })
-  }
-  rowFieldIndices.forEach((fieldIdx, level) =>
-    sortGroupedLevel(levelItems[level]!, fieldIdx, levelSortKeys[level]!),
-  )
-  columnFieldIndices.forEach((fieldIdx, level) =>
-    sortGroupedLevel(colLevelItems[level]!, fieldIdx, colLevelSortKeys[level]!),
-  )
-  // rowItems for journal/save = outermost members (alias of rowLevelItems[0])
-  const rowItems = levelItems[0] ?? []
-  if (levelItems.some((items) => items.length > 10_000)) {
-    throw new Error(t('appPivotTooManyRowItems'))
-  }
-  if (colLevelItems.some((items) => items.length > 1_000)) {
-    throw new Error(t('appPivotTooManyColItems'))
-  }
-
-  const aggregate = (
-    rows: readonly (readonly (string | number | boolean | null)[])[],
-    spec: (typeof valueSpecs)[number],
-  ): number | null => {
-    // Calculated fields: each group sums the formula's referenced source
-    // fields first (empty groups count as 0), then evaluates the formula —
-    // same criteria as the recompute engine's recomputePivotData.
-    if (spec.ast) {
-      return evaluatePivotFormula(spec.ast, (name) => {
-        const refIndex = fieldIndex(name)
-        return rows
-          .map((row) => row[refIndex])
-          .filter((value): value is number => typeof value === 'number' && Number.isFinite(value))
-          .reduce((total, value) => total + value, 0)
-      })
-    }
-    if (spec.agg === 'count') {
-      return rows.filter((row) => row[spec.fieldIndex] != null && row[spec.fieldIndex] !== '')
-        .length
-    }
-    const numbers = rows
-      .map((row) => row[spec.fieldIndex])
-      .filter((value): value is number => typeof value === 'number' && Number.isFinite(value))
-    if (numbers.length === 0) return null
-    switch (spec.agg) {
-      case 'sum':
-        return numbers.reduce((total, value) => total + value, 0)
-      case 'average':
-        return numbers.reduce((total, value) => total + value, 0) / numbers.length
-      case 'max':
-        return Math.max(...numbers)
-      case 'min':
-        return Math.min(...numbers)
-    }
-  }
-
-  // Value/label filters: field caption → source column index; value filters
-  // reference a values entry index.
-  const filterEntries: PivotFilterDef[] = (op.filters ?? []).map((filter) =>
-    filter.kind === 'label'
-      ? { kind: 'label', field: fieldIndex(filter.field), op: filter.op, value: filter.value }
-      : {
-          kind: 'value',
-          field: fieldIndex(filter.field),
-          dataField: filter.valueIndex,
-          op: filter.op,
-          ...(filter.count !== undefined ? { count: filter.count } : {}),
-          ...(filter.from !== undefined ? { from: filter.from } : {}),
-          ...(filter.to !== undefined ? { to: filter.to } : {}),
-        },
-  )
-  // Label filters pick candidates by member label first; value filters then
-  // aggregate each candidate over the label-filtered rows before filtering
-  // (same criteria as the refresh engine's reapplyPivotFilters). Filtered-out
-  // members stay in the member table (sharedItems) — they are only dropped
-  // from layout and aggregation.
-  const membersOfField = (fieldIdx: number): string[] => {
-    const rowLevel = rowFieldIndices.indexOf(fieldIdx)
-    if (rowLevel >= 0) return levelItems[rowLevel]!
-    const colLevel = columnFieldIndices.indexOf(fieldIdx)
-    return colLevel >= 0 ? colLevelItems[colLevel]! : []
-  }
-  const hiddenByField = new Map<number, Set<string>>()
-  for (const filter of filterEntries) {
-    if (filter.kind !== 'label') continue
-    const hidden = hiddenByField.get(filter.field) ?? new Set<string>()
-    for (const member of membersOfField(filter.field)) {
-      if (!matchesLabelFilter(filter, member)) hidden.add(member)
-    }
-    hiddenByField.set(filter.field, hidden)
-  }
-  const rowVisible = (row: readonly (string | number | boolean | null)[]): boolean => {
-    for (const [fieldIdx, hidden] of hiddenByField) {
-      if (hidden.has(dimValue(fieldIdx, row))) return false
-    }
-    return true
-  }
-  for (const filter of filterEntries) {
-    if (filter.kind !== 'value') continue
-    const spec = valueSpecs[filter.dataField]
-    if (!spec) throw new Error(t('appValueFilterFieldMissing', { index: filter.dataField + 1 }))
-    const labelRows = grid.slice(1).filter(rowVisible)
-    const hidden = hiddenByField.get(filter.field) ?? new Set<string>()
-    const candidates = membersOfField(filter.field).filter((member) => !hidden.has(member))
-    const totals = candidates.map((member) => ({
-      key: member,
-      total: aggregate(
-        labelRows.filter((row) => dimValue(filter.field, row) === member),
-        spec,
-      ),
-    }))
-    const kept = allowedByValueFilter(filter, totals)
-    for (const member of candidates) {
-      if (!kept.has(member)) hidden.add(member)
-    }
-    hiddenByField.set(filter.field, hidden)
-  }
-  const visibleRows = grid.slice(1).filter(rowVisible)
-  // Hidden member indices per level (member-table order), written as pivotField
-  // hidden entries on save.
-  const hiddenIndexesOf = (
-    fieldIndices: readonly number[],
-    items: readonly (readonly string[])[],
-  ): number[][] =>
-    fieldIndices.map((fieldIdx, level) => {
-      const hidden = hiddenByField.get(fieldIdx)
-      if (!hidden) return []
-      return (items[level] ?? []).flatMap((member, index) => (hidden.has(member) ? [index] : []))
-    })
-  const rowHiddenItems = hiddenIndexesOf(rowFieldIndices, levelItems)
-  const colHiddenItems = hiddenIndexesOf(columnFieldIndices, colLevelItems)
-
-  // The combination set is enumerated over visible rows: combinations of
-  // filtered-out members naturally never enter the layout.
-  for (const row of visibleRows) {
-    const path: string[] = []
-    rowFieldIndices.forEach((fieldIdx) => {
-      path.push(dimValue(fieldIdx, row))
-      comboKeys.add(joinPath(path))
-    })
-    const colPath: string[] = []
-    columnFieldIndices.forEach((fieldIdx) => {
-      colPath.push(dimValue(fieldIdx, row))
-      colComboKeys.add(joinPath(colPath))
-    })
-  }
-
-  // Column layout lines (excluding the trailing grand-total column): data
-  // columns cover all levels, with a subtotal column appended after each
-  // non-leaf member; each line also records its member-label path for value
-  // lookup and header baking.
-  const colLines: { t: 'data' | 'default'; members: number[] }[] = []
-  const colLinePaths: string[][] = []
-  const emitColLevel = (path: string[], indices: number[], depth: number): void => {
-    colLevelItems[depth]!.forEach((member, memberIndex) => {
-      if (!colComboKeys.has(joinPath([...path, member]))) return
-      if (depth === colLevels - 1) {
-        colLines.push({ t: 'data', members: [...indices, memberIndex] })
-        colLinePaths.push([...path, member])
-      } else {
-        emitColLevel([...path, member], [...indices, memberIndex], depth + 1)
-        colLines.push({ t: 'default', members: [...indices, memberIndex] })
-        colLinePaths.push([...path, member])
-      }
-    })
-  }
-  if (colLevels > 0) emitColLevel([], [], 0)
-  if (colLines.length > 1_000) {
-    throw new Error(t('appPivotTooManyColLines'))
-  }
-
-  // Collect data rows matching (row-member prefix × column-member prefix); an
-  // empty prefix array = unbounded (i.e. the various grand totals; column
-  // subtotals map to shorter column prefixes). Filtered-out rows join no
-  // aggregation.
-  const bucketRows = (
-    prefix: readonly string[],
-    colPrefix: readonly string[],
-  ): (string | number | boolean | null)[][] =>
-    visibleRows.filter((row) => {
-      for (let level = 0; level < prefix.length; level += 1) {
-        if (dimValue(rowFieldIndices[level]!, row) !== prefix[level]) return false
-      }
-      for (let level = 0; level < colPrefix.length; level += 1) {
-        if (dimValue(columnFieldIndices[level]!, row) !== colPrefix[level]) return false
-      }
-      return true
-    })
-
-  // Second-pass normalization for "show values as" (percent) modes: the
-  // denominator re-aggregates by row prefix/column members, same criteria as
-  // the recompute engine's recomputePivotData (grand-total/subtotal cells
-  // included).
-  const applyShowDataAs = (
-    raw: number | null,
-    spec: (typeof valueSpecs)[number],
-    prefix: readonly string[],
-    colPrefix: readonly string[],
-  ): number | null => {
-    if (spec.showDataAs === undefined || raw === null) return raw
-    const base =
-      spec.showDataAs === 'percentOfTotal'
-        ? aggregate(bucketRows([], []), spec)
-        : spec.showDataAs === 'percentOfRow'
-          ? aggregate(bucketRows(prefix, []), spec)
-          : aggregate(bucketRows([], colPrefix), spec)
-    // Blank when the denominator is empty or 0 (Excel shows #DIV/0!; baking
-    // chooses to blank it).
-    return base === null || base === 0 ? null : raw / base
-  }
-
-  // One row's value cells: no column dimension = one column per data field;
-  // with column dimensions = one column per column line (data/subtotal) + the
-  // row grand-total column (the DSL guarantees a single data field here).
-  const valueCells = (prefix: readonly string[]): (number | null)[] => {
-    if (colLevels === 0) {
-      return valueSpecs.map((spec) =>
-        applyShowDataAs(aggregate(bucketRows(prefix, []), spec), spec, prefix, []),
-      )
-    }
-    const spec = valueSpecs[0]
-    if (!spec) throw new Error(t('appPivotNeedsValues'))
-    return [
-      ...colLinePaths.map((colPrefix) =>
-        applyShowDataAs(aggregate(bucketRows(prefix, colPrefix), spec), spec, prefix, colPrefix),
-      ),
-      applyShowDataAs(aggregate(bucketRows(prefix, []), spec), spec, prefix, []),
-    ]
-  }
-
-  // Bake the output grid: tabular layout, one column per row level; with
-  // multiple levels, non-leaf levels expand recursively with a subtotal row
-  // appended after their children. rowLines map one-to-one to data rows and
-  // are converted to <rowItems> by xlsx-pivot-add on save.
-  // Headers: 1 row without column dimensions; with them, one row per column
-  // level (row-field names go in the last row's label columns), and data
-  // columns write members level by level — the common prefix shared with the
-  // previous data column stays blank (mirroring colItems' r encoding), subtotal
-  // columns write the subtotal label on the next level's row, and the
-  // grand-total column writes on the first row.
-  const matrix: (string | number | null)[][] = []
-  if (colLevels === 0) {
-    matrix.push([...rowFieldsArray, ...valueSpecs.map((spec) => spec.caption)])
-  } else {
-    const totalWidth = levels + colLines.length + 1
-    const headers: (string | number | null)[][] = Array.from({ length: colLevels }, () =>
-      new Array<string | number | null>(totalWidth).fill(null),
-    )
-    rowFieldsArray.forEach((name, level) => {
-      headers[colLevels - 1]![level] = name
-    })
-    let previousColPath: readonly string[] | null = null
-    colLines.forEach((line, index) => {
-      const colOffset = levels + index
-      const path = colLinePaths[index]!
-      if (line.t === 'default') {
-        // Subtotal columns: write all fixed members, with the subtotal label on
-        // the next level's row.
-        path.forEach((member, level) => {
-          headers[level]![colOffset] = member
-        })
-        if (path.length < colLevels) headers[path.length]![colOffset] = t('appPivotSubtotal')
-        previousColPath = null
-      } else {
-        path.forEach((member, level) => {
-          if (previousColPath !== null && level < path.length - 1) {
-            let samePrefix = true
-            for (let k = 0; k <= level; k += 1) {
-              if (previousColPath[k] !== path[k]) {
-                samePrefix = false
-                break
-              }
-            }
-            if (samePrefix) return
-          }
-          headers[level]![colOffset] = member
-        })
-        previousColPath = path
-      }
-    })
-    headers[0]![levels + colLines.length] = 'Grand Total'
-    matrix.push(...headers)
-  }
-  const rowLines: { t: 'data' | 'default'; members: number[] }[] = []
-  // After entering a non-leaf member, its label shows on the first following
-  // leaf row.
-  const pendingLabels: (string | null)[] = new Array(Math.max(0, levels - 1)).fill(null)
-  const emitLevel = (path: string[], indices: number[], depth: number): void => {
-    levelItems[depth]!.forEach((member, memberIndex) => {
-      if (!comboKeys.has(joinPath([...path, member]))) return
-      if (depth === levels - 1) {
-        const labels: (string | null)[] = [...pendingLabels, member]
-        pendingLabels.fill(null)
-        matrix.push([...labels, ...valueCells([...path, member])])
-        rowLines.push({ t: 'data', members: [...indices, memberIndex] })
-      } else {
-        pendingLabels[depth] = member
-        emitLevel([...path, member], [...indices, memberIndex], depth + 1)
-        // Subtotal rows: fix the first depth+1 levels' members and write the
-        // subtotal label in the next label column.
-        const subtotalLabels: (string | null)[] = new Array(levels).fill(null)
-        for (let level = 0; level < depth; level += 1) subtotalLabels[level] = path[level]!
-        subtotalLabels[depth] = member
-        subtotalLabels[depth + 1] = '\u5c0f\u8ba1'
-        matrix.push([...subtotalLabels, ...valueCells([...path, member])])
-        rowLines.push({ t: 'default', members: [...indices, memberIndex] })
-      }
-    })
-  }
-  emitLevel([], [], 0)
-  if (rowLines.length > 20_000) {
-    throw new Error(t('appPivotTooManyRowLines'))
-  }
-  matrix.push([...rowFieldsArray.map((_, i) => (i === 0 ? 'Grand Total' : '')), ...valueCells([])])
-
+  const { matrix, definition } = layout
   const anchor = parseAddress(op.targetCell)
   const height = matrix.length
   const width = matrix[0]?.length ?? 0
@@ -801,6 +427,7 @@ export function applyAiPivotAdd(
     throw new Error(t('appPivotNameUsed', { name }))
   }
 
+  let output = matrix
   if (relayout) {
     const old = relayout.oldBounds
     // Grown parts must be empty (same criteria as refresh growth); shrunken
@@ -831,34 +458,8 @@ export function applyAiPivotAdd(
       const row = matrix[rowIndex] ?? []
       return Array.from({ length: totalColumns }, (_, colIndex) => row[colIndex] ?? null)
     })
-    targetSheet
-      .getRange(anchor.row, anchor.column, totalRows, totalColumns)
-      .setValues(
-        padded as unknown as Parameters<ReturnType<UniverWorksheet['getRange']>['setValues']>[0],
-      )
-  } else {
-    targetSheet
-      .getRange(anchor.row, anchor.column, height, width)
-      .setValues(
-        matrix as unknown as Parameters<ReturnType<UniverWorksheet['getRange']>['setValues']>[0],
-      )
+    output = padded
   }
-
-  // Apply numFmt to value columns (data rows, skip header and grand total).
-  // Only applicable when there is no column field.
-  if (colLevels === 0) {
-    for (let vi = 0; vi < valueSpecs.length; vi += 1) {
-      const fmt = valueSpecs[vi]?.numFmt
-      if (!fmt) continue
-      const dataHeight = height - 2 // exclude header row and grand total row
-      if (dataHeight <= 0) continue
-      const colIdx = anchor.column + levels + vi
-      const startR = anchor.row + 1
-      const rangeStr = `${columnLabel(colIdx)}${startR + 1}:${columnLabel(colIdx)}${startR + dataHeight}`
-      applyFormatPatchToRange(targetSheet.getRange(rangeStr), { numberFormat: fmt })
-    }
-  }
-
   const additionPayload: Parameters<typeof recordPivotAdd>[1] = {
     sheetId: targetSheetId,
     sourceSheetId: op.sheetId,
@@ -870,61 +471,81 @@ export function applyAiPivotAdd(
     },
     location,
     name,
-    fieldNames,
-    rowFieldIndices,
-    // Single-level columns keep the legacy columnFieldIndex/columnItems form;
-    // multi-level columns record columnFieldIndices + per-level members +
-    // column layout lines (symmetric with the row axis).
-    ...(colLevels === 1 ? { columnFieldIndex: columnFieldIndices[0]! } : {}),
-    ...(pageFieldIndices.length > 0 ? { pageFieldIndices } : {}),
-    rowItems,
-    rowLevelItems: levelItems,
-    rowLines,
-    ...(colLevels === 1 ? { columnItems: colLevelItems[0]! } : {}),
-    ...(colLevels >= 2 ? { columnFieldIndices, colLevelItems, colLines } : {}),
-    ...(groupings.length > 0 ? { groupings } : {}),
-    ...(filterEntries.length > 0 ? { filters: filterEntries, rowHiddenItems, colHiddenItems } : {}),
-    values: valueSpecs.map((spec) => ({
-      fieldIndex: spec.fieldIndex,
-      agg: spec.agg,
-      ...(spec.numFmt ? { numFmt: spec.numFmt } : {}),
-      ...(spec.showDataAs ? { showDataAs: spec.showDataAs } : {}),
-      ...(spec.formula !== undefined ? { formula: spec.formula, calcName: spec.calcName! } : {}),
-    })),
+    ...definition,
   }
-  if (relayout) {
-    const newOutputRef =
-      `${columnLabel(location.startColumn)}${location.startRow + 1}` +
-      `:${columnLabel(location.endColumn)}${location.endRow + 1}`
-    recordPivotCacheRefresh(state.editJournal, relayout.cachePath)
-    recordPivotRefreshUpdate(
-      state.editJournal,
-      relayout.cachePath,
-      targetSheetId,
-      newOutputRef,
-      additionPayload,
-    )
-    // The old in-memory definition is stale: after deletion, refresh/slicers
-    // are disabled for it until save-and-reopen; saving reopens the session and
-    // re-parses the newly written definition.
-    state.pivotDefinitions.delete(relayout.pivotPath)
-    const staleRange = targetMeta?.pivotRanges.find(
-      (range) =>
-        range.startRow === relayout.oldBounds.startRow &&
-        range.startColumn === relayout.oldBounds.startColumn &&
-        range.endRow === relayout.oldBounds.endRow &&
-        range.endColumn === relayout.oldBounds.endColumn,
-    )
-    if (staleRange) {
-      staleRange.endRow = location.endRow
-      staleRange.endColumn = location.endColumn
+  const journal = state.editJournal
+  const batch = runtime.univer
+    .__getInjector()
+    .get(IUndoRedoService)
+    .__tempBatchingUndoRedo(workbook!.getId())
+  try {
+    targetSheet
+      .getRange(anchor.row, anchor.column, output.length, output[0]!.length)
+      .setValues(
+        output as unknown as Parameters<ReturnType<UniverWorksheet['getRange']>['setValues']>[0],
+      )
+    // Apply numFmt to value columns (data rows, skip header and grand total).
+    // Only applicable when there is no column field.
+    for (const { columnOffset, format } of layout.numberFormats) {
+      const dataHeight = height - 2
+      if (dataHeight <= 0) continue
+      const column = columnLabel(anchor.column + columnOffset)
+      const first = anchor.row + 2
+      applyFormatPatchToRange(
+        targetSheet.getRange(`${column}${first}:${column}${first + dataHeight - 1}`),
+        { numberFormat: format },
+      )
     }
-    const pivotMeta = targetMeta?.pivotTables.find((entry) => entry.path === relayout.pivotPath)
-    if (pivotMeta) pivotMeta.outputRef = newOutputRef
-    return
+
+    if (!relayout) {
+      const append = () => recordPivotAdd(journal, additionPayload)
+      append()
+      pushWorkbookUndo(runtime, {
+        undo: () => {
+          const index = journal.pivotAdds.indexOf(additionPayload)
+          if (index >= 0) journal.pivotAdds.splice(index, 1)
+        },
+        redo: append,
+      })
+      return name
+    }
+
+    const { pivotPath, cachePath, oldBounds } = relayout
+    const priorDefinition = state.pivotDefinitions.get(pivotPath)
+    const priorUpdate = journal.pivotRefreshUpdates.get(pivotPath)
+    const priorRefresh = journal.pivotCacheRefresh.has(cachePath)
+    const bounds = targetMeta?.pivotRanges.find(
+      (range) =>
+        range.startRow === oldBounds.startRow &&
+        range.startColumn === oldBounds.startColumn &&
+        range.endRow === oldBounds.endRow &&
+        range.endColumn === oldBounds.endColumn,
+    )
+    const pivot = targetMeta?.pivotTables.find((entry) => entry.path === pivotPath)
+    const previousRef = pivot?.outputRef
+    const newRef = `${columnLabel(location.startColumn)}${location.startRow + 1}:${columnLabel(location.endColumn)}${location.endRow + 1}`
+    const apply = () => {
+      recordPivotCacheRefresh(journal, cachePath)
+      recordPivotRefreshUpdate(journal, pivotPath, cachePath, targetSheetId, newRef, additionPayload)
+      state.pivotDefinitions.delete(pivotPath)
+      if (bounds) Object.assign(bounds, location)
+      if (pivot) pivot.outputRef = newRef
+    }
+    apply()
+    pushWorkbookUndo(runtime, {
+      undo: () => {
+        if (!priorRefresh) journal.pivotCacheRefresh.delete(cachePath)
+        if (priorUpdate) journal.pivotRefreshUpdates.set(pivotPath, priorUpdate)
+        else journal.pivotRefreshUpdates.delete(pivotPath)
+        if (priorDefinition) state.pivotDefinitions.set(pivotPath, priorDefinition)
+        if (bounds) Object.assign(bounds, oldBounds)
+        if (pivot && previousRef !== undefined) pivot.outputRef = previousRef
+      },
+      redo: apply,
+    })
+  } finally {
+    batch.dispose()
   }
-  recordPivotAdd(state.editJournal, additionPayload)
-  return name
 }
 
 export function pivotConfigToOpParts(
@@ -991,7 +612,7 @@ export function pivotConfigToOpParts(
           field: (v.calcName ?? '').trim(),
           agg: 'sum' as const,
           formula: v.formula.trim(),
-          ...(v.showDataAs !== undefined ? { showDataAs: v.showDataAs } : {}),
+          ...(v.showDataAs !== undefined ? { showDataAs: v.showDataAs, baseField: v.baseField, baseItem: v.baseItem } : {}),
         }
       }
       const label = fields[v.fieldIndex]?.label
@@ -999,7 +620,7 @@ export function pivotConfigToOpParts(
       return {
         field: label,
         agg: v.agg,
-        ...(v.showDataAs !== undefined ? { showDataAs: v.showDataAs } : {}),
+        ...(v.showDataAs !== undefined ? { showDataAs: v.showDataAs, baseField: v.baseField, baseItem: v.baseItem } : {}),
       }
     })
   } catch (error) {
@@ -1090,12 +711,12 @@ export function pivotColLineLabel(
   return parts.join(' ')
 }
 
-export function applyGrownPivotOutput(
+export function preparePivotOutput(
   target: UniverWorksheet,
   grown: PivotDefinition,
   data: readonly (readonly (number | null)[])[],
   oldBounds: { startRow: number; startColumn: number; endRow: number; endColumn: number },
-): string {
+) {
   const labelCols = Math.max(1, grown.rowFields.length)
   if (grown.firstDataRow !== 1 || grown.firstDataCol !== labelCols) {
     throw new Error(t('appPivotGrowUnsupported'))
@@ -1107,13 +728,14 @@ export function applyGrownPivotOutput(
   // avoid overwriting user content.
   const assertAreaEmpty = (row: number, column: number, rows: number, columns: number): void => {
     if (rows <= 0 || columns <= 0) return
-    const values = target.getRange(row, column, rows, columns).getValues() as (
+    const area = target.getRange(row, column, rows, columns)
+    const values = area.getValues() as (
       string | number | boolean | null | undefined
     )[][]
     if (
       values.some((line) =>
         line.some((value) => value !== null && value !== undefined && value !== ''),
-      )
+      ) || area.getFormulas().some(line => line.some(Boolean))
     ) {
       throw new Error(t('appPivotGrowConflict'))
     }
@@ -1192,14 +814,11 @@ export function applyGrownPivotOutput(
     const row = block[rowIndex] ?? []
     return Array.from({ length: totalColumns }, (_, colIndex) => row[colIndex] ?? null)
   })
-  target
-    .getRange(oldBounds.startRow, oldBounds.startColumn, totalRows, totalColumns)
-    .setValues(
-      padded as unknown as Parameters<ReturnType<UniverWorksheet['getRange']>['setValues']>[0],
-    )
-
-  return (
-    `${columnLabel(oldBounds.startColumn)}${oldBounds.startRow + 1}` +
-    `:${columnLabel(newEndColumn)}${newEndRow + 1}`
-  )
+  const outputRef = `${columnLabel(oldBounds.startColumn)}${oldBounds.startRow + 1}:${columnLabel(newEndColumn)}${newEndRow + 1}`
+  const range = target.getRange(oldBounds.startRow, oldBounds.startColumn, totalRows, totalColumns)
+  return {
+    outputRef,
+    range,
+    write: () => range.setValues(padded as unknown as Parameters<typeof range.setValues>[0]),
+  }
 }

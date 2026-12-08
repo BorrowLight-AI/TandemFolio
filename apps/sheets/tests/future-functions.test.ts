@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import JSZip from 'jszip'
 import { describe, expect, it } from 'vitest'
 
@@ -45,6 +46,13 @@ describe('withFutureFunctionMarkers', () => {
 })
 
 describe('future functions saved through the workbook gateway', () => {
+  it('marks nested workbook functions while keeping quoted sheet names and table headings intact', () => {
+    const formula = `INDEX(GROUPBY('Orders GROUPBY('!A2:A5,Table1[[Net GROUPBY(]],SUM),1,2)`
+    expect(withFutureFunctionMarkers(formula)).toBe(
+      `INDEX(_xlfn.GROUPBY('Orders GROUPBY('!A2:A5,Table1[[Net GROUPBY(]],SUM),1,2)`,
+    )
+  })
+
   it('writes Excel storage markers while preserving the editor formula shape', async () => {
     const mutation = await applyCellEditsToXlsx(await buildEditFixture(), [
       {

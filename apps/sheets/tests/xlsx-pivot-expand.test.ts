@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 /**
  * Tests for pivot layout growth: when source data gains new row/column items,
  * applyPivotLayoutExpansions() widens the pivotTableDefinition location ref
@@ -210,6 +211,58 @@ describe('applyPivotLayoutExpansions', () => {
       (await originalZip.file('xl/pivotCache/pivotCacheDefinition1.xml')!.async('string'))
     const parsed = parsePivotDefinition(updatedTable!, cacheXml)
     expect(parsed.fieldItems[0]?.map((item) => item.hidden)).toEqual([false, true])
+  })
+
+  it('saves hidden members on a page dimension following a self-closing value field', async () => {
+    const zip = await JSZip.loadAsync(await buildPivotFixture())
+    const pivotPath = 'xl/pivotTables/pivotTable1.xml'
+    const xml = await zip.file(pivotPath)!.async('string')
+    const pageField = '<pivotField axis="axisPage"><items count="2"><item x="0"/><item x="1"/></items></pivotField>'
+    zip.file(pivotPath, xml.replace(/<pivotField dataField="1" showAll="0"\/>(\s*<\/pivotFields>)/, () => pageField + '</pivotFields>'))
+    const plan = await planWithRefreshUpdate(await zip.generateAsync({ type: 'nodebuffer' }), [{
+      cachePath: 'xl/pivotCache/pivotCacheDefinition1.xml', worksheetPath: 'xl/worksheets/sheet1.xml',
+      pivotPath, newOutputRef: 'F1:G4', memberHiddenItems: [{ field: 2, hiddenItems: [0] }],
+    }])
+    expect(plan.replaced.get(pivotPath)).toContain(pageField.replace('<item x="0"/>', '<item x="0" h="1"/>'))
+  })
+
+  it.each(['row', 'col'] as const)('reopens the visible %s axis and its grand total after filtering', async (axis) => {
+    const pivotPath = 'xl/pivotTables/pivotTable1.xml'
+    const cachePath = 'xl/pivotCache/pivotCacheDefinition1.xml'
+    const zip = await JSZip.loadAsync(await buildPivotFixture())
+    let xml = await zip.file(pivotPath)!.async('string')
+    if (axis === 'col') {
+      xml = xml.replace('axisRow', 'axisCol').replace(/<colItems\b[^>]*>.*?<\/colItems>/, '')
+        .replaceAll('rowFields', 'colFields').replaceAll('rowItems', 'colItems').replace('F1:G4', 'F1:H3')
+      zip.file(pivotPath, xml)
+    }
+    const cache = await zip.file(cachePath)!.async('string')
+    const definition = parsePivotDefinition(xml, cache)
+    const filteredAxis = axis === 'row' ? 'rowLines' : 'colLines'
+    const otherAxis = axis === 'row' ? 'colLines' : 'rowLines'
+    const visible = definition[filteredAxis].slice(1)
+    const update = { cachePath, pivotPath, sheetName: 'Data', newOutputRef: 'F1:G3',
+      memberHiddenItems: [{ field: 0, hiddenItems: [0] }], [filteredAxis]: visible }
+    const plan = await planWithRefreshUpdate(await zip.generateAsync({ type: 'nodebuffer' }), [update])
+    const saved = parsePivotDefinition(plan.replaced.get(pivotPath)!, cache)
+    expect(saved[filteredAxis]).toEqual(visible)
+    expect(saved[otherAxis]).toEqual(definition[otherAxis])
+    expect(saved.outputRef).toBe('F1:G3')
+  })
+
+  it('checks each cell in the growth band, including a formula without a cached value', async () => {
+    const zip = await JSZip.loadAsync(await buildPivotFixture())
+    const sheetPath = 'xl/worksheets/sheet1.xml'
+    const xml = await zip.file(sheetPath)!.async('string')
+    const update = { cachePath: 'xl/pivotCache/pivotCacheDefinition1.xml', sheetName: 'Data', newOutputRef: 'F1:G5' }
+    const withRow = (cells: string) => {
+      zip.file(sheetPath, xml.replace('</sheetData>', `<row r="5">${cells}</row></sheetData>`))
+      return zip.generateAsync({ type: 'nodebuffer' })
+    }
+    const empty = await withRow('<c r="F5" s="0"/><c r="G5" s="0"/><c r="H5"><v>1</v></c>')
+    await expect(planWithRefreshUpdate(empty, [update])).resolves.toBeDefined()
+    const formula = await withRow('<c r="F5" s="0"/><c r="G5"><f>SUM(A1:A3)</f></c>')
+    await expect(planWithRefreshUpdate(formula, [update])).rejects.toThrow(/conflicts/)
   })
 
   it('expands the location ref when new area is larger (one new row)', async () => {

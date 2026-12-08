@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 /* Per-app accent (excel-green family) + sheets-only tokens.
  * Shared chrome tokens come from @genoffice/ui/tokens.css. */
 :root {
@@ -2161,6 +2162,11 @@ textarea:focus {
   width: 560px;
 }
 
+/* Combo mode: two extra columns (series type, secondary axis). */
+.select-data-dialog.combo {
+  width: 720px;
+}
+
 .select-data-rows {
   display: flex;
   max-height: 300px;
@@ -2174,6 +2180,10 @@ textarea:focus {
   align-items: center;
   grid-template-columns: 1.1fr 1.4fr 1.4fr auto;
   gap: 6px;
+}
+
+.select-data-row.combo {
+  grid-template-columns: 1fr 1.15fr 1.15fr 0.75fr auto auto;
 }
 
 .select-data-head {
@@ -2203,6 +2213,31 @@ textarea:focus {
 .select-data-row input::placeholder {
   color: var(--text-muted);
   opacity: 0.7;
+}
+
+.select-data-row select {
+  min-width: 0;
+  height: 26px;
+  padding: 0 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-small);
+  font-size: 12px;
+  color: var(--text);
+  background: var(--surface);
+}
+
+.select-data-row select:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.select-data-row input[type='checkbox'] {
+  justify-self: center;
+  height: auto;
+  padding: 0;
+  border: none;
+  background: transparent;
+  accent-color: var(--accent);
 }
 
 .select-data-row > span:last-child {
@@ -3152,6 +3187,7 @@ textarea:focus {
   right: 18px;
   display: flex;
   flex-direction: column;
+  align-items: flex-end;
   gap: 10px;
   z-index: 60;
   max-height: calc(100vh - 260px);
@@ -3159,6 +3195,7 @@ textarea:focus {
 }
 
 .slicer-panel {
+  flex: none;
   width: 190px;
   border: 1px solid var(--border-strong);
   border-radius: 8px;
@@ -3177,6 +3214,15 @@ textarea:focus {
   font-size: 12.5px;
   font-weight: 600;
 }
+
+.report-connections { padding: 5px 8px; font-size: 12px; border-top: 1px solid var(--border-strong); }
+.report-connections summary { cursor: pointer; }
+.report-connections label { display: flex; align-items: center; gap: 5px; padding-top: 4px; overflow-wrap: anywhere; }
+
+.cached-olap { font-size: 12px; }
+.cached-olap p { margin: 8px 8px 0; }
+.cached-olap .slicer-members { margin: 0; list-style: none; overflow-wrap: anywhere; }
+.cached-olap nav { display: flex; align-items: center; justify-content: space-between; padding: 4px 8px; }
 
 .slicer-title {
   flex: 1;
@@ -3241,9 +3287,17 @@ textarea:focus {
 }
 
 .timeline-range {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   padding: 6px 10px 0;
   color: var(--sheets-member-ink);
   font-size: 12px;
+}
+
+.timeline-pages {
+  display: inline-flex;
+  gap: 2px;
 }
 
 .timeline-months {
@@ -3489,3 +3543,58 @@ textarea:focus {
   z-index: 10000;
   background: transparent;
 }
+
+.xlsx-opening-preview {
+  max-width: min(90vw, 48rem);
+  max-height: 75vh;
+  overflow: auto;
+  padding: 1.25rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+  background: var(--surface);
+}
+.xlsx-opening-preview::backdrop { background: rgb(0 0 0 / 20%); }
+.xlsx-opening-preview h2 { margin: 0 0 12px; font-size: 1rem; overflow-wrap: anywhere; }
+.xlsx-opening-preview table { border-collapse: collapse; font-size: 13px; }
+.xlsx-opening-preview caption { padding-bottom: 6px; text-align: start; }
+.xlsx-opening-preview th, .xlsx-opening-preview td {
+  max-width: 12rem;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.xlsx-opening-preview th { background: var(--surface-subtle); }
+
+.xlsx-comments-pane {
+  position: absolute;
+  z-index: 16;
+  inset-block: 156px 32px;
+  inset-inline-end: 0;
+  width: min(330px, 80vw);
+  box-sizing: border-box;
+  overflow-y: auto;
+  padding: 14px;
+  background: var(--surface);
+  color: var(--text);
+  border-inline-start: 1px solid var(--border);
+}
+.xlsx-comments-pane header, .xlsx-comments-pane footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.xlsx-comments-pane h2 { font-size: 16px; margin: 0; }
+.xlsx-comments-pane article, .xlsx-comments-pane section { margin-block-start: 12px; padding-block: 10px; border-top: 1px solid var(--border); }
+.xlsx-comments-pane textarea { display: block; box-sizing: border-box; width: 100%; margin-block: 6px; resize: vertical; color: inherit; background: var(--surface); }
+.xlsx-comments-pane button { cursor: pointer; color: inherit; }
+.xlsx-comments-pane footer { justify-content: flex-start; margin-block-start: 10px; }
+.xlsx-comment-message { padding-block: 8px; }
+.xlsx-comment-message p { white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0; }
+.xlsx-comment-message time { font-size: 11px; color: var(--text-muted); }
+
+.xlsx-note-picture-pane img { display: block; max-width: 100%; max-height: 260px; object-fit: contain; }
+.xlsx-cell-image { width: 100%; height: 100%; background: var(--xlsx-cell-background, white); pointer-events: none; }
+.xlsx-cell-image img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.xlsx-note-picture-pane input { display: block; max-width: 100%; margin-block: 8px; }
+.xlsx-spelling-finding { display: block; width: 100%; padding: 5px 8px; text-align: start; }
+.xlsx-spelling-finding[aria-pressed="true"] { background: var(--surface-subtle); font-weight: 600; }
+.xlsx-spelling-pane section { display: flex; flex-wrap: wrap; gap: 6px; }

@@ -1,3 +1,8 @@
+import { showDataAsNeedsBaseField, showDataAsNeedsBaseItem } from '../../domain/pivot-value-modes'
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
+import { applyChartStateEdit, chartSupportsSeriesReplace, usesComboSeries } from '../../domain/chart-visual'
+import { isCategoryComboPlot } from '../../domain/chart-plots'
+import { readTimelinePeriod, type TimelineLevel, type TimelineRange } from '../../domain/pivot-timeline'
 import { validateJsonSchemaValue } from '@tandemfolio/operation-contract'
 import {
   BooleanNumber,
@@ -28,6 +33,7 @@ import type {
 } from '../../domain/workbook-dsl'
 import type { WorkbookChartEdit, WorkbookVisualObject } from '../../shared/desktop-api'
 import { CELL_STYLE_PRESETS } from '../app-constants'
+import { ignoreSpelling, learnSpelling, setSpellingEnabled } from '../spellcheck-pref'
 import { applyWorkbookColumnWidthCopy } from '../column-width-copy'
 import {
   clearWorkbookConditionalFormats,
@@ -73,6 +79,12 @@ import {
   setWorkbookFilterValues,
   type WorkbookCustomFilterCondition,
 } from '../filter-actions'
+import { pictureForNote, pictureInfo, setNotePicture } from '../note-pictures'
+import { cellPicture, cellPictureFromFile, setCellPicture } from '../cell-pictures'
+import type { FileTableDesignInput } from '../data-tools-actions'
+import { xlsxTableStyles } from '../../shared/table-styles'
+import { stagedImageMediaType } from '../image-data'
+import { changeWorksheetComment, isThreadNote, readWorksheetComment, type CommentChange } from '../threaded-comments'
 import { journalSize, recordNoteChange, type HeaderFooterParts } from '../edit-journal'
 import { applyWorkbookFormulaView } from '../formula-view'
 import { quadraticFormulaError } from '../formula-cost'
@@ -130,6 +142,7 @@ import {
 } from '../univer-sync'
 import { applyWorkbookTableAdd } from '../workbook-ops'
 import { structuralDeleteFormulaError } from '../structural-delete-guard'
+import { listWorksheetFormulas } from '../formula-list'
 import { applyWorkbookStructureProtection } from '../workbook-protection'
 import { applyWorkbookProtectedRanges } from '../protected-range-actions'
 import {
@@ -162,6 +175,7 @@ type XlsxTableMutation =
 
 export interface XlsxOperationServices {
   readonly runtime: () => UniverRuntime | null
+  readonly loadCell?: (worksheet: UniverWorksheet, address: string) => Promise<void>
   readonly state?: () =>
     | (Pick<LazyWorkbookState, 'editJournal' | 'hyperlinkTargets' | 'sheetProtections'> &
         Partial<
@@ -203,7 +217,11 @@ export interface XlsxOperationServices {
     readonly data: ArrayBuffer
   }) =>
     | { readonly importedSheets: number; readonly files: number; readonly sheetNames: string[] }
-    | Promise<{ readonly importedSheets: number; readonly files: number; readonly sheetNames: string[] }>
+    | Promise<{
+        readonly importedSheets: number
+        readonly files: number
+        readonly sheetNames: string[]
+      }>
   readonly createSubtotals?: (input: {
     readonly sheetId: string
     readonly range: string
@@ -217,10 +235,12 @@ export interface XlsxOperationServices {
     readonly sources: readonly { readonly sheetId: string; readonly range: string }[]
     readonly aggregation: 'sum' | 'count' | 'average' | 'max' | 'min'
     readonly leftLabels: boolean
-  }) => { readonly rows: number; readonly columns: number } | Promise<{
-    readonly rows: number
-    readonly columns: number
-  }>
+  }) =>
+    | { readonly rows: number; readonly columns: number }
+    | Promise<{
+        readonly rows: number
+        readonly columns: number
+      }>
   readonly readSourceFormulaText?: (input: {
     readonly sheetId: string
     readonly range: {
@@ -253,6 +273,17 @@ export interface XlsxOperationServices {
     readonly pageFields?: readonly string[]
     readonly values: AddPivotOperation['values']
   }) => void | Promise<void>
+  readonly setTableDesign?: (sheet: string, table: string, edit: FileTableDesignInput) => Promise<{table: string; range: string; changed: boolean}>
+  readonly setTableStyle?: (sheet: string, table: string, style: string) => void
+  readonly setPivotTimeline?: (input: {
+    pivotId: string
+    field: string
+    enabled: boolean
+    connectedPivotIds?: readonly string[]
+    range?: TimelineRange | null
+    level?: TimelineLevel
+  }) => void
+  readonly setPivotSlicer?: (input: { pivotId: string; field: string; enabled: boolean; connectedPivotIds?: readonly string[] }) => void
   readonly setPivotMemberFilter?: (input: {
     readonly pivotId: string
     readonly field: string
@@ -340,39 +371,21 @@ for (const descriptor of xlsxOperationCatalog.operations) {
   }
 }
 
-function isArrayBuffer(value: unknown): value is ArrayBuffer {
-  return Object.prototype.toString.call(value) === '[object ArrayBuffer]'
+function commentTarget(args: Record<string, unknown>, services: XlsxOperationServices) {
+  const runtime = services.runtime()
+  const address = normalizeXlsxCellRange(args.address as string)
+  const worksheet = runtime?.univerAPI.getActiveWorkbook()?.getSheets().find(sheet => sheet.getSheetName() === args.sheet)
+  if (!runtime || !worksheet || !address || address.includes(':')) throw new Error('Choose an existing worksheet and one valid Excel cell.')
+  return { runtime, worksheet, address }
 }
 
-function stagedImageMediaType(
-  name: string,
-  data: ArrayBuffer,
-): 'image/png' | 'image/jpeg' | 'image/gif' | null {
-  const bytes = new Uint8Array(data)
-  if (
-    name.toLowerCase().endsWith('.png') &&
-    bytes.length >= 8 &&
-    [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((value, index) => bytes[index] === value)
-  ) {
-    return 'image/png'
-  }
-  if (
-    /\.jpe?g$/i.test(name) &&
-    bytes.length >= 3 &&
-    bytes[0] === 0xff &&
-    bytes[1] === 0xd8 &&
-    bytes[2] === 0xff
-  ) {
-    return 'image/jpeg'
-  }
-  if (
-    name.toLowerCase().endsWith('.gif') &&
-    bytes.length >= 6 &&
-    /^GIF8[79]a$/.test(String.fromCharCode(...bytes.subarray(0, 6)))
-  ) {
-    return 'image/gif'
-  }
-  return null
+function editComment(args: Record<string, unknown>, services: XlsxOperationServices, change: CommentChange) {
+  const { runtime, worksheet, address } = commentTarget(args, services)
+  return { ok: true as const, output: changeWorksheetComment(runtime, worksheet, address, change) }
+}
+
+function isArrayBuffer(value: unknown): value is ArrayBuffer {
+  return Object.prototype.toString.call(value) === '[object ArrayBuffer]'
 }
 
 type XlsxCellScalar = string | number | boolean | null
@@ -754,6 +767,8 @@ type XlsxPivotValueArgument = {
   readonly field: string
   readonly aggregation: AddPivotOperation['values'][number]['agg']
   readonly numberFormat: string | null
+  readonly baseField?: string
+  readonly baseItem?: string
   readonly showAs: AddPivotOperation['values'][number]['showDataAs'] | null
 }
 
@@ -821,6 +836,22 @@ function normalizeXlsxPivotLayout(
       message: `${operationId} values fields cannot also be dimensions.`,
     }
   }
+  for (const value of values) {
+    const needsField = value.showAs != null && showDataAsNeedsBaseField(value.showAs)
+    const needsItem = value.showAs != null && showDataAsNeedsBaseItem(value.showAs)
+    if (
+      needsField !== (value.baseField !== undefined) ||
+      (value.baseField !== undefined &&
+        ![...rowFields, ...columnFields].includes(value.baseField)) ||
+      needsItem !== (value.baseItem !== undefined)
+    ) {
+      return {
+        ok: false,
+        error: 'invalid_arguments',
+        message: `${operationId} requires the base field and item for the selected value display mode.`,
+      }
+    }
+  }
   if (columnFields.length > 0 && values.length !== 1) {
     return {
       ok: false,
@@ -850,6 +881,8 @@ function xlsxPivotValues(values: readonly XlsxPivotValueArgument[]): AddPivotOpe
     agg: value.aggregation,
     ...(value.numberFormat === null ? {} : { numFmt: value.numberFormat }),
     ...(value.showAs === null ? {} : { showDataAs: value.showAs }),
+    ...(value.baseField === undefined ? {} : { baseField: value.baseField }),
+    ...(value.baseItem === undefined ? {} : { baseItem: value.baseItem }),
   }))
 }
 
@@ -1312,7 +1345,8 @@ const handlers = {
       return {
         ok: false,
         error: 'invalid_arguments',
-        message: 'xlsx.cell.set_formula requires one valid cell and a 1..8,192 character formula beginning with "=".',
+        message:
+          'xlsx.cell.set_formula requires one valid cell and a 1..8,192 character formula beginning with "=".',
       }
     }
     const state = services.state?.()
@@ -1494,6 +1528,75 @@ const handlers = {
     })
     return { ok: true, output: { pivotId, targetCell } }
   },
+  'xlsx.pivot.read_olap_slicer': (args, services) => {
+    const { slicerName, list = 'members', offset = 0, limit = 32 } = args as {
+      slicerName: string; list?: 'members' | 'selections'; offset?: number; limit?: number
+    }
+    const cache = services.state?.()?.file?.slicers?.find(control => control.name === slicerName)?.olap
+    if (!cache) return { ok: false, error: 'invalid_arguments', message: 'Choose an imported OLAP slicer with a locally cached view.' }
+    const entries = cache[list]
+    const items = entries.slice(offset, offset + limit)
+    const end = offset + items.length
+    return { ok: true, output: {
+      slicerName, list, level: cache.level, levelName: cache.levelName, levelCaption: cache.levelCaption,
+      totalMembers: cache.totalMembers, count: entries.length, items, nextOffset: end < entries.length ? end : null,
+    } }
+  },
+  'xlsx.pivot.set_slicer': (arguments_, services) => {
+    const connected = arguments_.connectedPivotIds as string[] | undefined
+    const input = {
+      pivotId: arguments_.pivotId as string,
+      field: arguments_.field as string,
+      enabled: arguments_.enabled as boolean,
+      ...(connected && { connectedPivotIds: connected }),
+    }
+    if (!/^xl\/pivotTables\/[A-Za-z0-9._-]+\.xml$/.test(input.pivotId) ||
+        (connected && (!input.enabled || new Set(connected).size !== connected.length))) {
+      return {
+        ok: false,
+        error: 'invalid_arguments',
+        message: 'Use published, distinct report ids on an enabled slicer.',
+      }
+    }
+    if (!services.setPivotSlicer) throw new Error('The mounted XLSX slicer service is unavailable.')
+    services.setPivotSlicer(input)
+    return { ok: true, output: input }
+  },
+  'xlsx.pivot.set_timeline': (args, services) => {
+    const { pivotId, field, enabled, level, startMonth, endMonth, startPeriod, endPeriod, connectedPivotIds } = args as {
+      pivotId: string
+      field: string
+      enabled: boolean
+      startMonth?: string
+      endMonth?: string
+      level?: TimelineLevel
+      startPeriod?: string
+      endPeriod?: string
+      connectedPivotIds?: string[]
+    }
+    const invalid = { ok: false, error: 'invalid_arguments', message:
+      'Supply an ordered pair of periods in the selected level on an enabled timeline.' } as const
+    if (!/^xl\/pivotTables\/[A-Za-z0-9._-]+\.xml$/.test(pivotId) ||
+      (startMonth === undefined) !== (endMonth === undefined) ||
+      (startPeriod === undefined) !== (endPeriod === undefined) ||
+      (startMonth !== undefined && (startPeriod !== undefined || (level && level !== 'month'))) ||
+      (connectedPivotIds && new Set(connectedPivotIds).size !== connectedPivotIds.length) ||
+      (!enabled && (level || startMonth || startPeriod || connectedPivotIds))) return invalid
+    let range: TimelineRange | null | undefined = level || connectedPivotIds ? undefined : null
+    if (startMonth && endMonth) {
+      const monthKey = (value: string) => Number(value.slice(0, 4)) * 12 + Number(value.slice(5)) - 1
+      if (!readTimelinePeriod('month', startMonth) || !readTimelinePeriod('month', endMonth) || startMonth > endMonth) return invalid
+      range = { start: monthKey(startMonth), end: monthKey(endMonth) }
+    } else if (startPeriod && endPeriod) {
+      const first = readTimelinePeriod(level ?? 'month', startPeriod), last = readTimelinePeriod(level ?? 'month', endPeriod)
+      if (!first || !last || first.start > last.start) return invalid
+      range = { start: first.start, end: last.end }
+    }
+    if (!services.setPivotTimeline)
+      throw new Error('The mounted XLSX timeline service is unavailable.')
+    services.setPivotTimeline({ pivotId, field, enabled, ...(connectedPivotIds && { connectedPivotIds }), ...(level ? { level } : {}), ...(range === undefined ? {} : { range }) })
+    return { ok: true, output: args }
+  },
   'xlsx.pivot.set_member_filter': async (arguments_, services) => {
     const pivotId = arguments_.pivotId as string
     const field = arguments_.field as string
@@ -1575,6 +1678,7 @@ const handlers = {
     }
     const keys = [
       'title',
+      'series',
       'type',
       'legend',
       'dataLabels',
@@ -1598,8 +1702,24 @@ const handlers = {
       }
     }
     const visual = xlsxChartVisual(services, chartId)
+    const series = arguments_.series as WorkbookChartEdit['series']
+    if (series) {
+      const journal = xlsxOperationState(services).editJournal
+      const pending = visual.chartPath ? journal.chartEdits.get(visual.chartPath) : undefined
+      const count = pending?.seriesSet?.length ?? visual.chart.series.length
+      if (new Set(series.map(entry => entry.index)).size !== series.length || series.some(entry =>
+        entry.index >= count ||
+        (entry.name === undefined && entry.values === undefined && entry.categories === undefined) ||
+        (entry.valuesRef !== undefined && entry.values === undefined) ||
+        (entry.categoriesRef !== undefined && entry.categories === undefined)
+      )) {
+        return { ok: false, error: 'invalid_arguments',
+          message: 'Each series patch needs a distinct existing index and a name or data. References require their cached values.' }
+      }
+    }
     if (!services.editChart) throw new Error('xlsx.chart.update is unavailable in this renderer.')
     const edit: Omit<WorkbookChartEdit, 'chartPath'> = {
+      ...(series === undefined ? {} : { series }),
       ...(arguments_.title === undefined ? {} : { title: arguments_.title as string }),
       ...(arguments_.type === undefined
         ? {}
@@ -1754,6 +1874,14 @@ const handlers = {
       }
     }
     const visual = xlsxChartVisual(services, chartId)
+    const journal = xlsxOperationState(services).editJournal
+    const current = applyChartStateEdit(visual.chart, visual.chartPath ? journal.chartEdits.get(visual.chartPath) : undefined)
+    const tagged = series.some(entry => entry.plot !== undefined || entry.secondaryAxis !== undefined)
+    const categoryPlots = current.chartTypes.every(isCategoryComboPlot)
+    if (!chartSupportsSeriesReplace(current.chartTypes) ||
+      (tagged && !categoryPlots) || ((tagged || usesComboSeries(current)) && series.some(entry => !entry.plot))) {
+      return {ok:false,error:'invalid_arguments',message:'Select Data on a column, area or line combination requires a plot family for every series. Other supported families accept untagged series only.'}
+    }
     if (!services.editChart)
       throw new Error('xlsx.chart.set_series is unavailable in this renderer.')
     await services.editChart(visual.chartPath ?? visual.id, { seriesSet: series })
@@ -2024,6 +2152,55 @@ const handlers = {
     })
     return { ok: true, output: { sheet, range, labels, ...result } }
   },
+  'xlsx.comment.read': (args, services) => {
+    const { worksheet, address } = commentTarget(args, services)
+    return { ok: true, output: readWorksheetComment(worksheet, address, args.offset as number | undefined, args.limit as number | undefined) }
+  },
+  'xlsx.comment.add': (args, services) => editComment(args, services, { kind: 'add', text: args.text as string, author: args.author as string | undefined }),
+  'xlsx.comment.reply': (args, services) => editComment(args, services, { kind: 'reply', text: args.text as string, author: args.author as string | undefined }),
+  'xlsx.comment.edit': (args, services) => editComment(args, services, { kind: 'edit', messageId: args.messageId as string, text: args.text as string }),
+  'xlsx.comment.set_resolved': (args, services) => editComment(args, services, { kind: 'set_resolved', resolved: args.resolved as boolean }),
+  'xlsx.comment.remove': (args, services) => editComment(args, services, { kind: 'remove' }),
+  'xlsx.note.read_picture': (args, services) => {
+    const { worksheet, address } = commentTarget(args, services)
+    return { ok: true, output: pictureInfo(worksheet, address) }
+  },
+  'xlsx.note.set_picture': () => { throw new Error('xlsx.note.set_picture requires Broker staging.') },
+  'xlsx.cell.read_picture': async (args, services) => {
+    const { worksheet, address } = commentTarget(args, services)
+    await services.loadCell?.(worksheet, address)
+    const range = worksheet.getRange(address)
+    const picture = cellPicture(worksheet.getSheet().getCellRaw(range.getRow(), range.getColumn()))
+    return { ok: true, output: { sheet: worksheet.getSheetName(), address,
+      picture: picture ? { ...(picture.name === undefined ? {} : { name: picture.name }), mediaType: picture.mediaType } : null } }
+  },
+  'xlsx.cell.set_picture': () => { throw new Error('xlsx.cell.set_picture requires Broker staging.') },
+  'xlsx.cell.set_picture_staged': async (args, services) => {
+    const { runtime, worksheet, address } = commentTarget(args, services)
+    const journal = services.state?.()?.editJournal
+    if (!isArrayBuffer(args.data) || args.size !== args.data.byteLength) throw new Error('Invalid staged cell image.')
+    const picture = await cellPictureFromFile(args.name as string, args.data)
+    await services.loadCell?.(worksheet, address)
+    if (journal !== services.state?.()?.editJournal) throw new Error('The open workbook changed during image loading.')
+    return { ok: true, output: setCellPicture(runtime, worksheet, address, picture) }
+  },
+  'xlsx.cell.remove_picture': async (args, services) => {
+    const { runtime, worksheet, address } = commentTarget(args, services)
+    await services.loadCell?.(worksheet, address)
+    return { ok: true, output: setCellPicture(runtime, worksheet, address, null) }
+  },
+  'xlsx.note.set_picture_staged': async (args, services) => {
+    const { runtime, worksheet, address } = commentTarget(args, services)
+    const journal = services.state?.()?.editJournal
+    if (!isArrayBuffer(args.data) || args.size !== args.data.byteLength) throw new Error('Invalid staged note image.')
+    const picture = await pictureForNote(args.name as string, args.data)
+    if (journal !== services.state?.()?.editJournal) throw new Error('The open workbook changed during image loading.')
+    return { ok: true, output: setNotePicture(runtime, worksheet, address, picture) }
+  },
+  'xlsx.note.remove_picture': (args, services) => {
+    const { runtime, worksheet, address } = commentTarget(args, services)
+    return { ok: true, output: setNotePicture(runtime, worksheet, address, null) }
+  },
   'xlsx.note.set': async (arguments_, services) => {
     const sheet = arguments_.sheet as string
     const address = normalizeXlsxCellRange(arguments_.address as string)
@@ -2039,6 +2216,7 @@ const handlers = {
     const workbook = xlsxWorkbook(runtime)
     const worksheet = xlsxWorksheet(runtime, sheet)
     const position = parseAddress(address)
+    if (isThreadNote(worksheet.getRange(address).getNote?.())) throw new Error('Use a threaded comment operation for this cell.')
     worksheet.getRange(address).activate()
     const changed = await runtime!.univerAPI.executeCommand('sheet.command.update-note', {
       unitId: workbook.getId(),
@@ -2075,6 +2253,7 @@ const handlers = {
     const workbook = xlsxWorkbook(runtime)
     const worksheet = xlsxWorksheet(runtime, sheet)
     const position = parseAddress(address)
+    if (isThreadNote(worksheet.getRange(address).getNote?.())) throw new Error('Use a threaded comment operation for this cell.')
     worksheet.getRange(address).activate()
     const changed = await runtime!.univerAPI.executeCommand('sheet.command.delete-note', {
       unitId: workbook.getId(),
@@ -2109,10 +2288,10 @@ const handlers = {
         { file: state.file, editJournal: state.editJournal },
         workbook,
         {
-        op: 'delete_cols',
-        sheetId: xlsxWorksheet(services.runtime(), sheet).getSheetId(),
-        column: location.normalized,
-        count,
+          op: 'delete_cols',
+          sheetId: xlsxWorksheet(services.runtime(), sheet).getSheetId(),
+          column: location.normalized,
+          count,
         },
       )
       if (failure) return { ok: false, error: 'execution_failed', message: failure }
@@ -2250,6 +2429,57 @@ const handlers = {
         count,
       },
     }
+  },
+  'xlsx.spelling.set_enabled': (args) => ({ ok: true, output: setSpellingEnabled(args.enabled as boolean) }),
+  'xlsx.spelling.learn': (args) => ({ ok: true, output: learnSpelling(args.word as string) }),
+  'xlsx.spelling.ignore': (args, services) => ({
+    ok: true, output: ignoreSpelling(xlsxWorkbook(services.runtime()), args.word as string, args.scope as 'cell' | 'workbook',
+      args.sheet as string | undefined, args.address as string | undefined),
+  }),
+  'xlsx.spelling.suggest': async (args) => {
+    const { spellingSuggestions } = await import('../spell-check')
+    return { ok: true, output: { suggestions: spellingSuggestions(args.word as string) } }
+  },
+  'xlsx.spelling.replace_all': async (args, services) => {
+    const { replaceAllWorkbookSpelling } = await import('../spell-check')
+    const runtime = services.runtime()
+    if (!runtime) throw new Error('Open an XLSX workbook first.')
+    return { ok: true, output: replaceAllWorkbookSpelling(runtime, xlsxOperationState(services),
+      args.word as string, args.replacement as string, args.sheet as string | undefined) }
+  },
+  'xlsx.spelling.replace': async (args, services) => {
+    const { replaceWorkbookSpelling } = await import('../spell-check')
+    const runtime = services.runtime()
+    if (!runtime) throw new Error('Open an XLSX workbook first.')
+    const state = xlsxOperationState(services)
+    const worksheet = xlsxWorkbook(runtime).getSheetByName(args.sheet as string)
+    if (!worksheet) throw new Error('Unknown worksheet.')
+    const address = (args.address as string).toUpperCase()
+    await services.loadCell?.(worksheet, address)
+    if (state.editJournal !== services.state?.()?.editJournal) throw new Error('The open workbook changed.')
+    return { ok: true, output: replaceWorkbookSpelling(runtime, state, worksheet,
+      address, args.word as string, args.replacement as string) }
+  },
+  'xlsx.spelling.check': async (args, services) => {
+    const { checkWorkbookSpelling } = await import('../spell-check')
+    const workbook = services.runtime()?.univerAPI.getActiveWorkbook()
+    if (!workbook) throw new Error('Open an XLSX workbook first.')
+    return { ok: true, output: checkWorkbookSpelling(workbook, xlsxOperationState(services), args) }
+  },
+  'xlsx.formula.list': async (args, services) => {
+    const name = args.sheet as string
+    const after = args.after as string | undefined
+    const cursor = after && parseAddress(after)
+    const worksheet = xlsxWorkbook(services.runtime()).getSheets().find(sheet => sheet.getSheetName() === name)
+    if (!worksheet || (cursor && (cursor.row >= 1_048_576 || cursor.column >= 16_384))) {
+      return { ok: false, error: 'invalid_arguments', message: 'Choose an existing worksheet and a valid Excel cell address.' }
+    }
+    const state = services.state?.()
+    const output = await listWorksheetFormulas(worksheet,
+      state?.file ? { file: state.file, editJournal: state.editJournal } : undefined,
+      after, (args.limit as number | undefined) ?? 32)
+    if (state?.editJournal !== services.state?.()?.editJournal) throw new Error('The open workbook changed during the read.')
+    return { ok: true, output }
   },
   'xlsx.formula.insert_aggregate': (arguments_, services) => {
     const sheet = arguments_.sheet as string
@@ -2393,10 +2623,7 @@ const handlers = {
     const bounds = parseRange(range)
     const expectedRows = bounds.endRow - bounds.startRow + 1
     const expectedColumns = bounds.endColumn - bounds.startColumn + 1
-    if (
-      values.length !== expectedRows ||
-      values.some((row) => row.length !== expectedColumns)
-    ) {
+    if (values.length !== expectedRows || values.some((row) => row.length !== expectedColumns)) {
       return {
         ok: false,
         error: 'invalid_arguments',
@@ -2489,7 +2716,9 @@ const handlers = {
     const worksheet = xlsxWorksheet(services.runtime(), sheet)
     const range = worksheet.getRange(address)
     if (!xlsxRangeDataAvailable(xlsxStreamingState(services), worksheet, range)) {
-      throw new Error('xlsx.range.insert_subtotals requires the complete source range to be loaded.')
+      throw new Error(
+        'xlsx.range.insert_subtotals requires the complete source range to be loaded.',
+      )
     }
     if (!services.createSubtotals) {
       throw new Error('xlsx.range.insert_subtotals is unavailable in this renderer.')
@@ -3158,8 +3387,7 @@ const handlers = {
       return {
         ok: false,
         error: 'invalid_arguments',
-        message:
-          'xlsx.conditional_format.clear requires a range only when scope is range.',
+        message: 'xlsx.conditional_format.clear requires a range only when scope is range.',
       }
     }
     if (scope === 'range') {
@@ -4117,7 +4345,28 @@ const handlers = {
       output: { sheet, address: normalizedAddress, removed: true },
     }
   },
-  'xlsx.table.add': (arguments_, services) => {
+  'xlsx.table.list_styles': (args, services) => {
+    const state = xlsxOperationState(services)
+    const styles = [
+      ...(args.source === 'builtin' ? [] : (state.file?.customTableStyles ?? []).map(({ name }) => ({ name, source: 'workbook' }))),
+      ...(args.source === 'workbook' ? [] : xlsxTableStyles.map(name => ({ name, source: 'builtin' }))),
+    ]
+    const start = (args.offset as number | undefined) ?? 0
+    const end = start + ((args.limit as number | undefined) ?? 50)
+    return { ok: true, output: { styles: styles.slice(start, end), nextOffset: end < styles.length ? end : null } }
+  },
+  'xlsx.table.set_design': async (args, services) => {
+    const { sheet, table, ...edit } = args
+    if (!services.setTableDesign) throw new Error('The mounted Excel table service is unavailable.')
+    return { ok: true, output: await services.setTableDesign(String(sheet), String(table), edit) }
+  },
+  'xlsx.table.set_style': (arguments_, services) => {
+    const { sheet, table, style } = arguments_ as { sheet: string; table: string; style: string }
+    if (!services.setTableStyle) throw new Error('The mounted XLSX table service is unavailable.')
+    services.setTableStyle(sheet, table, style)
+    return { ok: true, output: { sheet, table, style } }
+  },
+  'xlsx.table.add': async (arguments_, services) => {
     const sheet = arguments_.sheet as string
     const address = arguments_.range as string
     const normalizedAddress = address.toUpperCase()
@@ -4127,7 +4376,7 @@ const handlers = {
     const state = xlsxOperationState(services)
     const worksheet = xlsxWorksheet(runtime, sheet)
     const tableIndex = state.editJournal.tableAdds.length
-    applyWorkbookTableAdd(runtime, state, {
+    await applyWorkbookTableAdd(runtime, state, {
       op: 'add_table',
       sheetId: worksheet.getSheetId(),
       range: normalizedAddress,
@@ -4733,11 +4982,16 @@ const handlers = {
   'xlsx.sheet.set_page_breaks': (arguments_, services) => {
     const sheet = arguments_.sheet as string
     const rows = [...new Set(arguments_.rows as number[])].sort((a, b) => a - b)
-    const columns = [...new Set((arguments_.columns as string[]).map((label) => label.toUpperCase()))]
+    const columns = [
+      ...new Set((arguments_.columns as string[]).map((label) => label.toUpperCase())),
+    ]
       .map((label) => ({ label, index: columnIndex(label) }))
       .filter(({ index }) => index <= 16_383)
       .sort((a, b) => a.index - b.index)
-    if (columns.length !== new Set((arguments_.columns as string[]).map((label) => label.toUpperCase())).size) {
+    if (
+      columns.length !==
+      new Set((arguments_.columns as string[]).map((label) => label.toUpperCase())).size
+    ) {
       return {
         ok: false,
         error: 'invalid_arguments',
@@ -4864,10 +5118,10 @@ const handlers = {
         { file: state.file, editJournal: state.editJournal },
         workbook,
         {
-        op: 'delete_rows',
-        sheetId: xlsxWorksheet(services.runtime(), sheet).getSheetId(),
-        row,
-        count,
+          op: 'delete_rows',
+          sheetId: xlsxWorksheet(services.runtime(), sheet).getSheetId(),
+          row,
+          count,
         },
       )
       if (failure) return { ok: false, error: 'execution_failed', message: failure }
@@ -4995,11 +5249,7 @@ const handlers = {
     const name = arguments_.name as string
     const size = arguments_.size as number
     const data = arguments_.data
-    if (
-      !isArrayBuffer(data) ||
-      !name.toLowerCase().endsWith('.xlsx') ||
-      data.byteLength !== size
-    ) {
+    if (!isArrayBuffer(data) || !name.toLowerCase().endsWith('.xlsx') || data.byteLength !== size) {
       return {
         ok: false,
         error: 'invalid_arguments',

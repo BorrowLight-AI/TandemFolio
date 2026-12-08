@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 /**
  * Chart/shape edit handlers (the chartEditRef/chartVectorRef/shapeEditRef
  * implementations) and the live chart↔data sync. Extracted from App.tsx;
@@ -158,7 +159,10 @@ async function runChartDataSync(ctx: VisualSyncContext): Promise<void> {
             const numeric = typeof value === 'number' ? value : Number(String(value ?? '').trim())
             return Number.isFinite(numeric) ? numeric : 0
           })
-          if (JSON.stringify(values) !== JSON.stringify(series.values)) entry.values = values
+          if (JSON.stringify(values) !== JSON.stringify(series.values)) {
+            entry.values = values
+            entry.valuesRef = series.valuesRef
+          }
         }
       }
       if (wantCategories && series.categoriesRef) {
@@ -167,6 +171,7 @@ async function runChartDataSync(ctx: VisualSyncContext): Promise<void> {
           const categories = vector.map((value) => String(value ?? '').slice(0, 255))
           if (JSON.stringify(categories) !== JSON.stringify(series.categories)) {
             entry.categories = categories
+            entry.categoriesRef = series.categoriesRef
           }
         }
       }
@@ -278,6 +283,14 @@ export function applyChartEdit(ctx: VisualSyncContext, editKey: string, edit: Ch
   if (editKey.startsWith('xl/')) {
     // File chart: the edit journals against its chart part.
     const before = state.editJournal.chartEdits.get(editKey)
+    if (edit.seriesSet) {
+      const original = state.file.visuals.find(visual => visual.chartPath === editKey)?.chart
+      if (original?.series.some(series => series.multiLevelCategories)) {
+        // Check the mounted projection before journaling or pushing an undo
+        // entry. A flat Select Data replacement cannot represent a hierarchy.
+        applyChartStateEdit(applyChartStateEdit(original, before), edit)
+      }
+    }
     recordChartEdit(state.editJournal, editKey, edit)
     const after = state.editJournal.chartEdits.get(editKey)
     pushWorkbookUndo(runtime, {

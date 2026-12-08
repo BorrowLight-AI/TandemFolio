@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 /**
  * Shared Univer runtime types and lazy-workbook streaming state.
  *
@@ -46,9 +47,7 @@ export interface LazyWorkbookState {
   readonly uninstalledDefinedNames: Set<string>
   readonly hyperlinkTargets: Map<string, Map<string, string>>
   readonly frozenStripKeys: Map<string, string>
-  /// Where each sheet's filter button came from: the worksheet's own
-  /// autoFilter (saveable) or a table part (whose filter lives in the table
-  /// XML — editing it is blocked).
+  /// Source and original range of the mounted sheet or table filter.
   readonly filterOrigins: Map<string, { origin: 'worksheet' | 'table'; range: IRange }>
   /// Sheets whose view shows formulas instead of values
   /// (sheetView/@showFormulas): seeded from the file, flipped by the
@@ -65,6 +64,7 @@ export interface LazyWorkbookState {
   /// viewport eviction) so the engine recalculates them live.
   readonly closure: {
     status: 'idle' | 'pending' | 'active' | 'unavailable'
+    bySheet?: Map<string, 'idle' | 'pending' | 'active' | 'unavailable'>
     readonly pinned: Map<string, Map<string, PinnedClosureCell>>
   }
   /// Formula text per sheet ('row:col', file coordinates) harvested from
@@ -108,7 +108,7 @@ export interface PinnedClosureCell {
 }
 
 /// Budget for closure mode: formula cells plus every precedent they read.
-export const CLOSURE_MAX_CELLS = 50_000
+export { MAX_LIVE_FORMULA_CELLS as CLOSURE_MAX_CELLS } from '../shared/desktop-api'
 
 /// Streaming re-installs viewport cells through the same mutation user edits
 /// produce; this flag keeps programmatic patches out of the edit journal AND

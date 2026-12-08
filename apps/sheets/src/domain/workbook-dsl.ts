@@ -1,4 +1,6 @@
+import { PIVOT_SHOW_DATA_AS } from './pivot-value-modes'
 // Modified by TandemFolio contributors: adapt upstream whole-cell replacement semantics.
+import { PIVOT_AGGREGATIONS } from '../domain/pivot-aggregation'
 import { z } from 'zod'
 import { ADDABLE_SHAPE_TYPES } from '../shared/shape-types'
 import { columnIndex, columnLabel, formatAddress, parseRange, rangeCellCount } from './cell-address'
@@ -207,11 +209,8 @@ const addTableSchema = z.object({
     .string()
     .regex(/^[\p{L}_\\][\p{L}\p{N}_.\\]{0,254}$/u)
     .optional(),
-  /** built-in table style, e.g. "TableStyleMedium2" (the default) */
-  style: z
-    .string()
-    .regex(/^TableStyle(?:Light|Medium|Dark)[1-9][0-9]?$/)
-    .optional(),
+  /** A built-in or workbook-defined style, checked against the open file. */
+  style: z.string().min(1).max(255).optional(),
   /** banded (striped) rows — Excel's default is on */
   bandedRows: z.boolean().optional(),
 })
@@ -307,7 +306,7 @@ const addPivotSchema = z.object({
     .array(
       z.object({
         field: z.string().min(1).max(255),
-        agg: z.enum(['sum', 'count', 'average', 'max', 'min']),
+        agg: z.enum(PIVOT_AGGREGATIONS),
         /** Optional Excel number format string, e.g. "#,##0.00" or "0%" */
         numFmt: z.string().min(1).max(255).optional(),
         /**
@@ -315,7 +314,9 @@ const addPivotSchema = z.object({
          * percentOfRow = percent of row total / percentOfCol = percent of column
          * total; defaults to the plain aggregate value.
          */
-        showDataAs: z.enum(['percentOfTotal', 'percentOfRow', 'percentOfCol']).optional(),
+        showDataAs: z.enum(PIVOT_SHOW_DATA_AS).optional(),
+        baseField: z.string().min(1).max(255).optional(),
+        baseItem: z.string().max(32767).optional(),
         /**
          * Calculated field: when formula is present, field is the new data field's
          * name (must not clash with source headers); the formula does basic

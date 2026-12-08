@@ -1,7 +1,10 @@
 // Modified by TandemFolio contributors: exact-session document replacement and recovery.
+import { selectedFileTableDesign, setWorkbookTableDesign, setWorkbookTableStyle } from './data-tools-actions'
+import { resetWorkbookSpelling, spellingEnabled, subscribeSpelling } from './spellcheck-pref'
 import {
   absRangeRef,
   activateFormulaClosure,
+  formulaClosureStatus,
   applyDefinedNames,
   applyWorkbookNotes,
   cellValueBounds,
@@ -102,6 +105,7 @@ import UniverPresetSheetsSortEnUS from '@univerjs/preset-sheets-sort/locales/en-
 import { UniverSheetsTablePreset } from '@univerjs/preset-sheets-table'
 import UniverPresetSheetsTableEnUS from '@univerjs/preset-sheets-table/locales/en-US'
 import { greenTheme } from '@univerjs/themes'
+import { installSortFormulaRefs } from './sort-formula-refs'
 import { createUniver } from './create-univer'
 import { BrowserWorkbookDesktopApi } from './browser-desktop-api'
 import { structuralDeleteFormulaErrorSync } from './structural-delete-guard'
@@ -132,7 +136,7 @@ import {
 } from '../domain/chart-visual'
 import { InMemoryWorkbookAdapter } from '../domain/in-memory-workbook'
 import { cfRuleUnsaveableReason, iconSetSaveable } from '../gateway/xlsx-cf'
-import type { MenuAction, WorkbookFile, WorkbookVisualObject } from '../shared/desktop-api'
+import type { MenuAction, WorkbookFile, WorkbookOpeningPreview, WorkbookVisualObject } from '../shared/desktop-api'
 import type { PageSetupJournalState, StructuralJournalOp } from './edit-journal'
 import {
   AUTO_FILL_COMMAND,
@@ -173,6 +177,11 @@ import { collectCellFormulaTexts, quadraticFormulaError } from './formula-cost'
 import {
   getSourceRange as getSourceRangeImpl,
   handleCreatePivot as handleCreatePivotImpl,
+  restoreSlicerPanels,
+  restoreTimelinePanels,
+  availableReportConnections,
+  setPivotTimeline,
+  setPivotSlicer,
   handleCreateSlicer as handleCreateSlicerImpl,
   handleEditPivotApply as handleEditPivotApplyImpl,
   handleRefreshPivot as handleRefreshPivotImpl,
@@ -327,12 +336,19 @@ import {
 import { shiftPinnedCells } from './formula-closure'
 import { t, useI18n } from './i18n/locale'
 import { netAxisDelta, screenToFile } from './view-transform'
+import { formatAddress } from '../domain/cell-address'
+import { stagedImagePayload, decodeImageBase64 } from './image-data'
+import { NotePicturePane } from './NotePicturePane'
+import { notePicture, pictureForNote, setNotePicture } from './note-pictures'
+import { cellPictureFromFile, detachOverwrittenCellMetadata, setCellPicture } from './cell-pictures'
+import { ThreadedCommentsPane } from './ThreadedCommentsPane'
+import { changeWorksheetComment, isThreadNote, worksheetThreads, type CommentChange } from './threaded-comments'
 import { selectionFormatEquals, toSelectionFormat, type SelectionFormat } from './selection-format'
 import { applyWorkbookTextReplacement } from './text-replace'
 import { ExcelShell } from './ExcelShell'
 import { ToastHost } from './toast'
 import type { AdvancedFilterColumn } from './AdvancedFilterDialog'
-import { SlicerFieldPicker, SlicerPanels, type SlicerUiState } from './SlicerPanel'
+import { CachedOlapPanel, ReportConnections, SlicerFieldPicker, SlicerPanels, type SlicerUiState } from './SlicerPanel'
 import { TimelineFieldPicker, TimelinePanels, type TimelineUiState } from './TimelinePanel'
 import type { DefinedNameAction, DefinedNameRow } from './NameManagerDialog'
 import { applyWorkbookDefinedNameAction } from './defined-name-actions'
@@ -351,6 +367,7 @@ import {
   type ShapeEditChanges,
 } from './WorkbookVisuals'
 
+const SpellingDialog = lazy(() => import('./SpellingDialog').then(({ SpellingDialog }) => ({ default: SpellingDialog })))
 const AdvancedFilterDialog = lazy(() =>
   import('./AdvancedFilterDialog').then(({ AdvancedFilterDialog }) => ({
     default: AdvancedFilterDialog,
@@ -384,36 +401,6 @@ const SelectDataDialog = lazy(() =>
 // mutation is that copy and must journal as a duplicate, not a blank add.
 let pendingCopySource: string | undefined
 
-async function stagedImagePayload(
-  data: ArrayBuffer,
-  mediaType: 'image/png' | 'image/jpeg' | 'image/gif',
-): Promise<{ dataUrl: string; width: number; height: number }> {
-  const blob = new Blob([data], { type: mediaType })
-  const dataUrl = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onerror = () => reject(new Error('The staged image could not be decoded.'))
-    reader.onload = () =>
-      typeof reader.result === 'string'
-        ? resolve(reader.result)
-        : reject(new Error('The staged image could not be decoded.'))
-    reader.readAsDataURL(blob)
-  })
-  const dimensions = await new Promise<{ width: number; height: number }>((resolve) => {
-    const image = new Image()
-    image.onload = () => resolve({ width: image.naturalWidth, height: image.naturalHeight })
-    image.onerror = () => resolve({ width: 480, height: 320 })
-    image.src = dataUrl
-  })
-  return { dataUrl, ...dimensions }
-}
-
-function decodeImageBase64(base64: string): ArrayBuffer {
-  const binary = atob(base64)
-  const bytes = new Uint8Array(binary.length)
-  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
-  return bytes.buffer
-}
-
 export function App(): React.JSX.Element {
   // Subscribe the shell to the deferred locale catalog revision. Most child
   // controls consume the context directly; App also renders translated labels.
@@ -427,6 +414,15 @@ export function App(): React.JSX.Element {
   const lazyWorkbookRef = useRef<LazyWorkbookState | null>(null)
   const initialWorkbookLoadRef = useRef<Promise<void>>(Promise.resolve())
   const workbookReadyRef = useRef<Promise<void>>(Promise.resolve())
+  const workbookOpenId = useRef(0)
+  const [openingPreview, setOpeningPreview] = useState<WorkbookOpeningPreview | null>(null)
+  const openingDialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const dialog = openingDialog.current
+    if (!openingPreview || !dialog) return
+    dialog.showModal()
+    return () => { if (dialog.open) dialog.close() }
+  }, [openingPreview])
   const startupTraceRef = useRef<{
     promise: Promise<LiveEditorStartupTrace>
     resolve: (trace: LiveEditorStartupTrace) => void
@@ -572,6 +568,25 @@ export function App(): React.JSX.Element {
         } catch {
           // The workbook can briefly dispose between polling and reading.
         }
+        const activeSheetId = workbook?.getActiveSheet()?.getSheetId()
+        const publishedSheet = state?.file.sheets.find(sheet => sheet.id === activeSheetId)
+        const publishedPivots = publishedSheet?.pivotTables.slice(0, 20) ?? []
+        const publishedIds = new Set(publishedPivots.map(pivot => pivot.path))
+        const editableControls = state ? [...state.editJournal.slicers.current, ...state.editJournal.timelines.current]
+          .filter(panel => (panel.pivotPaths ?? [panel.pivotPath]).some(path => publishedIds.has(path)))
+          .slice(0, 32).map(panel => ({
+            kind: 'range' in panel ? 'timeline' : 'slicer', field: panel.fieldName,
+            connectedPivotIds: panel.pivotPaths ?? [panel.pivotPath],
+          })) : []
+        const cachedControls = (state?.file.slicers ?? []).flatMap(control => {
+          const cache = control.olap
+          if (!cache || (control.sheetId !== publishedSheet?.id && !control.pivotPaths?.some(path => publishedIds.has(path)))) return []
+          return [{ kind: 'olap-slicer', name: control.name, caption: control.caption, field: control.sourceName,
+            readOnly: true, connectedPivotIds: control.pivotPaths ?? [], level: cache.level, levelName: cache.levelName,
+            levelCaption: cache.levelCaption, totalMembers: cache.totalMembers, cachedMembers: cache.members.length,
+            members: cache.members.slice(0, 16), selectionCount: cache.selections.length, selections: cache.selections.slice(0, 16) }]
+        })
+        const pivotControls = [...editableControls, ...cachedControls].slice(0, 32)
         return {
           revision,
           fileName: state?.file.name ?? null,
@@ -583,6 +598,31 @@ export function App(): React.JSX.Element {
                 range: activeRange.getA1Notation(),
                 sheets: workbook?.getSheets().map((sheet) => sheet.getSheetName()) ?? [],
                 visuals: visibleVisuals,
+                pivotControls,
+                pivots: publishedPivots.map((pivot) => {
+                      const definition = state?.pivotDefinitions.get(pivot.path)
+                      const fields = new Set([
+                        ...(definition?.rowFields ?? []),
+                        ...(definition?.colFields ?? []),
+                        ...(definition?.pageFields.map((page) => page.field) ?? []),
+                      ])
+                      return {
+                        pivotId: pivot.path,
+                        ...(pivot.name && { name: pivot.name }),
+                        outputRange: pivot.outputRef,
+                        fields: [...fields]
+                          .slice(0, 32)
+                          .flatMap((index) =>
+                            definition?.fields[index] ? [definition.fields[index]!.name] : [],
+                          ),
+                        timelines: state?.editJournal.timelines.current.filter(panel => (panel.pivotPaths ?? [panel.pivotPath]).includes(pivot.path))
+                          .slice(0, 32).map(panel => ({ field: panel.fieldName, range: panel.range })) ?? [],
+                        slicerFields: state?.editJournal.slicers.current
+                          .filter(panel => (panel.pivotPaths ?? [panel.pivotPath]).includes(pivot.path))
+                          .slice(0, 32)
+                          .map((panel) => panel.fieldName) ?? [],
+                      }
+                    }),
                 activeCell: {
                   address: activeRange.getA1Notation().split(':')[0],
                   value: activeRange.getValue(),
@@ -617,6 +657,18 @@ export function App(): React.JSX.Element {
           const registered = await executeXlsxOperation(command, {
             runtime: () => univerRef.current,
             state: () => lazyWorkbookRef.current,
+            loadCell: async (worksheet, address) => {
+              const state = lazyWorkbookRef.current
+              const runtime = univerRef.current
+              if (!state || !runtime) throw new Error('Open an XLSX workbook first.')
+              const bounds = worksheet.getRange(address).getRange()
+              const source = state.file.sheets.find(sheet => sheet.id === worksheet.getSheetId())
+              if (source && !state.flags.preloadComplete && bounds.startRow < source.rowCount && bounds.startColumn < source.columnCount) {
+                if (!await ensureLazyRangeLoaded(runtime, lazyWorkbookRef, worksheet, bounds, setMessage))
+                  throw new Error('The addressed cell could not be loaded.')
+              }
+              if (lazyWorkbookRef.current !== state) throw new Error('The open workbook changed during the read.')
+            },
             setPendingEdits,
             isSheetDataComplete: (sheetId) => {
               const state = lazyWorkbookRef.current
@@ -673,9 +725,7 @@ export function App(): React.JSX.Element {
             createNamesFromSelection: ({ sheetId, range, labels }) => {
               const runtime = univerRef.current
               const state = lazyWorkbookRef.current
-              const worksheet = runtime?.univerAPI
-                .getActiveWorkbook()
-                ?.getSheetBySheetId(sheetId)
+              const worksheet = runtime?.univerAPI.getActiveWorkbook()?.getSheetBySheetId(sheetId)
               if (!runtime || !state || !worksheet) {
                 throw new Error('Open a file-backed XLSX workbook first.')
               }
@@ -695,10 +745,9 @@ export function App(): React.JSX.Element {
               const runtime = univerRef.current
               const host = browserHostRef.current
               if (!runtime || !host) throw new Error('Open an XLSX workbook first.')
-              return mergeWorkbookBytesIntoCurrent(
-                { runtime, host, lazyWorkbookRef, setMessage },
-                [{ name, data }],
-              )
+              return mergeWorkbookBytesIntoCurrent({ runtime, host, lazyWorkbookRef, setMessage }, [
+                { name, data },
+              ])
             },
             createSubtotals: ({ sheetId, range, groupColumn, valueColumn, aggregation }) => {
               const worksheet = univerRef.current?.univerAPI
@@ -784,6 +833,11 @@ export function App(): React.JSX.Element {
             },
             addPivotChart: ({ pivotId, type }) =>
               insertAiPivotChartVisual(visualContext(), pivotId, type),
+            setTableDesign: (sheet, table, edit) => setWorkbookTableDesign(dataToolsContext(), sheet, table, edit),
+            setTableStyle: (sheet, table, style) =>
+              setWorkbookTableStyle(dataToolsContext(), sheet, table, style),
+            setPivotTimeline: (input) => setPivotTimeline(pivotContext(), input),
+            setPivotSlicer: (input) => setPivotSlicer(pivotContext(), input),
             refreshPivots: (sheetId) => refreshPivotTablesImpl(pivotContext(), sheetId),
             updatePivot: (input) => updatePivotLayoutImpl(pivotContext(), input),
             setPivotMemberFilter: (input) => setPivotMemberFilterImpl(pivotContext(), input),
@@ -840,8 +894,7 @@ export function App(): React.JSX.Element {
               return visualId
             },
             loadStaged: async ({ name, data }) => {
-              const opened = await browserHostRef.current!.openBuffer(data, name)
-              await trackWorkbookOpen(opened)
+              await openWorkbookInput(preview => browserHostRef.current!.openBuffer(data, name, null, preview), 'command')
             },
             save: async () => {
               const saved = await handleSaveRef.current('save')
@@ -942,6 +995,12 @@ export function App(): React.JSX.Element {
   /// A1 label of the active cell, echoed live by the Name Box. Updated from
   /// the same SelectionChanged refresh that keeps selectionFormat current.
   const [activeCellA1, setActiveCellA1] = useState('')
+  const [reviewPane, setReviewPane] = useState<'comments' | 'pictures' | 'spelling' | null>(null)
+  const proofingEnabled = useSyncExternalStore(subscribeSpelling, spellingEnabled)
+  useEffect(() => {
+    if (!proofingEnabled) setReviewPane(pane => pane === 'spelling' ? null : pane)
+  }, [proofingEnabled])
+  const [, refreshComments] = useState(0)
   /// Non-null while the Advanced Filter dialog is open: the column choices
   /// sampled from the active filter range's header row.
   const [advancedFilterColumns, setAdvancedFilterColumns] = useState<
@@ -969,12 +1028,12 @@ export function App(): React.JSX.Element {
   /// journal size (pendingEdits) alone misses same-target re-edits and the
   /// ribbon echo would go stale.
   const [, setVisualEditTick] = useState(0)
-  /// In-session slicers (OOXML slicer part persistence: see the TODO in
-  /// SlicerPanel).
+  const slicerUndo = useRef(false)
   const [slicers, setSlicers] = useState<readonly SlicerUiState[]>([])
+  const [controlSheetId, setControlSheetId] = useState<string | null>(null)
   /// Non-null while the "Insert Slicer" field picker is open.
   const [slicerPicker, setSlicerPicker] = useState<SlicerPickerState | null>(null)
-  /// In-session timelines (same session-only model as slicers).
+  /// Native timeline panels for the mounted workbook.
   const [timelines, setTimelines] = useState<readonly TimelineUiState[]>([])
   /// Non-null while the "Insert Timeline" field picker is open.
   const [timelinePicker, setTimelinePicker] = useState<TimelinePickerState | null>(null)
@@ -1004,17 +1063,31 @@ export function App(): React.JSX.Element {
       univerRef,
       lazyWorkbookRef,
       pivotEditContextRef,
-      slicers,
+      slicers: lazyWorkbookRef.current?.editJournal.slicers.current ?? [],
+      slicerUndo,
       slicerPicker,
       setSlicers,
       setSlicerPicker,
-      timelines,
+      timelines: lazyWorkbookRef.current?.editJournal.timelines.current ?? [],
       timelinePicker,
       setTimelines,
       setTimelinePicker,
       setMessage,
       setPendingEdits,
     }
+  }
+
+  function reportConnections(panel: SlicerUiState | TimelineUiState) {
+    return <ReportConnections options={availableReportConnections(pivotContext(), panel)}
+      connected={panel.pivotPaths ?? [panel.pivotPath]} onChange={connectedPivotIds => {
+        const input = { pivotId: panel.pivotPath, field: panel.fieldName, enabled: true, connectedPivotIds }
+        try {
+          if ('range' in panel) setPivotTimeline(pivotContext(), input)
+          else setPivotSlicer(pivotContext(), input)
+        } catch (error) {
+          setMessage(error instanceof Error ? error.message : t('appSlicerFilterFailed'))
+        }
+      }} />
   }
 
   /** App-scope refs/state bundle for the extracted visual-insert actions (visual-actions.ts). */
@@ -1197,6 +1270,7 @@ export function App(): React.JSX.Element {
     loadSnapshotIntoUniver(runtime, initialSnapshot, 'new-workbook', 'Untitled')
     const worksheetInstallMs = performance.now() - worksheetInstallStartedAt
     const firstCommitStartedAt = performance.now()
+    const sortFormulaRefs = installSortFormulaRefs(runtime)
     univerRef.current = runtime
     // live theme switching: main.tsx updates data-theme first (its listener
     // registered at bootstrap), so reading the attribute here is safe; the
@@ -1221,7 +1295,7 @@ export function App(): React.JSX.Element {
     // stack and undo can never strip loaded file content or layout.
     const originalPushUndoRedo = undoRedoService.pushUndoRedo.bind(undoRedoService)
     undoRedoService.pushUndoRedo = (item) => {
-      if (!journalSuppression.active) originalPushUndoRedo(item)
+      if (!journalSuppression.active && !slicerUndo.current) originalPushUndoRedo(item)
     }
     // IUndoRedoService is registered lazily, so the injector hands out a redi
     // proxy that caches a bound copy of each method on first read — and the
@@ -1408,7 +1482,9 @@ export function App(): React.JSX.Element {
     const sheetDisposable = runtime.univerAPI.addEvent(
       runtime.univerAPI.Event.ActiveSheetChanged,
       ({ activeSheet }) => {
+        setControlSheetId(activeSheet.getSheetId())
         void loadVisibleRange(runtime, lazyWorkbookRef, activeSheet, setMessage)
+        if (lazyWorkbookRef.current?.closure.bySheet) void activateFormulaClosure(runtime, lazyWorkbookRef, setMessage)
         // formula view is per-sheet (sheetView/@showFormulas)
         applyShowFormulasView(runtime, lazyWorkbookRef.current, activeSheet.getSheetId())
         // zoom is per-sheet state; echo the new sheet's level
@@ -1555,6 +1631,31 @@ export function App(): React.JSX.Element {
             }
           | undefined
         if (params?.unitId !== `file-${state.file.sha256}`) return
+        if (NOTE_MUTATIONS.has(event.id)) {
+          const noteSheetId = params.sheetId ?? params.subUnitId
+          if (noteSheetId) {
+            if (event.id === 'sheet.mutation.update-note') {
+              const { row, col } = event.params as { row: number; col: number }
+              const range = runtime.univerAPI.getActiveWorkbook()?.getSheetBySheetId(noteSheetId)?.getRange(row, col)
+              const note = range?.getNote()
+              if (range && note && (isThreadNote(note) || notePicture(note))) {
+                // Univer captures a note when it registers its range for structural undo.
+                // Rebind the stored note after replies, edits and their undo/redo.
+                journalSuppression.active = true
+                try {
+                  range.deleteNote()
+                  range.createOrUpdateNote(note)
+                } finally {
+                  journalSuppression.active = false
+                }
+              }
+            }
+            recordNoteChange(state.editJournal, noteSheetId)
+            setPendingEdits(journalSize(state.editJournal))
+            refreshComments(value => value + 1)
+          }
+          return
+        }
         if (SHEET_LIFECYCLE_MUTATIONS.has(event.id)) {
           if (event.id === 'sheet.mutation.insert-sheet') {
             const { id, name } = params.sheet ?? {}
@@ -1765,14 +1866,6 @@ export function App(): React.JSX.Element {
           }
           return
         }
-        if (NOTE_MUTATIONS.has(event.id)) {
-          const noteSheetId = params.sheetId ?? params.subUnitId
-          if (noteSheetId) {
-            recordNoteChange(state.editJournal, noteSheetId)
-            setPendingEdits(journalSize(state.editJournal))
-          }
-          return
-        }
         if (event.id === REORDER_RANGE_MUTATION) {
           if (params.range) {
             journalRangeSnapshot(runtime, state, params.subUnitId, params.range)
@@ -1897,6 +1990,8 @@ export function App(): React.JSX.Element {
           (entry) => entry.hasValue || entry.formula !== undefined,
         )
         if (contentEdited) {
+          if (state.file.hasCellPictures || state.editJournal.pictureSheets.has(params.subUnitId))
+            refreshLazyVisuals(state)
           const valueEntries = recorded.filter(
             (entry) => entry.hasValue || entry.formula !== undefined,
           )
@@ -1923,13 +2018,13 @@ export function App(): React.JSX.Element {
         if (
           !state.formulaMode &&
           contentEdited &&
-          state.closure.status === 'unavailable' &&
+          formulaClosureStatus(state, params.subUnitId) === 'unavailable' &&
           state.recalc.failures < RECALC_MAX_FAILURES
         ) {
           queueFormulaRecalc(runtime, lazyWorkbookRef, setMessage)
         } else if (
           !state.formulaMode &&
-          state.closure.status !== 'active' &&
+          formulaClosureStatus(state, params.subUnitId) !== 'active' &&
           recorded.some((entry) => entry.formula)
         ) {
           setMessage(t('appFormulaRecordedPartial'))
@@ -1941,11 +2036,37 @@ export function App(): React.JSX.Element {
       (event) => {
         const state = lazyWorkbookRef.current
         if (journalSuppression.active || !state) return
+        if (event.id === 'sheet.operation.add-note-popup' || event.id === 'sheet.command.update-note' || event.id === 'sheet.command.delete-note') {
+          const args = event.params as { threadedComment?: boolean; subUnitId?: string; row?: number; col?: number } | undefined
+          if (!args?.threadedComment) {
+            const book = runtime.univerAPI.getActiveWorkbook()
+            const range = args?.row !== undefined && args.col !== undefined
+              ? (args.subUnitId ? book?.getSheetBySheetId(args.subUnitId) : book?.getActiveSheet())?.getRange(args.row, args.col)
+              : book?.getActiveRange()
+            // The native text editor submits just the note properties it changes.
+            // An explicit null still removes a picture, and native undo replays its own mutation.
+            if (event.id === 'sheet.command.update-note' && range) {
+              const update = event.params as { note?: Record<string, unknown> }
+              const picture = notePicture(range.getNote())
+              if (picture && update.note && !('picture' in update.note)) update.note = { ...update.note, picture }
+            }
+            if (isThreadNote(range?.getNote())) {
+              event.cancel = true
+              setReviewPane('comments')
+              return
+            }
+          }
+        }
         if (event.id === SET_RANGE_VALUES_COMMAND || event.id === SET_RANGE_VALUES_MUTATION) {
           const options = event.options as { fromFormula?: boolean } | undefined
           if (options?.fromFormula) return
           const params = event.params as
             { subUnitId?: string; value?: unknown; cellValue?: unknown } | undefined
+          if (event.id === SET_RANGE_VALUES_MUTATION && params?.subUnitId && params.cellValue &&
+              (state.editJournal.hasCachedTextFormulas || state.file.hasCellPictures || state.editJournal.pictureSheets.has(params.subUnitId))) {
+            const worksheet = runtime.univerAPI.getActiveWorkbook()?.getSheetBySheetId(params.subUnitId)
+            if (worksheet) detachOverwrittenCellMetadata(worksheet, params.cellValue as Parameters<typeof detachOverwrittenCellMetadata>[1])
+          }
           const formulas = collectCellFormulaTexts(params?.value ?? params?.cellValue)
           if (formulas.length > 0) {
             const sheetId =
@@ -2058,14 +2179,6 @@ export function App(): React.JSX.Element {
             event.cancel = true
             setMessage(t('appPivotSheetNoMove'))
             return
-          }
-          if (
-            FILTER_COMMAND_PATTERN.test(event.id) &&
-            subUnitId !== undefined &&
-            state.filterOrigins.get(subUnitId)?.origin === 'table'
-          ) {
-            event.cancel = true
-            setMessage(t('appTableFilterNoEdit'))
           }
           return
         }
@@ -2242,6 +2355,7 @@ export function App(): React.JSX.Element {
       // clear the proxy's cached bound wrapper (see the install site)
       Reflect.deleteProperty(undoRedoService, 'pushUndoRedo')
       prefersDark.removeEventListener('change', applyUniverDark)
+      sortFormulaRefs.dispose()
       dateTextDisposable.dispose()
       filteredCopyDisposable.dispose()
       tsvClipboardDisposable.dispose()
@@ -2473,8 +2587,72 @@ export function App(): React.JSX.Element {
     }
   }
 
+  function applyComment(address: string, change: CommentChange): boolean {
+    const runtime = univerRef.current
+    const worksheet = runtime?.univerAPI.getActiveWorkbook()?.getActiveSheet()
+    if (!runtime || !worksheet) return false
+    try {
+      changeWorksheetComment(runtime, worksheet, address, change)
+      return true
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : t('appThreadNoneAtSelection'))
+      return false
+    }
+  }
+
   function handleRibbonCommand(command: string): void {
     const runtime = univerRef.current
+    if (command === 'insert-cell-picture') {
+      const state = lazyWorkbookRef.current
+      const book = runtime?.univerAPI.getActiveWorkbook()
+      const sheet = book?.getActiveSheet(), cell = book?.getActiveRange()
+      if (!state || !runtime || !sheet || !cell) { setMessage(t('appPictureNeedsFile')); return }
+      const address = formatAddress(cell.getRow(), cell.getColumn())
+      const input = document.createElement('input')
+      input.type = 'file'
+      input.accept = 'image/png,image/jpeg,image/gif'
+      input.onchange = async () => {
+        const file = input.files?.[0]
+        if (!file) return
+        try {
+          if (file.size > 20_971_520) throw new Error(t('appPictureTooLarge'))
+          const picture = await cellPictureFromFile(file.name, await file.arrayBuffer())
+          if (lazyWorkbookRef.current === state) setCellPicture(runtime, sheet, address, picture)
+        } catch (error) { setMessage(error instanceof Error ? error.message : String(error)) }
+      }
+      input.click()
+      return
+    }
+    if (command === 'spelling') {
+      if (!spellingEnabled()) setMessage(t('appSpellOff'))
+      else if (lazyWorkbookRef.current) setReviewPane('spelling')
+      return
+    }
+    if (command === 'note-picture-pane') {
+      setReviewPane(open => open === 'pictures' ? null : 'pictures')
+      return
+    }
+    if (command.startsWith('comment-')) {
+      const book = runtime?.univerAPI.getActiveWorkbook()
+      const sheet = book?.getActiveSheet()
+      const cell = book?.getActiveRange()
+      if (!sheet || !cell) return
+      if (command === 'comment-toggle') setReviewPane(open => open === 'comments' ? null : 'comments')
+      else if (command === 'comment-remove') applyComment(formatAddress(cell.getRow(), cell.getColumn()), { kind: 'remove' })
+      else {
+        setReviewPane('comments')
+        if (command === 'comment-next' || command === 'comment-prev') {
+          const threads = worksheetThreads(sheet)
+          const previous = command === 'comment-prev'
+          const row = cell.getRow(), col = cell.getColumn()
+          const next = previous
+            ? [...threads].reverse().find(note => note.row < row || (note.row === row && note.col < col)) ?? threads.at(-1)
+            : threads.find(note => note.row > row || (note.row === row && note.col > col)) ?? threads[0]
+          if (next) sheet.getRange(next.row, next.col).activate()
+        }
+      }
+      return
+    }
     if (command === 'merge-workbooks') {
       const state = lazyWorkbookRef.current
       if (state && workbookStructureLocked(state)) {
@@ -2658,9 +2836,9 @@ export function App(): React.JSX.Element {
         selected.sheets.filter((sheet) => sheet.showFormulas).map((sheet) => sheet.id),
       ),
       formulaMode: gridCellCount <= FORMULA_MODE_MAX_CELLS,
-      editJournal: createEditJournal(),
+      editJournal: createEditJournal(selected.sessionId),
       flags: { preloadComplete: false },
-      closure: { status: 'idle', pinned: new Map() },
+      closure: { status: 'idle', pinned: new Map(), ...(gridCellCount > FORMULA_MODE_MAX_CELLS ? {bySheet: new Map()} : {}) },
       formulaText: new Map(),
       cachedFormulaValues: new Map(),
       pivotDefinitions: new Map(),
@@ -2699,23 +2877,37 @@ export function App(): React.JSX.Element {
     workbookReadyRef.current = initialWorkbookLoadRef.current
     // Pivot definitions load eagerly so refresh (a synchronous apply step)
     // never waits on IPC. Best effort: a failed parse just disables refresh.
+    const pivotLoads: Promise<void>[] = []
     for (const sheet of selected.sheets) {
       for (const pivot of sheet.pivotTables) {
         if (pivot.cachePath === null) continue
-        void window.desktopApi
-          .readPivotDefinition({
-            sessionId: selected.sessionId,
-            path: pivot.path,
-            cachePath: pivot.cachePath,
-          })
-          .then((definition) => {
-            if (lazyWorkbookRef.current === state) {
-              state.pivotDefinitions.set(pivot.path, definition)
-            }
-          })
-          .catch(() => undefined)
+        pivotLoads.push(
+          window.desktopApi
+            .readPivotDefinition({
+              sessionId: selected.sessionId,
+              path: pivot.path,
+              cachePath: pivot.cachePath,
+            })
+            .then((definition) => {
+              if (lazyWorkbookRef.current === state) {
+                state.pivotDefinitions.set(pivot.path, definition)
+              }
+            })
+            .catch(() => undefined),
+        )
       }
     }
+    const slicersReady = Promise.all(pivotLoads).then(() => {
+      if (lazyWorkbookRef.current !== state) return
+      const dates = restoreTimelinePanels(state, selected.timelines ?? [])
+      state.editJournal.timelines.baseline = dates
+      state.editJournal.timelines.current = dates
+      setTimelines(dates)
+      const panels = restoreSlicerPanels(state, selected.slicers ?? [])
+      state.editJournal.slicers.baseline = panels
+      state.editJournal.slicers.current = panels
+      setSlicers(panels)
+    })
     // Dev-only diagnosis hooks: e2e drivers dump journal state and dispatch
     // Univer commands (drag interactions are hard to synthesize over CDP).
     if (import.meta.env.DEV) {
@@ -2724,8 +2916,7 @@ export function App(): React.JSX.Element {
     }
     setRevision(0)
     setPendingEdits(0)
-    // Slicers/timelines belong to the previous workbook's session only;
-    // switching files invalidates them.
+    // File-bound slicers restore after the new workbook's pivot definitions load.
     setSlicers([])
     setSlicerPicker(null)
     setTimelines([])
@@ -2802,6 +2993,7 @@ export function App(): React.JSX.Element {
           consumePendingUndoCarry(runtime, workbook.getId())
         })
         const worksheet = workbook.getActiveSheet()
+        setControlSheetId(worksheet?.getSheetId() ?? null)
         if (!worksheet) {
           resolveInitialWorkbookLoad()
           return
@@ -2836,16 +3028,51 @@ export function App(): React.JSX.Element {
             void activateFormulaClosure(runtime, lazyWorkbookRef, setMessage)
           }, 1500)
         }
-        void Promise.all([...initialLoads, historyReady]).finally(resolveInitialWorkbookLoad)
+        void Promise.all([...initialLoads, historyReady, slicersReady]).finally(
+          resolveInitialWorkbookLoad,
+        )
       })
     }
   }
 
   function trackWorkbookOpen(opened: WorkbookFile): Promise<void> {
     openLazyWorkbook(opened)
-    const ready = initialWorkbookLoadRef.current
+    const ready = initialWorkbookLoadRef.current.then(resetWorkbookSpelling)
     workbookReadyRef.current = ready
     return ready
+  }
+
+  function openWorkbookInput(
+    read: (publish: (preview: WorkbookOpeningPreview) => void) => Promise<WorkbookFile | null>,
+    source: 'picker' | 'command',
+  ): Promise<void> {
+    const id = ++workbookOpenId.current
+    setOpeningPreview(null)
+    const opening = read(preview => {
+      if (id === workbookOpenId.current) setOpeningPreview(preview)
+    }).then(async opened => {
+      if (id !== workbookOpenId.current) {
+        if (opened) await window.desktopApi.closeWorkbook(opened.sessionId)
+        throw new Error(t('appOpenCanceled'))
+      }
+      if (!opened) {
+        setMessage(t('appOpenCanceled'))
+        return
+      }
+      setReviewPane(null)
+      if (source === 'command') await trackWorkbookOpen(opened)
+      else {
+        await replaceLiveEditorDocument(() => trackWorkbookOpen(opened))
+        if (id === workbookOpenId.current) setMessage(t('appOpened', { name: opened.name }))
+      }
+    }).finally(() => {
+      if (id === workbookOpenId.current) {
+        setOpeningPreview(null)
+        workbookReadyRef.current = initialWorkbookLoadRef.current
+      }
+    })
+    workbookReadyRef.current = opening
+    return opening
   }
 
   async function handleInspectWorkbook(): Promise<void> {
@@ -2855,16 +3082,7 @@ export function App(): React.JSX.Element {
       if (!window.desktopApi) {
         throw new Error(t('appBridgeUnavailable'))
       }
-      const opening = window.desktopApi.selectWorkbook().then(async (selected) => {
-        if (!selected) {
-          setMessage(t('appOpenCanceled'))
-          return
-        }
-        await replaceLiveEditorDocument(() => trackWorkbookOpen(selected))
-        setMessage(t('appOpened', { name: selected.name }))
-      })
-      workbookReadyRef.current = opening
-      await opening
+      await openWorkbookInput(preview => browserHostRef.current!.selectWorkbook(preview), 'picker')
     } catch (error: unknown) {
       setMessage(error instanceof Error ? error.message : t('appOpenFailed'))
     } finally {
@@ -3066,10 +3284,42 @@ export function App(): React.JSX.Element {
   })()
 
   const workbookFile = lazyWorkbookRef.current?.file ?? null
+  const reviewSheet = reviewPane ? univerRef.current?.univerAPI.getActiveWorkbook()?.getActiveSheet() : null
+  const reviewCell = /^[A-Z]+[1-9][0-9]*$/.test(activeCellA1) ? activeCellA1 : 'A1'
+  const cachedSlicers = (workbookFile?.slicers ?? []).flatMap(control =>
+    control.olap && control.sheetId === controlSheetId
+      ? [<CachedOlapPanel key={workbookFile!.sessionId + control.name} caption={control.caption} cache={control.olap} />] : [])
 
   return (
     <>
       <ToastHost />
+      {reviewPane === 'spelling' && lazyWorkbookRef.current && univerRef.current &&
+        <Suspense fallback={null}><SpellingDialog key={lazyWorkbookRef.current.file.sessionId}
+          runtime={univerRef.current} state={lazyWorkbookRef.current} close={() => setReviewPane(null)} /></Suspense>}
+      {reviewPane === 'comments' && reviewSheet && <ThreadedCommentsPane key={reviewSheet.getSheetId()} sheet={reviewSheet}
+        address={reviewCell} apply={applyComment} close={() => setReviewPane(null)} />}
+      {reviewPane === 'pictures' && reviewSheet && workbookFile && <NotePicturePane
+        sheet={reviewSheet} sessionId={workbookFile.sessionId} address={reviewCell} close={() => setReviewPane(null)}
+        apply={async file => {
+          const runtime = univerRef.current
+          if (!runtime) return
+          const picture = file ? await pictureForNote(file.name, await file.arrayBuffer()) : null
+          if (lazyWorkbookRef.current?.file.sessionId !== workbookFile.sessionId) throw new Error(t('appWorkbookChangedSincePreview'))
+          setNotePicture(runtime, reviewSheet, reviewCell, picture)
+        }} />}
+      {openingPreview && (
+        <dialog ref={openingDialog} className="xlsx-opening-preview" aria-labelledby="xlsx-opening-title"
+          onCancel={event => event.preventDefault()}>
+          <h2 id="xlsx-opening-title">{t('appOpeningPreview', { name: openingPreview.name })}</h2>
+          <table>
+            <caption>{openingPreview.sheet}</caption>
+            <thead><tr><td />{openingPreview.rows[0]!.values.map((_, col) => <th key={col} scope="col">{columnLabel(col)}</th>)}</tr></thead>
+            <tbody>{openingPreview.rows.map(row => <tr key={row.row}>
+              <th scope="row">{row.row}</th>{row.values.map((value, col) => <td key={col}>{value}</td>)}
+            </tr>)}</tbody>
+          </table>
+        </dialog>
+      )}
       {!blankBackingReady && <div className="xlsx-blank-backing-guard" aria-hidden="true" />}
       <Suspense fallback={null}>
         {chartDialog && chartDialogTarget && chartDialog.kind === 'format' && (
@@ -3093,6 +3343,7 @@ export function App(): React.JSX.Element {
         )}
       </Suspense>
       <ExcelShell
+        customTableStyles={workbookFile?.customTableStyles?.map(style => style.name) ?? []}
         onOpen={() => void handleInspectWorkbook()}
         fullscreen={display.mode === 'fullscreen'}
         onToggleFullscreen={() => void toggleLiveEditorFullscreen()}
@@ -3156,6 +3407,8 @@ export function App(): React.JSX.Element {
         onApplyFormula={(formula) => handleApplyFormulaImpl(dataToolsContext(), formula)}
         onCreateSubtotal={(config) => handleCreateSubtotalImpl(dataToolsContext(), config)}
         onCreateConsolidate={(config) => handleCreateConsolidateImpl(dataToolsContext(), config)}
+        onGetTableDesign={() => selectedFileTableDesign(dataToolsContext())}
+        onSetTableDesign={(sheet, table, edit) => setWorkbookTableDesign(dataToolsContext(), sheet, table, edit)}
         onDataTable={input => {
           const runtime = univerRef.current
           if (!runtime) return Promise.reject(new Error(t('appWorkbookNotReady')))
@@ -3181,12 +3434,8 @@ export function App(): React.JSX.Element {
           if (pending) {
             pending(file)
           } else if (file) {
-            const opening = file
-              .arrayBuffer()
-              .then((data) => browserHostRef.current!.openBuffer(data, file.name))
-              .then((opened) => replaceLiveEditorDocument(() => trackWorkbookOpen(opened)))
-              .then(() => setMessage(t('appOpened', { name: file.name })))
-            workbookReadyRef.current = opening
+            const opening = openWorkbookInput(async preview =>
+              browserHostRef.current!.openBuffer(await file.arrayBuffer(), file.name, null, preview), 'picker')
             void opening.catch((error) =>
               setMessage(error instanceof Error ? error.message : t('appOpenFailed')),
             )
@@ -3271,12 +3520,6 @@ export function App(): React.JSX.Element {
           onClose={() => setSlicerPicker(null)}
         />
       )}
-      <SlicerPanels
-        slicers={slicers}
-        onToggle={(slicerId, member) => handleSlicerToggleImpl(pivotContext(), slicerId, member)}
-        onSelectAll={(slicerId) => handleSlicerSelectAllImpl(pivotContext(), slicerId)}
-        onRemove={(slicerId) => handleRemoveSlicerImpl(pivotContext(), slicerId)}
-      />
       {timelinePicker !== null && (
         <TimelineFieldPicker
           fields={timelinePicker.fields}
@@ -3284,14 +3527,24 @@ export function App(): React.JSX.Element {
           onClose={() => setTimelinePicker(null)}
         />
       )}
-      <TimelinePanels
-        timelines={timelines}
-        onRange={(timelineId, start, end) =>
-          handleTimelineRangeImpl(pivotContext(), timelineId, { start, end })
-        }
-        onClear={(timelineId) => handleTimelineRangeImpl(pivotContext(), timelineId, null)}
-        onRemove={(timelineId) => handleRemoveTimelineImpl(pivotContext(), timelineId)}
-      />
+      {(slicers.length > 0 || timelines.length > 0 || cachedSlicers.length > 0) && (
+        <div className="slicer-stack">
+          <SlicerPanels
+            connections={reportConnections}
+            slicers={slicers}
+            onToggle={(slicerId, member) => handleSlicerToggleImpl(pivotContext(), slicerId, member)}
+            onSelectAll={(slicerId) => handleSlicerSelectAllImpl(pivotContext(), slicerId)}
+            onRemove={(slicerId) => handleRemoveSlicerImpl(pivotContext(), slicerId)}
+          />
+          <TimelinePanels
+            connections={reportConnections}
+            timelines={timelines}
+            onChange={(timelineId, range, level) => handleTimelineRangeImpl(pivotContext(), timelineId, range, level)}
+            onRemove={(timelineId) => handleRemoveTimelineImpl(pivotContext(), timelineId)}
+          />
+          {cachedSlicers}
+        </div>
+      )}
       {watchOpen && (
         <WatchWindowPanel
           watches={watchCells}

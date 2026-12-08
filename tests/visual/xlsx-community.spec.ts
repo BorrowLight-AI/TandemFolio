@@ -1,5 +1,6 @@
 import { expect, test, type FrameLocator } from '@playwright/test'
 import JSZip from 'jszip'
+import { installCachedOlapView } from './olap-slicer-fixture'
 
 function workbookSaveButton(editor: FrameLocator) {
   return editor.getByRole('button', { name: /^保存（(?:⌘|Ctrl\+)S）$/ })
@@ -1385,7 +1386,7 @@ test('an XLSX hyperlink registry edit survives typed save and browser reopen', a
 })
 
 test('an XLSX table registry edit survives typed save and browser reopen', async ({ page }) => {
-  await page.goto('/?format=xlsx&width=720&height=900')
+  await page.goto('/?format=xlsx&width=1280&height=900')
   await page.waitForFunction(() => window.__codexVisualHost?.initialized)
   const editor = page.frameLocator('#editor-frame')
   await editor.locator('input[type="file"]:not([multiple])[accept*=".xlsx"]').setInputFiles({
@@ -1470,6 +1471,8 @@ test('an XLSX table registry edit survives typed save and browser reopen', async
   expect(sheetXml).toMatch(/<tablePart\b[^>]*\br:id="rId1"/)
   expect(relsXml).toContain('Target="../tables/table1.xml"')
 
+  await page.reload()
+  await page.waitForFunction(() => window.__codexVisualHost?.initialized)
   await editor.locator('input[type="file"]:not([multiple])[accept*=".xlsx"]').setInputFiles({
     name: 'registry-table-reopened.xlsx',
     mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -1485,6 +1488,53 @@ test('an XLSX table registry edit survives typed save and browser reopen', async
       })
     })
     .toBe('Region')
+  const mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  let revision = 0
+  async function execute(operation: string, args: Record<string, unknown>) {
+    const commandId = `table-restyle-${revision}`
+    await page.evaluate((command) => window.__codexVisualHost.enqueueCommand(command), {
+      commandId,
+      operation,
+      arguments: args,
+      baseRevision: revision,
+    })
+    await expect
+      .poll(() =>
+        page.evaluate(
+          (id) => window.__codexVisualHost.acknowledgements.find((ack) => ack.commandId === id),
+          commandId,
+        ),
+      )
+      .toMatchObject({ ok: true, revision: ++revision })
+  }
+  async function saveAndCheck(style: string) {
+    const download = page.waitForEvent('download')
+    await execute('xlsx.document.save', {})
+    const path = await (await download).path()
+    const bytes = await import('node:fs/promises').then((fs) => fs.readFile(path!))
+    const pkg = await JSZip.loadAsync(bytes)
+    const table = await pkg.file('xl/tables/table1.xml')!.async('text')
+    expect(table).toBe(tableXml.replace('TableStyleMedium4', style))
+    return bytes
+  }
+  const restyle = { sheet: 'Sheet1', table: 'Table1', style: 'TableStyleLight9' }
+  await editor.getByRole('button', { name: 'Format as Table', exact: true }).click()
+  await editor.getByRole('option', { name: /深色 2/ }).click()
+  await expect(workbookUndoButton(editor)).toBeEnabled()
+  await execute('xlsx.table.set_style', restyle)
+  await execute('xlsx.history.undo', {})
+  await saveAndCheck('TableStyleDark2')
+
+  await execute('xlsx.table.set_style', restyle)
+  await execute('xlsx.history.undo', {})
+  await execute('xlsx.history.redo', {})
+  const restyled = await saveAndCheck('TableStyleLight9')
+  await editor.locator('input[type="file"]:not([multiple])[accept*=".xlsx"]').setInputFiles({
+    name: 'restyled-table.xlsx',
+    mimeType,
+    buffer: restyled,
+  })
+  await expect(editor.locator('.workbook-status')).toContainText('restyled-table.xlsx')
 })
 
 test('an XLSX chart registry edit renders and survives typed browser save', async ({ page }) => {
@@ -2773,6 +2823,14 @@ test('the MCP text-style registry operation shares the active Univer state and u
   await page.waitForFunction(() => window.__codexVisualHost?.initialized)
   const editor = page.frameLocator('#editor-frame')
 
+  const mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  const source = await JSZip.loadAsync(await xlsxWithA1('Invoice'))
+  const path = 'xl/worksheets/sheet1.xml'
+  const rich = '<r><rPr><u val="double"/></rPr><t>Invoice</t></r><r><t> 24</t></r>'
+  source.file(path, (await source.file(path)!.async('string')).replace('<t>Invoice</t>', rich))
+  const input = editor.locator('input[type="file"]:not([multiple])[accept*=".xlsx"]')
+  await input.setInputFiles({name:'double-underline.xlsx',mimeType,buffer:await source.generateAsync({type:'nodebuffer'})})
+  await expect(editor.locator('.workbook-status')).toContainText('double-underline.xlsx')
   await page.evaluate(() => {
     window.__codexVisualHost.commands.push({
       commandId: 'xlsx-italic',
@@ -2781,8 +2839,8 @@ test('the MCP text-style registry operation shares the active Univer state and u
       arguments: {
         sheet: 'Sheet1',
         range: 'A1',
-        style: { italic: true },
-        fields: ['italic'],
+        style: { italic: true, underline: 'double' },
+        fields: ['italic','underline'],
       },
     })
   })
@@ -2800,6 +2858,17 @@ test('the MCP text-style registry operation shares the active Univer state and u
 
   await workbookUndoButton(editor).click()
   await expect(editor.locator('button[data-tip="倾斜"]')).not.toHaveClass(/is-active/)
+  await workbookRedoButton(editor).click()
+  await expect(editor.locator('button[data-tip="倾斜"]')).toHaveClass(/is-active/)
+  const download = page.waitForEvent('download')
+  await workbookSaveButton(editor).click()
+  const output = await (await download).path()
+  const bytes = await import('node:fs/promises').then(fs=>fs.readFile(output!))
+  const saved = await JSZip.loadAsync(bytes)
+  expect(await saved.file('xl/styles.xml')!.async('string')).toContain('<u val="double"/>')
+  expect(await saved.file(path)!.async('string')).toContain(rich)
+  await input.setInputFiles({name:'reopened-underline.xlsx',mimeType,buffer:bytes})
+  await expect(editor.locator('.workbook-status')).toContainText('reopened-underline.xlsx')
 })
 
 test('registry-owned Ribbon commands are rejected in favor of explicit range operations', async ({
@@ -6373,4 +6442,1382 @@ test('community Page Layout and Header & Footer edits survive XLSX save and reop
   const reopenedDialog = reopened.getByRole('dialog', { name: '页眉页脚' })
   await expect(reopenedDialog.getByLabel('页眉 · 中')).toHaveValue('Quarterly Report')
   await expect(reopenedDialog.getByLabel('页脚 · 右')).toHaveValue('&P / &N')
+})
+
+test('native PivotChart, slicer and timeline share mounted UI, MCP, undo and saved OOXML', async ({
+  page,
+}) => {
+  test.setTimeout(90_000)
+  await page.goto('/?format=xlsx&width=1280&height=900')
+  await page.waitForFunction(() => window.__codexVisualHost?.initialized)
+  const editor = page.frameLocator('#editor-frame')
+  const input = editor.locator('input[type="file"]:not([multiple])[accept*=".xlsx"]')
+  const fixture = await JSZip.loadAsync(await xlsxWithTableSource())
+  const worksheetPath = 'xl/worksheets/sheet1.xml'
+  const bookPath = 'xl/workbook.xml'
+  fixture.file(bookPath, (await fixture.file(bookPath)!.async('string')).replace('<sheets>', '<workbookPr date1904="1"/><sheets>'))
+  const dates = ['<is><t>Date</t></is>', '<v>44196</v>', '<v>44227</v>']
+  let row = 0
+  const cells = (await fixture.file(worksheetPath)!.async('string')).replace(
+    /<\/row>/g,
+    () => `<c r="C${row + 1}"${row === 0 ? ' t="inlineStr"' : ''}>${dates[row++]}</c></row>`,
+  )
+  fixture.file(worksheetPath, cells)
+  await input.setInputFiles({
+    name: 'sales.xlsx',
+    mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    buffer: await fixture.generateAsync({ type: 'nodebuffer' }),
+  })
+  await expect
+    .poll(() => page.evaluate(() => window.__codexVisualHost.lastPollArguments?.fileName))
+    .toBe('sales.xlsx')
+  let revision = 0
+  async function execute(operation: string, args: Record<string, unknown>) {
+    const commandId = `pivot-slicer-${revision}`
+    await page.evaluate((command) => window.__codexVisualHost.enqueueCommand(command), {
+      commandId,
+      operation,
+      baseRevision: revision,
+      arguments: args,
+    })
+    const acknowledged = () =>
+      page.evaluate(
+        (id) => window.__codexVisualHost.acknowledgements.find((ack) => ack.commandId === id),
+        commandId,
+      )
+    await expect.poll(acknowledged).toBeDefined()
+    const ack = await acknowledged()
+    expect(ack, JSON.stringify(ack)).toMatchObject({ ok: true, revision: ++revision })
+  }
+
+  await execute('xlsx.pivot.add', {
+    sourceSheet: 'Sheet1',
+    sourceRange: 'A1:C3',
+    targetSheet: 'Sheet1',
+    targetCell: 'E1',
+    name: 'SalesPivot',
+    rowFields: ['Region'],
+    columnFields: [],
+    pageFields: ['Date'],
+    values: [{ field: 'Amount', aggregation: 'varp', numberFormat: null, showAs: null }],
+  })
+  const firstDownload = page.waitForEvent('download')
+  await execute('xlsx.document.save', {})
+  const firstPath = await (await firstDownload).path()
+  const firstZip = await JSZip.loadAsync(
+    await import('node:fs/promises').then((fs) => fs.readFile(firstPath!)),
+  )
+  const sheet = await firstZip.file('xl/worksheets/sheet1.xml')!.async('string')
+  expect(sheet).toMatch(/<c\b[^>]*r="F4"[^>]*><v>25<\/v>/)
+  const pivotId = 'xl/pivotTables/pivotTable1.xml'
+  await execute('xlsx.pivot.set_slicer', { pivotId, field: 'Region', enabled: true })
+  const panel = editor.locator('.slicer-panel:not(.timeline-panel)')
+  await expect(panel).toBeVisible()
+  const north = panel.getByRole('button', { name: 'North', exact: true })
+  await north.click()
+  await expect(north).not.toHaveClass(/selected/)
+  await execute('xlsx.history.undo', {})
+  await expect(north).toHaveClass(/selected/)
+  await execute('xlsx.history.redo', {})
+  await expect(north).not.toHaveClass(/selected/)
+  await execute('xlsx.pivot.add_chart', { pivotId, type: 'column' })
+  await expect(editor.locator('.xlsx-chart')).toHaveCount(1)
+  await execute('xlsx.pivot.set_timeline', { pivotId, field: 'Date', enabled: true })
+  const timeline = editor.locator('.timeline-panel')
+  const february = timeline.getByRole('button', { name: '2', exact: true })
+  await february.click()
+  await expect(february).toHaveClass(/selected/)
+  await execute('xlsx.history.undo', {})
+  await expect(february).not.toHaveClass(/selected/)
+  await execute('xlsx.history.redo', {})
+  await expect(february).toHaveClass(/selected/)
+  const download = page.waitForEvent('download')
+  await execute('xlsx.document.save', {})
+  const path = await (await download).path()
+  expect(path).not.toBeNull()
+  const bytes = await import('node:fs/promises').then((fs) => fs.readFile(path!))
+  const zip = await JSZip.loadAsync(bytes)
+  expect(await zip.file('xl/charts/chart1.xml')!.async('string')).toContain(
+    '<c:name>[]Sheet1!SalesPivot</c:name>',
+  )
+  expect(await zip.file(pivotId)!.async('string')).toContain('subtotal="varp"')
+  expect(zip.file('xl/slicers/slicer1.xml')).toBeTruthy()
+  expect(await zip.file('xl/slicerCaches/slicerCache1.xml')!.async('string')).toContain(
+    'sourceName="Region"',
+  )
+  await input.setInputFiles({
+    name: 'reopened.xlsx',
+    mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    buffer: bytes,
+  })
+  await expect
+    .poll(() => page.evaluate(() => window.__codexVisualHost.lastPollArguments?.fileName))
+    .toBe('reopened.xlsx')
+  await expect(february).toHaveClass(/selected/)
+  const dateCache = await zip.file('xl/pivotCache/pivotCacheDefinition2.xml')!.async('string')
+  const filteredLayout = await page.evaluate(({ pivot, cache }) => {
+    const elements = (xml: string, name: string) => [...new DOMParser().parseFromString(xml, 'application/xml').getElementsByTagNameNS('*', name)]
+    const fields = elements(pivot, 'pivotField'), cacheFields = elements(cache, 'cacheField')
+    const hidden = [0, 2].map(index => {
+      const shared = cacheFields[index]!.getElementsByTagNameNS('*', 'sharedItems')[0]!.children
+      return [...fields[index]!.getElementsByTagNameNS('*', 'item')].filter(item => item.getAttribute('h') === '1')
+        .map(item => shared[Number(item.getAttribute('x'))]?.getAttribute('v'))
+    })
+    return { hidden, rows: elements(pivot, 'rowItems')[0]!.children.length }
+  }, { pivot: await zip.file(pivotId)!.async('string'), cache: await zip.file('xl/pivotCache/pivotCacheDefinition1.xml')!.async('string') })
+  expect(filteredLayout).toEqual({ hidden: [['North'], ['44196']], rows: 2 })
+  expect(dateCache).toContain('<d v="2025-01-01T00:00:00"/>')
+  expect(dateCache).toContain('<d v="2025-02-01T00:00:00"/>')
+  expect(zip.file('xl/timelines/timeline1.xml')).toBeTruthy()
+  expect(await zip.file('xl/timelineCaches/timelineCache1.xml')!.async('string')).toContain(
+    'sourceName="Date"',
+  )
+  await expect(north).not.toHaveClass(/selected/)
+  await expect(panel.getByRole('button', { name: 'South', exact: true })).toHaveClass(/selected/)
+  await execute('xlsx.pivot.set_timeline', { pivotId, field: 'Date', enabled: true, level: 'day', startPeriod: '2025-02-01', endPeriod: '2025-02-01' })
+  const level = timeline.getByRole('combobox')
+  await expect(level).toHaveValue('day')
+  await expect(timeline.getByRole('button', { name: '2025-02-01', exact: true })).toHaveClass(/selected/)
+  await level.selectOption('quarter')
+  await expect(level).toHaveValue('quarter')
+  const quarter = timeline.getByRole('button', { name: '2025-Q1', exact: true })
+  await quarter.click()
+  await execute('xlsx.history.undo', {})
+  const zoomed = page.waitForEvent('download')
+  await execute('xlsx.document.save', {})
+  const zoomBytes = await import('node:fs/promises').then(async fs => fs.readFile((await (await zoomed).path())!))
+  const zoomZip = await JSZip.loadAsync(zoomBytes)
+  expect(await zoomZip.file('xl/timelines/timeline1.xml')!.async('string')).toMatch(/level="1" selectionLevel="3"/)
+  expect(await zoomZip.file('xl/timelineCaches/timelineCache1.xml')!.async('string')).toContain(
+    '<selection startDate="2025-02-01T00:00:00" endDate="2025-02-01T00:00:00"',
+  )
+  await input.setInputFiles({ name: 'zoomed.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: zoomBytes })
+  await expect.poll(() => page.evaluate(() => window.__codexVisualHost.lastPollArguments?.fileName)).toBe('zoomed.xlsx')
+  await expect(level).toHaveValue('quarter')
+  await level.selectOption('year')
+  await expect(timeline.getByRole('button', { name: '2025', exact: true })).toBeVisible()
+  await execute('xlsx.history.undo', {})
+  await expect(level).toHaveValue('quarter')
+  await north.click()
+  await expect(north).toHaveClass(/selected/)
+  const expanded = page.waitForEvent('download')
+  await execute('xlsx.document.save', {})
+  const expandedBytes = await import('node:fs/promises').then(async fs => fs.readFile((await (await expanded).path())!))
+  const expandedZip = await JSZip.loadAsync(expandedBytes)
+  const expandedTable = await expandedZip.file(pivotId)!.async('string')
+  expect(expandedTable).toMatch(/<location\b[^>]* ref="E1:F4"/)
+  expect(expandedTable).toContain('<rowItems count="3">')
+  expect(await page.evaluate(() => window.__codexVisualHost.editorLoads)).toBe(1)
+})
+
+test('the worksheet and MCP show saved OLAP members and selections without refreshing the external source', async ({ page }) => {
+  test.setTimeout(100_000)
+  const cubeRequests: string[] = []
+  await page.route('**/regions.example.invalid/**', route => {
+    cubeRequests.push(route.request().url())
+    return route.abort()
+  })
+  const { editor, input, mimeType, execute, save } = await openEditableWorkbook(page, 'regions.xlsx', {
+    buffer: await xlsxWithTableSource(), readyText: 'regions.xlsx',
+  })
+  const open = async (name: string, buffer: Buffer) => {
+    await input.setInputFiles({ name, buffer, mimeType })
+    await expect.poll(() => page.evaluate(() => window.__codexVisualHost.lastPollArguments?.fileName)).toBe(name)
+  }
+  await execute('xlsx.pivot.add', { sourceSheet: 'Sheet1', sourceRange: 'A1:B3', targetSheet: 'Sheet1', targetCell: 'E1',
+    name: 'Sales', rowFields: ['Region'], columnFields: [], pageFields: [],
+    values: [{ field: 'Amount', aggregation: 'sum', numberFormat: null, showAs: null }] })
+  await open('pivot.xlsx', await save())
+  await execute('xlsx.pivot.set_slicer', { pivotId: 'xl/pivotTables/pivotTable1.xml', field: 'Region', enabled: true })
+  const fixture = await JSZip.loadAsync(await save())
+  const cube = await installCachedOlapView(fixture, 'Region', 'Slicer_Region', 'xl/slicerCaches/slicerCache1.xml')
+  await open('cube.xlsx', await fixture.generateAsync({ type: 'nodebuffer' }))
+  const panel = editor.getByRole('region', { name: '切片器 Cube regions' })
+  await expect(panel).toContainText('City')
+  await expect(panel).toContainText('2/1002')
+  await expect(panel).toContainText('Montréal')
+  await expect(panel).toContainText('Toronto')
+  await panel.locator('summary').click()
+  await expect(panel.locator('details')).toContainText('Montréal')
+  const readCache = () => page.evaluate(() => {
+    const selection = window.__codexVisualHost.lastPollArguments?.selection as { pivotControls?: Array<{ kind: string }> } | undefined
+    return selection?.pivotControls?.find(control => control.kind === 'olap-slicer')
+  })
+  await expect.poll(readCache).toMatchObject({ readOnly: true, field: '[Geo].[Area]', levelName: '[Geo].[City]',
+    totalMembers: 1002, cachedMembers: 2, selections: [{ name: '[Geo].&[MTL]', parents: ['[Geo].[CA]'] }] })
+  const members = await execute('xlsx.pivot.read_olap_slicer', { slicerName: 'Region', offset: 1, limit: 1 })
+  expect(members).toMatchObject({ output: { count: 2, nextOffset: null, items: [{ index: 1001, caption: 'Toronto', noData: true }] } })
+  await expect.poll(() => page.evaluate(() => window.__codexVisualHost.lastPollArguments?.dirty)).toBe(false)
+  await execute('xlsx.range.set_values', { sheet: 'Sheet1', range: 'K9', values: [[7]] })
+  const selected = await execute('xlsx.pivot.read_olap_slicer', { slicerName: 'Region', list: 'selections' })
+  expect(selected).toMatchObject({ output: { items: [{ name: '[Geo].&[MTL]', parents: ['[Geo].[CA]'] }] } })
+  const nameBox = editor.getByRole('textbox', { name: 'Name Box' })
+  const activeCell = () => page.evaluate(() => {
+    const selection = window.__codexVisualHost.lastPollArguments?.selection as
+      { activeCell?: { address?: string; value?: unknown } } | undefined
+    return selection?.activeCell
+  })
+  const expectK9 = async (value: number | null) => {
+    await nameBox.fill('K9')
+    await nameBox.press('Enter')
+    await expect.poll(activeCell).toMatchObject({ address: 'K9', value })
+  }
+  await expectK9(7)
+  await execute('xlsx.history.undo', {})
+  await expectK9(null)
+  await execute('xlsx.history.redo', {})
+  await expectK9(7)
+  const result = await save()
+  const saved = await JSZip.loadAsync(result)
+  expect(await saved.file('xl/worksheets/sheet1.xml')!.async('string')).toMatch(/r="K9"[^>]*><v>7</)
+  expect(await saved.file(cube.cachePath)!.async('string')).toBe(cube.hierarchy)
+  expect(await saved.file(cube.viewsPath)!.async('string')).toContain(cube.view)
+  expect(await saved.file(cube.connectionPath)!.async('string')).toBe(cube.connection)
+  await open('saved-cube.xlsx', result)
+  await expect(panel).toContainText('2/1002')
+  expect(cubeRequests).toEqual([])
+  expect(await page.evaluate(() => window.__codexVisualHost.editorLoads)).toBe(1)
+})
+
+test('report connections share slicers and timelines across worksheets through UI, MCP, Undo and reopen', async ({ page }) => {
+  test.setTimeout(120_000)
+  const source = await JSZip.loadAsync(await xlsxWithTableSource())
+  const sheetPath = 'xl/worksheets/sheet1.xml'
+  const dates = ['Date', '2024-02-28', '2024-02-29']
+  let row = 0
+  source.file(sheetPath, (await source.file(sheetPath)!.async('string')).replace(/<\/row>/g, () =>
+    `<c r="C${row + 1}" t="inlineStr"><is><t>${dates[row++]}</t></is></c></row>`))
+  const { editor, input, mimeType, execute, save } = await openEditableWorkbook(page, 'sales.xlsx', {
+    buffer: await source.generateAsync({ type: 'nodebuffer' }), readyText: 'sales.xlsx',
+  })
+  const open = async (name: string, buffer: Buffer) => {
+    await input.setInputFiles({ name, buffer, mimeType })
+    await expect.poll(() => page.evaluate(() => window.__codexVisualHost.lastPollArguments?.fileName)).toBe(name)
+  }
+  await execute('xlsx.sheet.add', { name: 'Other' })
+  await open('with-branch.xlsx', await save())
+  for (const [targetSheet, targetCell, name] of [['Sheet1', 'E1', 'Sales'], ['Other', 'E1', 'Branch'], ['Sheet1', 'H1', 'Separate']]) {
+    await execute('xlsx.pivot.add', { sourceSheet: 'Sheet1', sourceRange: 'A1:C3', targetSheet, targetCell, name,
+      rowFields: ['Region'], columnFields: [], pageFields: ['Date'],
+      values: [{ field: 'Amount', aggregation: 'sum', numberFormat: null, showAs: null }] })
+  }
+  const authored = await JSZip.loadAsync(await save())
+  const [first, second, third] = [1, 2, 3].map(n => `xl/pivotTables/pivotTable${n}.xml`) as [string, string, string]
+  const cacheId = /cacheId="(\d+)"/.exec(await authored.file(first)!.async('string'))![1]!
+  authored.file(second, (await authored.file(second)!.async('string')).replace(/cacheId="\d+"/, `cacheId="${cacheId}"`))
+  const rel = 'xl/pivotTables/_rels/pivotTable2.xml.rels'
+  authored.file(rel, await authored.file('xl/pivotTables/_rels/pivotTable1.xml.rels')!.async('string'))
+  const separateCache = 'xl/pivotCache/pivotCacheDefinition3.xml'
+  const nativeSource = await authored.file(separateCache)!.async('string')
+  expect(nativeSource).toContain('ref="A1:C3"')
+  authored.file(separateCache, nativeSource.replace('ref="A1:C3"', 'ref="$A$1:$C$3"').replace('sheet="Sheet1"', 'sheet="SHEET1"'))
+  await open('reports.xlsx', await authored.generateAsync({ type: 'nodebuffer' }))
+  await execute('xlsx.pivot.set_slicer', { pivotId: first, field: 'Region', enabled: true })
+  const slicer = editor.locator('.slicer-panel:not(.timeline-panel)')
+  await slicer.locator('summary').click()
+  const branch = slicer.getByRole('checkbox', { name: 'Other · Branch' })
+  await branch.check()
+  await expect(slicer.getByRole('checkbox', { name: 'Sheet1 · Separate' })).toHaveCount(0)
+  await execute('xlsx.history.undo', {})
+  await expect(branch).not.toBeChecked()
+  await execute('xlsx.history.redo', {})
+  await expect(branch).toBeChecked()
+  await execute('xlsx.pivot.set_member_filter', { pivotId: second, field: 'Region', selectedValues: ['South'] })
+  await execute('xlsx.pivot.set_timeline', { pivotId: first, field: 'Date', enabled: true, level: 'day',
+    startPeriod: '2024-02-29', endPeriod: '2024-02-29', connectedPivotIds: [first, third] })
+  const buffer = await save()
+  await test.info().attach('report-connections.xlsx', { body: buffer, contentType: mimeType })
+  const zipped = await JSZip.loadAsync(buffer)
+  expect(await zipped.file('xl/slicerCaches/slicerCache1.xml')!.async('string')).toMatch(/<pivotTables><pivotTable tabId="1" name="Sales"\/><pivotTable tabId="2" name="Branch"\/><\/pivotTables>/)
+  expect(await zipped.file('xl/timelineCaches/timelineCache1.xml')!.async('string')).toMatch(/<pivotTables><pivotTable tabId="1" name="Sales"\/><pivotTable tabId="1" name="Separate"\/><\/pivotTables>/)
+  const hidden = await page.evaluate(texts => texts.map(xml => {
+    const doc = new DOMParser().parseFromString(xml, 'application/xml')
+    return [...doc.getElementsByTagNameNS('*', 'pivotField')].map(field =>
+      [...field.getElementsByTagNameNS('*', 'item')].filter(item => item.getAttribute('h') === '1').length)
+  }), await Promise.all([first, second, third].map(path => zipped.file(path)!.async('string'))))
+  expect(hidden).toEqual([[1, 0, 1], [1, 0, 0], [0, 0, 1]])
+  const branchCells = await zipped.file('xl/worksheets/sheet2.xml')!.async('string')
+  expect(branchCells).toMatch(/<c\b[^>]*r="F3"[^>]*><v>20<\/v>/)
+  await open('report-connections.xlsx', buffer)
+  if (!await branch.isVisible()) await slicer.locator('summary').click()
+  await expect(branch).toBeChecked()
+  const timeline = editor.locator('.timeline-panel')
+  await timeline.locator('summary').click()
+  await expect(timeline.getByRole('checkbox', { name: 'Sheet1 · Separate' })).toBeChecked()
+  await expect(timeline.getByRole('checkbox', { name: 'Other · Branch' })).not.toBeChecked()
+  await execute('xlsx.pivot.set_slicer', { pivotId: second, field: 'Region', enabled: true, connectedPivotIds: [second] })
+  await expect(slicer.getByRole('checkbox', { name: 'Sheet1 · Sales' })).not.toBeChecked()
+  await execute('xlsx.history.undo', {})
+  await expect(slicer.getByRole('checkbox', { name: 'Sheet1 · Sales' })).toBeChecked()
+  await expect.poll(() => page.evaluate(() => {
+    const current = window.__codexVisualHost.lastPollArguments?.selection as {
+      pivotControls?: Array<{ kind: string; field: string; connectedPivotIds: string[] }>
+    } | undefined
+    return current?.pivotControls?.find(control => control.kind === 'slicer' && control.field === 'Region')?.connectedPivotIds
+  })).toEqual([first, second])
+  expect(await page.evaluate(() => window.__codexVisualHost.editorLoads)).toBe(1)
+})
+
+test('CSV import on the mounted grid preserves long identifiers when saved', async ({ page }) => {
+  await page.goto('/?format=xlsx&width=1280&height=900')
+  await page.waitForFunction(() => window.__codexVisualHost?.initialized)
+  const editor = page.frameLocator('#editor-frame')
+  await editor.getByRole('button', { name: '数据', exact: true }).click()
+  const chooser = page.waitForEvent('filechooser')
+  await editor.getByRole('button', { name: '从文本/CSV', exact: true }).click()
+  await (await chooser).setFiles({
+    name: 'identifiers.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from('9007199254740993,.5,-.25,1.'),
+  })
+  await expect(workbookSaveButton(editor)).toBeEnabled()
+  const download = page.waitForEvent('download')
+  await workbookSaveButton(editor).click()
+  const path = await (await download).path()
+  const zip = await JSZip.loadAsync(await import('node:fs/promises').then(fs => fs.readFile(path!)))
+  const sheet = await zip.file('xl/worksheets/sheet1.xml')!.async('string')
+  expect(sheet).toMatch(/<c\b[^>]*r="A1"[^>]*t="inlineStr"[^>]*>[\s\S]*?>9007199254740993<\/t>/)
+  expect(sheet).toMatch(/<c\b[^>]*r="B1"[^>]*><v>0.5<\/v>/)
+  expect(sheet).toMatch(/<c\b[^>]*r="C1"[^>]*><v>-0.25<\/v>/)
+})
+
+test('XLSX table filters keep both columns when editing a reopened table', async ({ page }) => {
+  const mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  let buffer = await xlsxWithTableSource()
+  for (const [column, value] of [
+    ['A', 'North'],
+    ['B', '10'],
+  ] as const) {
+    await page.goto('/?format=xlsx&width=720&height=900')
+    await page.waitForFunction(() => window.__codexVisualHost?.initialized)
+    const editor = page.frameLocator('#editor-frame')
+    await editor.locator('input[type="file"]:not([multiple])[accept*=".xlsx"]').setInputFiles({
+      name: 'sales-filter.xlsx',
+      mimeType,
+      buffer,
+    })
+    await page.evaluate(
+      ({ column, value }) => {
+        window.__codexVisualHost.commands.push({
+          commandId: 'table-filter',
+          baseRevision: 0,
+          operation: 'xlsx.range.set_filter_values',
+          arguments: {
+            sheet: 'Sheet1',
+            range: 'A1:B3',
+            column,
+            values: [value],
+            includeBlank: false,
+          },
+        })
+      },
+      { column, value },
+    )
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          window.__codexVisualHost.acknowledgements.find((ack) => ack.commandId === 'table-filter'),
+        ),
+      )
+      .toMatchObject({ ok: true, revision: 1 })
+    const nextDownload = page.waitForEvent('download')
+    await workbookSaveButton(editor).click()
+    const file = await (await nextDownload).path()
+    buffer = await (await import('node:fs/promises')).readFile(file!)
+    const zip = await JSZip.loadAsync(buffer)
+    const table = await zip.file('xl/tables/table1.xml')!.async('text')
+    expect(table).toContain('<filterColumn colId="0"><filters><filter val="North"/>')
+    if (column === 'B')
+      expect(table).toContain('<filterColumn colId="1"><filters><filter val="10"/>')
+    const sheet = await zip.file('xl/worksheets/sheet1.xml')!.async('text')
+    expect(sheet).not.toContain('<autoFilter')
+    expect(sheet).toMatch(/<row\b[^>]*\br="3"[^>]*\bhidden="1"/)
+  }
+})
+
+async function openEditableWorkbook(
+  page: import('@playwright/test').Page,
+  filename: string,
+  initial?: { buffer: Buffer; readyText: string },
+) {
+  await page.goto('/?format=xlsx&width=1280&height=900')
+  await page.waitForFunction(() => window.__codexVisualHost?.initialized)
+  const editor = page.frameLocator('#editor-frame')
+  const input = editor.locator('input[type="file"]:not([multiple])[accept*=".xlsx"]')
+  const mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  await input.setInputFiles({
+    name: filename,
+    mimeType,
+    buffer: initial?.buffer ?? (await xlsxWithA1('Source')),
+  })
+  await expect(editor.locator('.workbook-status')).toContainText(initial?.readyText ?? filename)
+  let revision = 0
+  async function execute(operation: string, args: Record<string, unknown>) {
+    const commandId = `xlsx-${revision}`
+    await page.evaluate((command) => window.__codexVisualHost.enqueueCommand(command), {
+      commandId,
+      baseRevision: revision,
+      operation,
+      arguments: args,
+    })
+    const ack = () =>
+      page.evaluate(
+        (id) => window.__codexVisualHost.acknowledgements.find((entry) => entry.commandId === id),
+        commandId,
+      )
+    await expect.poll(ack).toBeDefined()
+    const result = await ack()
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, revision: ++revision })
+    return result
+  }
+  async function save() {
+    const download = page.waitForEvent('download')
+    await execute('xlsx.document.save', {})
+    const path = await (await download).path()
+    return import('node:fs/promises').then((fs) => fs.readFile(path!))
+  }
+  async function expectCell(address: string, expected: unknown) {
+    const box = editor.getByRole('textbox', { name: 'Name Box' })
+    await box.fill(address)
+    await box.press('Enter')
+    await expect.poll(async () => {
+      await execute('xlsx.formula.list', { sheet: 'Sheet1', limit: 1 })
+      return page.evaluate(() => {
+        const selection = window.__codexVisualHost.lastPollArguments?.selection as
+          { activeCell?: { address: string; value: unknown } } | undefined
+        return selection?.activeCell ?? null
+      })
+    }).toMatchObject({ address, value: expected })
+  }
+  return { editor, input, mimeType, execute, save, expectCell }
+}
+
+test('large workbook opening shows a read-only worksheet preview and a failed validation preserves native undo', async ({ page }) => {
+  test.setTimeout(90_000)
+  const { editor, execute, input, mimeType } = await openEditableWorkbook(page, 'working.xlsx')
+  await execute('xlsx.range.set_values', { sheet: 'Sheet1', range: 'A1', values: [['Pending edit']] })
+  const body = editor.locator('body')
+  await body.evaluate(element => {
+    const seen = element.ownerDocument.createElement('input')
+    seen.type = 'hidden'
+    seen.id = 'observed-preview'
+    element.appendChild(seen)
+    new MutationObserver(() => {
+      const table = element.querySelector('dialog[open] table')
+      if (table?.textContent?.includes('First sheet sample')) seen.value = table.textContent
+    }).observe(element, { childList: true, subtree: true, attributes: true, attributeFilter: ['open'] })
+  })
+  const zip = await JSZip.loadAsync(await xlsxWithA1('First sheet sample'))
+  const marker = 'preview test media'
+  zip.file('xl/media/data.bin', marker + 'x'.repeat(2 * 1024 * 1024))
+  const good = await zip.generateAsync({ type: 'nodebuffer', compression: 'STORE' })
+  const bad = Buffer.from(good)
+  const at = bad.indexOf(marker)
+  expect(at).toBeGreaterThan(0)
+  bad[at] = bad[at]! ^ 1
+  await input.setInputFiles({ name: 'damaged.xlsx', mimeType, buffer: bad })
+  await expect(editor.locator('.workbook-status')).toContainText('CRC32')
+  await expect(editor.locator('#observed-preview')).toHaveValue(/First sheet sample/)
+  await expect(editor.locator('dialog[open]')).toHaveCount(0)
+  await execute('xlsx.history.undo', {})
+  const active = () => page.evaluate(() => {
+    const selection = window.__codexVisualHost.lastPollArguments?.selection as
+      { activeCell?: { value: unknown } } | undefined
+    return selection?.activeCell?.value
+  })
+  await expect.poll(active).toBe('Source')
+  await input.setInputFiles({ name: 'large.xlsx', mimeType, buffer: good })
+  await expect.poll(() => page.evaluate(() => window.__codexVisualHost.lastPollArguments?.fileName)).toBe('large.xlsx')
+  await expect.poll(active).toBe('First sheet sample')
+  await expect(editor.locator('dialog[open]')).toHaveCount(0)
+  expect(await page.evaluate(() => window.__codexVisualHost.editorLoads)).toBe(1)
+})
+
+for (const entries of [6, 10_002]) {
+  test(`saving recalculated worksheet caches writes every one of ${entries} formulas`, async ({ page }) => {
+    test.setTimeout(180_000)
+    const zip = await JSZip.loadAsync(await xlsxWithA1('cache'))
+    const rows = Array.from({ length: entries }, (_, index) => {
+      const row = index + 1
+      return `<row r="${row}"><c r="A${row}"><f>$C$1+${row}</f><v>${row + 1}</v></c>${row === 1 ? '<c r="C1"><v>1</v></c>' : ''}</row>`
+    })
+    zip.file('xl/worksheets/sheet1.xml', '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' + rows.join('') + '</sheetData></worksheet>')
+    const name = `cache-${entries}.xlsx`
+    const { editor, execute, save, mimeType } = await openEditableWorkbook(page, name, {
+      buffer: await zip.generateAsync({ type: 'nodebuffer' }),
+      readyText: entries < 100 ? name : '10,002 个公式实时重算',
+    })
+    await execute('xlsx.range.set_values', { sheet: 'Sheet1', range: 'C1', values: [[4]] })
+    const address = `A${entries}`
+    const box = editor.getByRole('textbox', { name: 'Name Box' })
+    await box.fill(address)
+    await box.press('Enter')
+    await expect.poll(() => page.evaluate(() => {
+      const selection = window.__codexVisualHost.lastPollArguments?.selection as
+        { activeCell?: { address: string; value: unknown } } | undefined
+      return selection?.activeCell
+    }), { timeout: 60_000 }).toMatchObject({ address, value: entries + 4 })
+    const bytes = await save()
+    await test.info().attach(name, { body: bytes, contentType: mimeType })
+    const xml = await (await JSZip.loadAsync(bytes)).file('xl/worksheets/sheet1.xml')!.async('string')
+    const cached = await page.evaluate(source => {
+      const doc = new DOMParser().parseFromString(source, 'application/xml')
+      return [...doc.querySelectorAll('c')].filter(c => c.querySelector('f')).map(c => [c.querySelector('f')!.textContent, Number(c.querySelector('v')?.textContent)])
+    }, xml)
+    expect(cached.length).toBe(entries)
+    expect(cached.findIndex(([formula, value], i) => formula !== `$C$1+${i + 1}` || value !== i + 5)).toBe(-1)
+  })
+}
+
+test('workbook spelling checks the current text, skips formulas and corrects through native history', async ({ page }) => {
+  test.setTimeout(90_000)
+  const { execute, editor, save, input, mimeType } = await openEditableWorkbook(page, 'spelling.xlsx')
+  await execute('xlsx.range.set_values', { sheet: 'Sheet1', range: 'A1:B2',
+    values: [['Please recieve the invoice', 'Received'], ['北京', 20]] })
+  await execute('xlsx.cell.set_formula', { sheet: 'Sheet1', address: 'C1', formula: '="recieve"' })
+  const review = await execute('xlsx.spelling.check', { limit: 5 })
+  expect(review?.output).toMatchObject({
+    language: 'en-US', findings: [{ sheet: 'Sheet1', address: 'A1', word: 'recieve' }],
+    nextOffset: null, truncated: false,
+  })
+  const suggestions = await execute('xlsx.spelling.suggest', { word: 'recieve' })
+  expect(suggestions?.output).toMatchObject({ suggestions: expect.arrayContaining(['receive']) })
+  await editor.getByRole('button', { name: '审阅', exact: true }).click()
+  await editor.getByRole('button', { name: /拼写检查/ }).click()
+  const panel = editor.getByRole('dialog', { name: '拼写检查' })
+  await panel.getByRole('button', { name: /Sheet1!A1.*recieve/ }).click()
+  await panel.getByRole('button', { name: 'receive', exact: true }).click()
+  expect((await execute('xlsx.spelling.check', {}))?.output).toMatchObject({ findings: [] })
+  await execute('xlsx.history.undo', {})
+  expect((await execute('xlsx.spelling.check', {}))?.output).toMatchObject({ total: 1 })
+  await execute('xlsx.spelling.replace', { sheet: 'Sheet1', address: 'A1', word: 'recieve', replacement: 'receive' })
+  const bytes = await save()
+  const zip = await JSZip.loadAsync(bytes)
+  const xml = await zip.file('xl/worksheets/sheet1.xml')!.async('text')
+  expect(xml).toContain('Please receive the invoice')
+  expect(xml).toMatch(/<f>(?:&quot;|")recieve(?:&quot;|")<\/f>/)
+  await input.setInputFiles({ name: 'proofed.xlsx', mimeType, buffer: bytes })
+  await expect(editor.locator('.workbook-status')).toContainText('proofed.xlsx')
+  expect((await execute('xlsx.spelling.check', {}))?.output).toMatchObject({ total: 0 })
+})
+
+test('replacing a spelling across sheets is one undo and preserves rich-text runs in the downloaded file', async ({ page }) => {
+  test.setTimeout(90_000)
+  const zip = await JSZip.loadAsync(await xlsxWithA1('seed'))
+  const path = 'xl/worksheets/sheet1.xml'
+  zip.file(path, (await zip.file(path)!.async('text')).replace('<t>seed</t>',
+    '<r><rPr><b/></rPr><t>mispeling</t></r><r><rPr><i/></rPr><t xml:space="preserve"> and mispeling</t></r>'))
+  const { execute, save, input, editor, mimeType } = await openEditableWorkbook(page, 'spelling-formats.xlsx', {
+    buffer: await zip.generateAsync({ type: 'nodebuffer' }), readyText: 'spelling-formats.xlsx',
+  })
+  await execute('xlsx.sheet.add', { name: 'Notes' })
+  await execute('xlsx.range.set_values', { sheet: 'Notes', range: 'A1:B1', values: [['mispeling', 'https://example.test/mispeling']] })
+  const correction = { word: 'mispeling', replacement: 'misspelling' }
+  expect((await execute('xlsx.spelling.replace_all', correction))?.output).toMatchObject({ changedCells: 2, occurrences: 3 })
+  await execute('xlsx.history.undo', {})
+  expect((await execute('xlsx.spelling.check', {}))?.output).toMatchObject({ total: 2 })
+  await execute('xlsx.history.redo', {})
+  const bytes = await save()
+  await test.info().attach('corrected-spelling.xlsx', { body: bytes, contentType: mimeType })
+  const saved = await JSZip.loadAsync(bytes)
+  const xml = await saved.file(path)!.async('text')
+  expect(xml).toMatch(/<r><rPr>[^<]*<b\b[^>]*\/>[\s\S]*?<t[^>]*>misspelling<\/t><\/r>/)
+  expect(xml).toMatch(/<r><rPr>[^<]*<i\b[^>]*\/>[\s\S]*?<t[^>]*> and misspelling<\/t><\/r>/)
+  const notes = await saved.file('xl/worksheets/sheet2.xml')!.async('text')
+  expect(notes).toContain('https://example.test/mispeling')
+  await input.setInputFiles({ name: 'rich-proofed.xlsx', mimeType, buffer: bytes })
+  await expect(editor.locator('.workbook-status')).toContainText('rich-proofed.xlsx')
+  expect((await execute('xlsx.spelling.check', {}))?.output).toMatchObject({ total: 0 })
+  expect(await page.evaluate(() => window.__codexVisualHost.editorLoads)).toBe(1)
+})
+
+test('spelling dismissals have cell and workbook scopes and learned words survive a new editor', async ({ page }) => {
+  test.setTimeout(90_000)
+  const { execute, editor, input, mimeType } = await openEditableWorkbook(page, 'review-words.xlsx')
+  await execute('xlsx.range.set_values', { sheet: 'Sheet1', range: 'A1:C1', values: [['Flarnyx', 'Flarnyx', 'recieve']] })
+  await editor.locator('body').press('F7')
+  const panel = editor.getByRole('dialog', { name: '拼写检查' })
+  await panel.getByRole('button', { name: /Sheet1!A1.*Flarnyx/ }).click()
+  await panel.getByRole('button', { name: '忽略', exact: true }).click()
+  expect((await execute('xlsx.spelling.check', {}))?.output).toMatchObject({ total: 2 })
+  await execute('xlsx.spelling.ignore', { word: 'Flarnyx', scope: 'workbook' })
+  await panel.getByRole('button', { name: /Sheet1!C1.*recieve/ }).click()
+  await panel.getByRole('button', { name: '加入词典', exact: true }).click()
+  expect((await execute('xlsx.spelling.check', {}))?.output).toMatchObject({ enabled: true, total: 0 })
+  await input.setInputFiles({ name: 'another.xlsx', mimeType, buffer: await xlsxWithA1('Flarnyx recieve') })
+  await expect(editor.locator('.workbook-status')).toContainText('another.xlsx')
+  expect((await execute('xlsx.spelling.check', {}))?.output).toMatchObject({ findings: [{ word: 'Flarnyx' }] })
+  await execute('xlsx.spelling.set_enabled', { enabled: false })
+  await editor.locator('body').press('F7')
+  await expect(panel).toHaveCount(0)
+  const fresh = await openEditableWorkbook(page, 'persisted.xlsx', { buffer: await xlsxWithA1('Flarnyx recieve'), readyText: 'persisted.xlsx' })
+  expect((await fresh.execute('xlsx.spelling.check', {}))?.output).toMatchObject({ enabled: false })
+  await fresh.execute('xlsx.spelling.set_enabled', { enabled: true })
+  expect((await fresh.execute('xlsx.spelling.check', {}))?.output).toMatchObject({ findings: [{ word: 'Flarnyx' }] })
+})
+
+test('streamed spelling corrects the loaded text and leaves cached formula results and distant cells intact', async ({ page }) => {
+  test.setTimeout(100_000)
+  const zip = await JSZip.loadAsync(await xlsxWithA1('recieve'))
+  const path = 'xl/worksheets/sheet1.xml'
+  const original = await zip.file(path)!.async('text')
+  // Exceed the eager formula-index budget so the viewport holds cached values.
+  const rows = Array.from({ length: 100_000 }, (_, index) => {
+    const r = index + 2
+    return `<row r="${r}"><c r="C${r}"><f>1+1</f><v>2</v></c></row>`
+  }).join('')
+  const formula = '<c r="B1" t="str"><f>"recieve"</f><v>recieve</v></c>'
+  const distant = '<c r="A100002" t="inlineStr"><is><t>recieve</t></is></c>'
+  zip.file(path, original.replace('</row>', formula + '</row>')
+    .replace('</sheetData>', rows + '<row r="100002">' + distant + '</row></sheetData>'))
+  const { execute, save } = await openEditableWorkbook(page, 'streamed-proofing.xlsx', {
+    buffer: await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }), readyText: 'streamed-proofing.xlsx',
+  })
+  expect((await execute('xlsx.spelling.check', {}))?.output).toMatchObject({
+    loadedOnly: true, total: 1, findings: [{ sheet: 'Sheet1', address: 'A1', word: 'recieve' }],
+  })
+  await execute('xlsx.cell.set_value', { sheet: 'Sheet1', address: 'B1', value: 'mispeling' })
+  expect((await execute('xlsx.spelling.check', {}))?.output).toMatchObject({ total: 2 })
+  await execute('xlsx.history.undo', {})
+  expect((await execute('xlsx.spelling.check', {}))?.output).toMatchObject({ total: 1 })
+  expect((await execute('xlsx.spelling.replace_all', { word: 'recieve', replacement: 'receive' }))?.output)
+    .toMatchObject({ changedCells: 1, occurrences: 1 })
+  const saved = await JSZip.loadAsync(await save())
+  const xml = await saved.file(path)!.async('text')
+  expect(xml.match(/<c\b[^>]*\br="A1"[^>]*>[\s\S]*?<\/c>/)?.[0]).toMatch(/<t\b[^>]*>receive<\/t>/)
+  const restored = xml.match(/<c\b[^>]*\br="B1"[^>]*>([\s\S]*?)<\/c>/)
+  expect(restored?.[0]).toMatch(/\bt="str"/)
+  expect(restored?.[1]).toBe('<f>"recieve"</f><v>recieve</v>')
+  expect(xml.match(/<c\b[^>]*\br="A100002"[^>]*>[\s\S]*?<\/c>/)?.[0]).toBe(distant)
+  await execute('xlsx.cell.set_value', { sheet: 'Sheet1', address: 'B1', value: 'mispeling' })
+  await save()
+  await execute('xlsx.history.undo', {})
+  expect((await execute('xlsx.spelling.check', {}))?.output).toMatchObject({ total: 0 })
+  const afterUndo = await JSZip.loadAsync(await save())
+  const restoredAfterSave = (await afterUndo.file(path)!.async('text')).match(/<c\b[^>]*\br="B1"[^>]*>([\s\S]*?)<\/c>/)
+  expect(restoredAfterSave?.[1]).toMatch(/<f>(?:"|&quot;)recieve(?:"|&quot;)<\/f><v>recieve<\/v>/)
+})
+
+test('GROUPBY and PIVOTBY recalculate in the mounted workbook and retain the bare aggregate on save', async ({ page }) => {
+  test.setTimeout(90_000)
+  const { execute, editor, save, input, mimeType, expectCell } = await openEditableWorkbook(page, 'grouped-sales.xlsx')
+  await execute('xlsx.range.set_values', { sheet: 'Sheet1', range: 'A1:C3',
+    values: [['North', 'Q1', 10], ['North', 'Q2', 20], ['South', 'Q2', 30]] })
+  const grouped = '=INDEX(GROUPBY(A1:A3,C1:C3,SUM,0,0),1,2)'
+  const pivoted = '=INDEX(PIVOTBY(A1:A3,B1:B3,C1:C3,SUM,0),2,2)'
+  await execute('xlsx.cell.set_formula', { sheet: 'Sheet1', address: 'D1', formula: grouped })
+  await expectCell('D1', 30)
+  await execute('xlsx.cell.set_formula', { sheet: 'Sheet1', address: 'E1', formula: pivoted })
+  await expectCell('E1', 10)
+  await execute('xlsx.cell.set_value', { sheet: 'Sheet1', address: 'C1', value: 12 })
+  await expectCell('D1', 32)
+  await execute('xlsx.history.undo', {})
+  await expectCell('D1', 30)
+  await execute('xlsx.history.redo', {})
+  await expectCell('E1', 12)
+  const bytes = await save()
+  await test.info().attach('grouped-sales.xlsx', { body: bytes, contentType: mimeType })
+  const zip = await JSZip.loadAsync(bytes)
+  const xml = await zip.file('xl/worksheets/sheet1.xml')!.async('text')
+  expect(xml).toContain('<f>INDEX(_xlfn.GROUPBY(A1:A3,C1:C3,SUM,0,0),1,2)</f><v>32</v>')
+  expect(xml).toContain('<f>INDEX(_xlfn.PIVOTBY(A1:A3,B1:B3,C1:C3,SUM,0),2,2)</f><v>12</v>')
+  await input.setInputFiles({ name: 'groups-reopened.xlsx', mimeType, buffer: bytes })
+  await expect(editor.locator('.workbook-status')).toContainText('groups-reopened.xlsx')
+  await execute('xlsx.cell.set_value', { sheet: 'Sheet1', address: 'C1', value: 15 })
+  await expectCell('D1', 35)
+  await expectCell('E1', 15)
+})
+
+test('Excel regex and PERCENTOF formulas share the formula dialog, typed editing, Undo and saved caches', async ({ page }) => {
+  test.setTimeout(90_000)
+  const { execute, editor, save, input, mimeType, expectCell } = await openEditableWorkbook(page, 'invoice-codes.xlsx')
+  await execute('xlsx.range.set_values', { sheet: 'Sheet1', range: 'A1:B3', values: [['PO-012-7', 2], [null, 3], [null, 5]] })
+  const box = editor.getByRole('textbox', { name: 'Name Box' })
+  await box.fill('C1')
+  await box.press('Enter')
+  await editor.getByRole('button', { name: '公式', exact: true }).click()
+  await editor.getByRole('button', { name: /插入函数/ }).first().click()
+  const dialog = editor.getByRole('dialog', { name: 'Insert Function' })
+  await dialog.locator('.fn-formula input').fill('=IF(REGEXTEST(A1,"^po-",1),1,0)')
+  await dialog.getByRole('button', { name: '插入', exact: true }).click()
+  await expectCell('C1', 1)
+  const samples = [
+    ['D1', '=INDEX(REGEXEXTRACT(A1,"(po)-([0-9]+)",2,1),1,2)', '012'],
+    ['E1', '=REGEXREPLACE(A1,"[0-9]","x",-1)', 'PO-012-x'],
+    ['F1', '=PERCENTOF(B1:B2,B1:B3)', 0.5],
+  ] as const
+  for (const [address, formula, value] of samples) {
+    await execute('xlsx.cell.set_formula', { sheet: 'Sheet1', address, formula })
+    await expectCell(address, value)
+  }
+  await execute('xlsx.cell.set_value', { sheet: 'Sheet1', address: 'B3', value: 15 })
+  await expectCell('F1', 0.25)
+  await execute('xlsx.history.undo', {})
+  await expectCell('F1', 0.5)
+  const bytes = await save()
+  await test.info().attach('invoice-codes.xlsx', { body: bytes, contentType: mimeType })
+  const zip = await JSZip.loadAsync(bytes)
+  const xml = await zip.file('xl/worksheets/sheet1.xml')!.async('text')
+  for (const name of ['REGEXTEST', 'REGEXEXTRACT', 'REGEXREPLACE', 'PERCENTOF']) expect(xml).toContain('_xlfn.' + name + '(')
+  await input.setInputFiles({ name: 'invoice-reopened.xlsx', mimeType, buffer: bytes })
+  await expect(editor.locator('.workbook-status')).toContainText('invoice-reopened.xlsx')
+  await execute('xlsx.cell.set_value', { sheet: 'Sheet1', address: 'A1', value: 'po-081-3' })
+  await expectCell('D1', '081')
+  await expectCell('E1', 'po-081-x')
+})
+
+test('workbook-defined table styles are discoverable, selectable from Home, undoable and preserved on save', async ({ page }) => {
+  test.setTimeout(90_000)
+  const zip = await JSZip.loadAsync(await xlsxWithTableSource())
+  const styles = (await zip.file('xl/styles.xml')!.async('text')).replace('</styleSheet>',
+    '<dxfs count="1"><dxf><fill><patternFill patternType="solid"><fgColor rgb="FF446688"/></patternFill></fill></dxf></dxfs>' +
+    '<tableStyles count="1"><tableStyle name="North &amp; West" count="1">' +
+    '<tableStyleElement type="headerRow" dxfId="0"/></tableStyle></tableStyles></styleSheet>')
+  zip.file('xl/styles.xml', styles)
+  const { editor, execute, save, input, mimeType } = await openEditableWorkbook(page, 'table-palettes.xlsx', {
+    buffer: await zip.generateAsync({ type: 'nodebuffer' }), readyText: 'table-palettes.xlsx',
+  })
+  const list = await execute('xlsx.table.list_styles', { source: 'workbook' })
+  expect(list?.output).toMatchObject({ styles: [{ name: 'North & West', source: 'workbook' }], nextOffset: null })
+  await editor.getByRole('button', { name: 'Format as Table', exact: true }).click()
+  await editor.getByRole('option', { name: 'North & West', exact: true }).click()
+  await execute('xlsx.table.set_style', { sheet: 'Sheet1', table: 'SalesTable', style: 'TableStyleDark11' })
+  await execute('xlsx.history.undo', {})
+  const bytes = await save()
+  const saved = await JSZip.loadAsync(bytes)
+  expect(await saved.file('xl/tables/table1.xml')!.async('text')).toContain('name="North &amp; West"')
+  expect(await saved.file('xl/styles.xml')!.async('text')).toBe(styles)
+  await test.info().attach('custom-table-styles.xlsx', { body: bytes, contentType: mimeType })
+  await input.setInputFiles({ name: 'styles-reopened.xlsx', mimeType, buffer: bytes })
+  await expect(editor.locator('.workbook-status')).toContainText('styles-reopened.xlsx')
+  expect((await execute('xlsx.table.list_styles', { source: 'builtin', offset: 59 }))?.output)
+    .toMatchObject({ styles: [{ name: 'TableStyleDark11' }], nextOffset: null })
+  await execute('xlsx.range.set_values', { sheet: 'Sheet1', range: 'D1:E2', values: [['Region', 'Region'], ['East', 25]] })
+  await execute('xlsx.table.add', { sheet: 'Sheet1', range: 'D1:E2', style: 'North & West' })
+  await execute('xlsx.history.undo', {})
+  await execute('xlsx.history.redo', {})
+  await execute('xlsx.history.undo', {})
+  const undone = await JSZip.loadAsync(await save())
+  expect(undone.file('xl/tables/table2.xml')).toBeNull()
+  expect(await undone.file('xl/worksheets/sheet1.xml')!.async('text')).toMatch(/<c\b[^>]*\br="E1"[^>]*><is><t(?:\s[^>]*)?>Region<\/t>/)
+  const addition = await execute('xlsx.table.add', { sheet: 'Sheet1', range: 'D1:E2', style: 'TableStyleLight1' })
+  const tableName = (addition!.output as { name: string }).name
+  await editor.getByRole('button', { name: 'Format as Table', exact: true }).click()
+  await editor.getByRole('option', { name: 'North & West', exact: true }).click()
+  await execute('xlsx.table.set_style', { sheet: 'Sheet1', table: tableName, style: 'TableStyleDark11' })
+  await execute('xlsx.history.undo', {})
+  const createdBytes = await save()
+  await test.info().attach('new-custom-table.xlsx', { body: createdBytes, contentType: mimeType })
+  const created = await JSZip.loadAsync(createdBytes)
+  const newTable = await created.file('xl/tables/table2.xml')!.async('text')
+  expect(newTable).toContain('name="North &amp; West"')
+  expect(newTable).toContain('name="Region2"')
+  expect(await created.file('xl/styles.xml')!.async('text')).toBe(styles)
+})
+
+test('a picture placed in a cell shares typed edits, native undo, and rich-value save and reopen', async ({ page }) => {
+  test.setTimeout(90_000)
+  const { editor, execute, save, input, mimeType } = await openEditableWorkbook(page, 'cell-pictures.xlsx')
+  const target = { sheet: 'Sheet1', address: 'A1' }
+  const read = async () => (await execute('xlsx.cell.read_picture', target))?.output
+  expect(await read()).toMatchObject({ picture: null })
+  await editor.getByRole('button', { name: '插入', exact: true }).click()
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQDDIGAAEOAJdPpIE1AAAAAElFTkSuQmCC', 'base64')
+  const chooser = page.waitForEvent('filechooser')
+  await editor.getByRole('button', { name: '图片置于单元格', exact: true }).click()
+  await (await chooser).setFiles({ name: 'cell-icon.png', mimeType: 'image/png', buffer: png })
+  const image = editor.locator('.xlsx-cell-image img')
+  await expect(image).toBeVisible()
+  expect(await read()).toMatchObject({ picture: { name: 'cell-icon.png', mediaType: 'image/png' } })
+  await execute('xlsx.cell.remove_picture', target)
+  await expect(image).toHaveCount(0)
+  await execute('xlsx.history.undo', {})
+  await expect(image).toBeVisible()
+  const bytes = await save()
+  await test.info().attach('in-cell.xlsx', { body: bytes, contentType: mimeType })
+  const zip = await JSZip.loadAsync(bytes)
+  expect(await zip.file('xl/worksheets/sheet1.xml')!.async('string')).toMatch(/<c r="A1"[^>]*t="e"[^>]*vm="1"><v>#VALUE!<\/v>/)
+  expect(await zip.file('xl/media/image1.png')!.async('nodebuffer')).toEqual(png)
+  await input.setInputFiles({ name: 'pictures-reopened.xlsx', mimeType, buffer: bytes })
+  await expect(editor.locator('.workbook-status')).toContainText('pictures-reopened.xlsx')
+  await expect(image).toBeVisible()
+  expect(await read()).toMatchObject({ picture: { name: 'cell-icon.png' } })
+  await page.evaluate(data => { window.__codexVisualHost.stagedFiles['cell-replacement'] = data }, png.toString('base64'))
+  await execute('xlsx.cell.set_picture_staged', { ...target, blobId: 'cell-replacement', name: 'replaced.png', size: png.length })
+  expect(await read()).toMatchObject({ picture: { name: 'replaced.png' } })
+  await execute('xlsx.cell.set_value', { ...target, value: '#VALUE!' })
+  expect(await read()).toMatchObject({ picture: null })
+  await execute('xlsx.history.undo', {})
+  expect(await read()).toMatchObject({ picture: { name: 'replaced.png' } })
+  await execute('xlsx.row.delete', { sheet: 'Sheet1', row: 1, count: 1 })
+  expect(await read()).toMatchObject({ picture: null })
+  await execute('xlsx.history.undo', {})
+  expect(await read()).toMatchObject({ picture: { name: 'replaced.png' } })
+  await execute('xlsx.cell.set_value', { ...target, value: 'Ordinary value' })
+  const cleared = await JSZip.loadAsync(await save())
+  const sheet = await cleared.file('xl/worksheets/sheet1.xml')!.async('text')
+  expect(sheet).toContain('Ordinary value')
+  expect(sheet).not.toMatch(/<c r="A1"[^>]*\bvm=/)
+  expect(await page.evaluate(() => window.__codexVisualHost.editorLoads)).toBe(1)
+})
+
+test('a picture in an ordinary cell note supports UI insertion, typed removal, undo, and native reopen', async ({ page }) => {
+  test.setTimeout(90_000)
+  const { editor, input, mimeType, execute, save } = await openEditableWorkbook(page, 'note-picture.xlsx')
+  const target = { sheet: 'Sheet1', address: 'A1' }
+  await execute('xlsx.note.set', { ...target, text: 'Receipt' })
+  const read = async () => (await execute('xlsx.note.read_picture', target))?.output
+  expect(await read()).toMatchObject({ picture: null })
+  await editor.getByRole('button', { name: '审阅', exact: true }).click()
+  await editor.getByRole('button', { name: '批注图片', exact: true }).click()
+  const pane = editor.getByRole('complementary', { name: '批注图片' })
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQDDIGAAEOAJdPpIE1AAAAAElFTkSuQmCC', 'base64')
+  await pane.locator('input[type=file]').setInputFiles({ name: 'receipt.png', mimeType: 'image/png', buffer: png })
+  await expect(pane.getByRole('img', { name: 'receipt.png' })).toBeVisible()
+  expect(await read()).toMatchObject({ picture: { name: 'receipt.png', mediaType: 'image/png', widthPx: 1, heightPx: 1 } })
+  await execute('xlsx.note.remove_picture', target)
+  expect(await read()).toMatchObject({ picture: null })
+  await execute('xlsx.history.undo', {})
+  await expect(pane.getByRole('img')).toBeVisible()
+  const bytes = await save()
+  await test.info().attach('note-picture.xlsx', { body: bytes, contentType: mimeType })
+  const zip = await JSZip.loadAsync(bytes)
+  expect(await zip.file('xl/media/image1.png')!.async('nodebuffer')).toEqual(png)
+  await input.setInputFiles({ name: 'read-back.xlsx', mimeType, buffer: bytes })
+  await expect(editor.locator('.workbook-status')).toContainText('read-back.xlsx')
+  expect(await read()).toMatchObject({ picture: { name: 'receipt.png', mediaType: 'image/png' } })
+  await execute('xlsx.note.set', { ...target, text: 'Caption edited' })
+  expect(await read()).toMatchObject({ picture: { name: 'receipt.png' } })
+  await page.evaluate(base64 => {
+    window.__codexVisualHost.stagedFiles['receipt-replacement'] = base64
+  }, png.toString('base64'))
+  await execute('xlsx.note.set_picture_staged', {
+    ...target, blobId: 'receipt-replacement', name: 'recaptured.png', size: png.length,
+  })
+  expect(await read()).toMatchObject({ picture: { name: 'recaptured.png' } })
+  await execute('xlsx.history.undo', {})
+  expect(await read()).toMatchObject({ picture: { name: 'receipt.png' } })
+  await execute('xlsx.note.remove_picture', target)
+  const cleared = await JSZip.loadAsync(await save())
+  expect(await cleared.file('xl/comments1.xml')!.async('string')).toContain('Caption edited')
+  expect(await cleared.file('xl/drawings/vmlDrawing1.vml')!.async('string')).not.toContain('type="frame"')
+})
+
+test('worksheet comment threads share the review pane, MCP, native undo and the saved Excel parts', async ({ page }) => {
+  test.setTimeout(120_000)
+  const { editor, execute, save, input, mimeType } = await openEditableWorkbook(page, 'discussion.xlsx')
+  const cell = { sheet: 'Sheet1', address: 'A1' }
+  const read = async (address = 'A1') => (await execute('xlsx.comment.read', { ...cell, address }))?.output
+  expect(await read()).toMatchObject({ thread: null })
+  await execute('xlsx.comment.add', { ...cell, author: 'Ada', text: 'Please check the total' })
+  await editor.getByRole('button', { name: '审阅', exact: true }).click()
+  await editor.getByRole('button', { name: /显示批注/ }).click()
+  const pane = editor.getByRole('complementary', { name: '批注', exact: true })
+  await expect(pane).toContainText('Please check the total')
+  await pane.getByPlaceholder('回复…').fill('I checked it')
+  await pane.getByRole('button', { name: '回复', exact: true }).click()
+  const first = (await read()) as { thread: { id: string; author: string; replies: { id: string; text: string }[] } }
+  expect(first.thread).toMatchObject({ author: 'Ada', replies: [{ text: 'I checked it' }] })
+  await execute('xlsx.comment.reply', { ...cell, author: 'Bo', text: 'Matches <source> $1' })
+  const replyId = first.thread.replies[0]!.id
+  await execute('xlsx.comment.edit', { ...cell, messageId: replyId, text: 'I checked the source' })
+  expect((await execute('xlsx.comment.read', { ...cell, limit: 1 }))?.output).toMatchObject({
+    nextOffset: 1, thread: { replies: [{ id: replyId, text: 'I checked the source' }] },
+  })
+  expect((await execute('xlsx.comment.read', { ...cell, offset: 1, limit: 1 }))?.output).toMatchObject({
+    nextOffset: null, thread: { replies: [{ author: 'Bo' }] },
+  })
+  await execute('xlsx.comment.set_resolved', { ...cell, resolved: true })
+  await expect(pane).toContainText('已解决')
+  await execute('xlsx.history.undo', {})
+  expect(await read()).toMatchObject({ thread: { resolved: false, replies: [{}, { author: 'Bo' }] } })
+  await execute('xlsx.history.redo', {})
+  await execute('xlsx.note.set', { ...cell, address: 'C4', text: 'Plain note' })
+  await execute('xlsx.comment.remove', cell)
+  expect(await read()).toMatchObject({ thread: null })
+  await execute('xlsx.history.undo', {})
+  const bytes = await save()
+  await expect(pane).toContainText('已解决')
+  await test.info().attach('discussion.xlsx', { contentType: mimeType, body: bytes })
+  const zip = await JSZip.loadAsync(bytes)
+  expect(await zip.file('xl/threadedComments/threadedComment1.xml')!.async('string')).toContain('Matches &lt;source&gt; $1')
+  expect(await zip.file('xl/persons/person.xml')!.async('string')).toContain('displayName="Ada"')
+  expect(await zip.file('xl/comments1.xml')!.async('string')).toContain('Plain note')
+  await input.setInputFiles({ name: 'reviewed.xlsx', mimeType, buffer: bytes })
+  await expect(editor.locator('.workbook-status')).toContainText('reviewed.xlsx')
+  expect(await read()).toMatchObject({ thread: { id: first.thread.id, resolved: true, replies: [
+    { id: first.thread.replies[0]!.id }, { author: 'Bo' },
+  ] } })
+  await execute('xlsx.row.insert', { sheet: 'Sheet1', row: 1, count: 1 })
+  expect(await read('A2')).toMatchObject({ thread: { id: first.thread.id } })
+  await execute('xlsx.history.undo', {})
+  expect(await read()).toMatchObject({ thread: { id: first.thread.id } })
+  await execute('xlsx.comment.set_resolved', { ...cell, resolved: false })
+  await execute('xlsx.comment.reply', { ...cell, text: 'After reopening', author: 'Lin' })
+  await execute('xlsx.row.delete', { sheet: 'Sheet1', row: 1, count: 1 })
+  expect(await read()).toMatchObject({ thread: null })
+  await execute('xlsx.history.undo', {})
+  expect(await read()).toMatchObject({ thread: { resolved: false, replies: [{}, {}, { author: 'Lin', text: 'After reopening' }] } })
+  expect(await page.evaluate(() => window.__codexVisualHost.editorLoads)).toBe(1)
+})
+
+test('MCP pages the current worksheet formulas across a sparse gap and native undo', async ({ page }) => {
+  test.setTimeout(100_000)
+  const zip = await JSZip.loadAsync(await xlsxWithA1('seed'))
+  zip.file('xl/worksheets/sheet1.xml',
+    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' +
+    '<row r="1"><c r="A1"><f>1+1</f><v>2</v></c><c r="B1"><f>3+1</f><v>4</v></c></row>' +
+    '<row r="80000"><c r="D80000"><f>1+8</f><v>9</v></c></row></sheetData></worksheet>')
+  const { execute, save, input, mimeType } = await openEditableWorkbook(page, 'inventory.xlsx', {
+    buffer: await zip.generateAsync({ type: 'nodebuffer' }), readyText: '3 个公式实时重算',
+  })
+  const list = async (after?: string) => (await execute('xlsx.formula.list', {
+    sheet: 'Sheet1', limit: 2, ...(after && { after }),
+  }))?.output
+  expect(await list()).toMatchObject({ items: [
+    { address: 'A1', formula: '=1+1' }, { address: 'B1', formula: '=3+1' },
+  ], nextAfter: 'B1' })
+  expect(await list('B1')).toMatchObject({ items: [{ address: 'D80000', formula: '=1+8' }], nextAfter: null })
+  await execute('xlsx.range.set_values', { sheet: 'Sheet1', range: 'B1', values: [[6]] })
+  await execute('xlsx.cell.set_formula', { sheet: 'Sheet1', address: 'C3', formula: '=B1+1' })
+  expect(await list('A1')).toMatchObject({ items: [
+    { address: 'C3', formula: '=B1+1' }, { address: 'D80000', formula: '=1+8' },
+  ], nextAfter: null })
+  await execute('xlsx.history.undo', {})
+  expect(await list('A1')).toMatchObject({ items: [{ address: 'D80000' }], nextAfter: null })
+  await execute('xlsx.history.redo', {})
+  const bytes = await save()
+  await input.setInputFiles({ name: 'reopened-inventory.xlsx', mimeType, buffer: bytes })
+  expect(await list('A1')).toMatchObject({ items: [
+    { address: 'C3', formula: '=B1+1' }, { address: 'D80000', formula: '=1+8' },
+  ], nextAfter: null })
+  await execute('xlsx.row.insert', { sheet: 'Sheet1', row: 1, count: 1 })
+  expect(await list('A1')).toMatchObject({ items: [
+    { address: 'A2', formula: '=1+1' }, { address: 'C4', formula: '=B2+1' },
+  ], nextAfter: 'C4' })
+  expect(await list('C4')).toMatchObject({ items: [{ address: 'D80001' }], nextAfter: null })
+  await execute('xlsx.history.undo', {})
+  expect(await list('C3')).toMatchObject({ items: [{ address: 'D80000' }], nextAfter: null })
+  expect(await page.evaluate(() => window.__codexVisualHost.editorLoads)).toBe(1)
+})
+
+for (const [kind, formula, file] of [
+  ['direct', "B1+'Rates Raw'!A1", 'linked-budget.xlsx'],
+  ['literal INDIRECT', `B1+INDIRECT("'Rates Raw'!$A$1")`, 'indirect-budget.xlsx'],
+  ['fixed OFFSET', "B1+OFFSET('Rates Raw'!A2,-1,0)", 'offset-budget.xlsx'],
+  ['cell-driven INDIRECT', 'B1+INDIRECT(C1)', 'indirect-address.xlsx'],
+  ['cell-driven OFFSET', "B1+OFFSET('Rates Raw'!A1,C1,0)", 'offset-address.xlsx'],
+] as const) {
+  test(`a streamed workbook recalculates its visible cross-sheet formula and saves typed edits through undo (${kind})`, async ({ page }) => {
+    test.setTimeout(90_000)
+    const zip = await JSZip.loadAsync(await xlsxWithA1('seed'))
+    const book = 'xl/workbook.xml',
+      rels = 'xl/_rels/workbook.xml.rels',
+      types = '[Content_Types].xml'
+    const ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+    const part = (rows: string) =>
+      `<worksheet xmlns="${ns}"><sheetData>${rows}</sheetData></worksheet>`
+    const indirectCell = kind === 'cell-driven INDIRECT'
+    const variable = indirectCell || kind === 'cell-driven OFFSET'
+    const pointer = indirectCell ? '<c r="C1" t="inlineStr"><is><t>\'Rates Raw\'!A1</t></is></c>'
+      : variable ? '<c r="C1"><v>0</v></c>' : ''
+    zip.file(
+      'xl/worksheets/sheet1.xml',
+      part(`<row r="1"><c r="A1"><f>${formula}</f><v>5</v></c><c r="B1"><v>2</v></c>${pointer}</row>`),
+    )
+    const others = [
+      { n: 2, name: 'Rates Raw', rows: '<row r="1"><c r="A1"><v>3</v></c></row><row r="2"><c r="A2"><v>9</v></c></row>' },
+      {
+        n: 3,
+        name: 'Archive',
+        rows: `<row r="1"><c r="A1"><f>${variable ? '1+9' : 'INDIRECT("B1")'}</f><v>10</v></c></row><row r="80000">${variable ? '<c r="C80000"><v>9</v></c>' : ''}<c r="D80000" t="inlineStr"><is><r><rPr><i/></rPr><t>Archived</t></r></is></c></row>`,
+      },
+    ]
+    for (const { n, name, rows } of others) {
+      zip.file(
+        book,
+        (await zip.file(book)!.async('string')).replace(
+          '</sheets>',
+          `<sheet name="${name}" sheetId="${n}" r:id="tab${n}"/></sheets>`,
+        ),
+      )
+      zip.file(
+        rels,
+        (await zip.file(rels)!.async('string')).replace(
+          '</Relationships>',
+          `<Relationship Id="tab${n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${n}.xml"/></Relationships>`,
+        ),
+      )
+      zip.file(
+        types,
+        (await zip.file(types)!.async('string')).replace(
+          '</Types>',
+          `<Override PartName="/xl/worksheets/sheet${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`,
+        ),
+      )
+      zip.file(`xl/worksheets/sheet${n}.xml`, part(rows))
+    }
+    const { editor, input, mimeType, execute, save } = await openEditableWorkbook(page, file, {
+      buffer: await zip.generateAsync({ type: 'nodebuffer' }),
+      readyText: variable ? '2 个公式实时重算' : '1 个公式实时重算',
+    })
+    const value = () =>
+      page.evaluate(() => {
+        const selection = window.__codexVisualHost.lastPollArguments?.selection as
+          { activeCell?: { address: string; value: unknown } } | undefined
+        return selection?.activeCell?.address === 'A1' ? selection.activeCell.value : null
+      })
+    const showA1 = async () => {
+      const box = editor.getByRole('textbox', { name: 'Name Box' })
+      await box.fill('A1')
+      await box.press('Enter')
+    }
+    await execute('xlsx.range.set_values', { sheet: 'Sheet1', range: 'B1', values: [[7]] })
+    await showA1()
+    await expect.poll(value).toBe(10)
+    await execute('xlsx.history.undo', {})
+    await showA1()
+    await expect.poll(value).toBe(5)
+    await execute('xlsx.history.redo', {})
+    await showA1()
+    await expect.poll(value).toBe(10)
+    if (variable) {
+      await execute('xlsx.range.set_values', { sheet: 'Sheet1', range: 'C1', values: [[indirectCell ? 'Archive!C80000' : 1]] })
+      await showA1()
+      await expect.poll(value).toBe(16)
+      await execute('xlsx.history.undo', {})
+      await showA1()
+      await expect.poll(value).toBe(10)
+      await execute('xlsx.history.redo', {})
+      await showA1()
+      await expect.poll(value).toBe(16)
+    }
+    const bytes = await save()
+    const result = await JSZip.loadAsync(bytes)
+    await test.info().attach(file, { body: bytes, contentType: mimeType })
+    const savedCell = await page.evaluate(xml => {
+      const doc = new DOMParser().parseFromString(xml, 'application/xml')
+      const cell = doc.querySelector('c[r="A1"]')
+      return { formula: cell?.querySelector('f')?.textContent, cached: cell?.querySelector('v')?.textContent }
+    }, await result.file('xl/worksheets/sheet1.xml')!.async('string'))
+    expect(savedCell).toEqual({ formula, cached: variable ? '16' : '10' })
+    expect(await result.file('xl/worksheets/sheet3.xml')!.async('string')).toBe(part(others[1]!.rows))
+    await input.setInputFiles({ name: file, mimeType, buffer: bytes })
+    await showA1()
+    await expect.poll(value).toBe(variable ? 16 : 10)
+    expect(await page.evaluate(() => window.__codexVisualHost.editorLoads)).toBe(1)
+  })
+}
+
+test('combo Select Data and typed series edits share undo and preserve native plot axes', async ({
+  page,
+}) => {
+  const { editor, input, mimeType, execute, save } = await openEditableWorkbook(page, 'combo.xlsx')
+  await execute('xlsx.range.set_values', {
+    sheet: 'Sheet1',
+    range: 'A1:D5',
+    values: [
+      ['Quarter', 'Sales', 'Cost', 'Rate'],
+      ['Jan', 80, 40, 0.5],
+      ['Feb', 100, 57, 0.6],
+      ['Mar', 90, 59, 0.4],
+      ['Apr', 110, 51, 0.8],
+    ],
+  })
+  await execute('xlsx.chart.add', {
+    sheet: 'Sheet1',
+    dataRange: 'A1:D5',
+    type: 'combo',
+    anchorCell: 'E2',
+  })
+  const initial = await save()
+  await input.setInputFiles({ name: 'working-combo.xlsx', mimeType, buffer: initial })
+  const figure = editor.locator('.xlsx-chart')
+  await expect(figure.locator('polyline[data-series-index]')).toHaveCount(1)
+  await figure.click({ button: 'right' })
+  await editor.getByText('选择数据…', { exact: true }).click()
+  const dialog = editor.getByRole('dialog', { name: '选择数据源' })
+  const plots = dialog.getByLabel('系列类型')
+  const axes = dialog.getByLabel('次坐标轴')
+  await expect(plots).toHaveCount(3)
+  await expect(axes.nth(2)).toBeChecked()
+  await plots.nth(1).selectOption('line')
+  await dialog.getByRole('button', { name: '确定', exact: true }).click()
+  await expect(figure.locator('polyline[data-series-index]')).toHaveCount(2)
+  await execute('xlsx.history.undo', {})
+  await expect(figure.locator('polyline[data-series-index]')).toHaveCount(1)
+  await execute('xlsx.history.redo', {})
+  await expect(figure.locator('polyline[data-series-index]')).toHaveCount(2)
+  const categories = ['Jan', 'Feb', 'Mar', 'Apr']
+  const categoriesRef = "'Sheet1'!$A$2:$A$5"
+  await execute('xlsx.chart.set_series', {
+    chartId: 'file-chart-xl-charts-chart1-xml',
+    series: [
+      {
+        name: 'Sales',
+        values: [80, 100, 90, 110],
+        categories,
+        categoriesRef,
+        valuesRef: "'Sheet1'!$B$2:$B$5",
+        plot: 'barChart',
+      },
+      { name: 'Cost adjusted', values: [41, 55, 60, 52], categories, plot: 'lineChart' },
+      {
+        name: 'Rate',
+        values: [0.5, 0.6, 0.4, 0.8],
+        categories,
+        categoriesRef,
+        valuesRef: "'Sheet1'!$D$2:$D$5",
+        plot: 'lineChart',
+        secondaryAxis: true,
+      },
+    ],
+  })
+  const bytes = await save()
+  const zip = await JSZip.loadAsync(bytes)
+  const xml = await zip.file('xl/charts/chart1.xml')!.async('string')
+  const groups = [...xml.matchAll(/<c:(barChart|lineChart)>([\s\S]*?)<\/c:\1>/g)]
+  expect(groups.map((g) => g[1])).toEqual(['barChart', 'lineChart', 'lineChart'])
+  expect(groups[1]![2]).toContain('Cost adjusted')
+  expect(groups[1]![2]).toContain('<c:axId val="100000002"/>')
+  expect(groups[2]![2]).toContain('Rate')
+  expect(groups[2]![2]).toContain('<c:axId val="100000004"/>')
+  await input.setInputFiles({ name: 'reopened-combo.xlsx', mimeType, buffer: bytes })
+  await expect(editor.locator('.workbook-status')).toContainText('reopened-combo.xlsx')
+  await expect(figure.locator('polyline[data-series-index]')).toHaveCount(2)
+  await figure.click()
+  await editor.getByRole('button', { name: '图表设计', exact: true }).click()
+  await editor.getByRole('button', { name: '选择数据', exact: true }).click()
+  await expect(axes.nth(1)).not.toBeChecked()
+  await expect(axes.nth(2)).toBeChecked()
+})
+
+test('pivot value display modes share typed, dialog and native undo state after reopen', async ({
+  page,
+}) => {
+  const { editor, input, mimeType, execute, save } = await openEditableWorkbook(
+    page,
+    'show-values.xlsx',
+  )
+  await execute('xlsx.range.set_values', {
+    sheet: 'Sheet1',
+    range: 'A1:B5',
+    values: [
+      ['Region', 'Sales'],
+      ['East', 12],
+      ['West', 30],
+      ['East', 8],
+      ['West', 10],
+    ],
+  })
+  const base = { targetCell: 'E1', rowFields: ['Region'], columnFields: [], pageFields: [] }
+  const metric = { field: 'Sales', aggregation: 'sum', numberFormat: null, baseField: 'Region' }
+  await execute('xlsx.pivot.add', {
+    sourceSheet: 'Sheet1',
+    sourceRange: 'A1:B5',
+    targetSheet: 'Sheet1',
+    name: 'ByRegion',
+    ...base,
+    values: [{ ...metric, showAs: 'difference', baseItem: 'East' }],
+  })
+  const pivotId = 'xl/pivotTables/pivotTable1.xml'
+  const initial = await save()
+  await input.setInputFiles({ name: 'working-pivot.xlsx', mimeType, buffer: initial })
+  await expect(editor.locator('.workbook-status')).toContainText('working-pivot.xlsx')
+  const update = { pivotId, ...base, values: [{ ...metric, showAs: 'rankDescending' }] }
+  await execute('xlsx.pivot.update', update)
+  await execute('xlsx.history.undo', {})
+  const undoZip = await JSZip.loadAsync(await save())
+  expect(await undoZip.file(pivotId)!.async('string')).toContain('showDataAs="difference"')
+  await execute('xlsx.pivot.update', update)
+  await execute('xlsx.history.undo', {})
+  await execute('xlsx.history.redo', {})
+  const redone = await save()
+  const zip = await JSZip.loadAsync(redone)
+  expect(await zip.file(pivotId)!.async('string')).toContain('pivotShowAs="rankDescending"')
+  const sheet = await zip.file('xl/worksheets/sheet1.xml')!.async('string')
+  expect(sheet).toMatch(/<c\b[^>]*r="F2"[^>]*><v>2<\/v>/)
+  await input.setInputFiles({ name: 'ranked-pivot.xlsx', mimeType, buffer: redone })
+  await expect(editor.locator('.workbook-status')).toContainText('ranked-pivot.xlsx')
+  const name = editor.getByRole('textbox', { name: 'Name Box' })
+  await name.fill('E2')
+  await name.press('Enter')
+  await editor.getByRole('button', { name: '插入', exact: true }).click()
+  await editor.getByRole('button', { name: /编辑数据透视表/ }).click()
+  const dlg = editor.getByRole('dialog')
+  const showAs = dlg.getByRole('combobox', { name: '显示方式' })
+  await expect(showAs).toHaveValue('rankDescending')
+  await showAs.selectOption('percentDiff')
+  await expect(dlg.getByLabel('基字段')).toHaveValue('Region')
+  await dlg.getByLabel('基项').fill('West')
+  await dlg.getByRole('button', { name: /应用|确定/ }).click()
+  const changed = await JSZip.loadAsync(await save())
+  expect(await changed.file(pivotId)!.async('string')).toContain(
+    'showDataAs="percentDiff" baseField="0" baseItem="1"',
+  )
+})
+
+test('a column and XY chart keeps each series, numeric X spacing and cell links through editing and reopening', async ({ page }) => {
+  test.setTimeout(120_000)
+  const { editor, input, mimeType, execute, save } = await openEditableWorkbook(page, 'source.xlsx')
+  await execute('xlsx.range.set_values', {
+    sheet: 'Sheet1', range: 'A1:E4',
+    values: [['Region', 'Budget', 'Sample', 'Y', 'Revised'], ['North', 14, 1, 2, 4],
+      ['South', 28, 2, 8, 20], ['West', 21, 10, 4, 30]],
+  })
+  await execute('xlsx.chart.add', { sheet: 'Sheet1', dataRange: 'A1:C4', type: 'combo', anchorCell: 'G2' })
+  const zip = await JSZip.loadAsync(await save())
+  const chartPath = 'xl/charts/chart1.xml'
+  const source = await zip.file(chartPath)!.async('string')
+  const numeric = (tag: string, column: string, values: number[]) =>
+    `<c:${tag}><c:numRef><c:f>Sheet1!$${column}$2:$${column}$4</c:f><c:numCache><c:formatCode>0.0</c:formatCode><c:ptCount val="3"/>` +
+    values.map((v, i) => `<c:pt idx="${i}"><c:v>${v}</c:v></c:pt>`).join('') + `</c:numCache></c:numRef></c:${tag}>`
+  const scatter = '<c:scatterChart><c:scatterStyle val="marker"/><c:ser><c:idx val="1"/><c:order val="1"/>' +
+    '<c:tx><c:v>Observations</c:v></c:tx><c:marker><c:symbol val="diamond"/></c:marker>' +
+    numeric('xVal', 'C', [1, 2, 10]) + numeric('yVal', 'D', [2, 8, 4]) +
+    '</c:ser><c:axId val="100000003"/><c:axId val="100000004"/></c:scatterChart>'
+  const xAxis = '<c:valAx><c:axId val="100000003"/><c:scaling><c:orientation val="minMax"/></c:scaling>' +
+    '<c:delete val="1"/><c:axPos val="b"/><c:crossAx val="100000004"/></c:valAx>'
+  zip.file(chartPath, source.replace(/<c:lineChart>[\s\S]*?<\/c:lineChart>/, () => scatter)
+    .replace(/<c:catAx>[\s\S]*?<\/c:catAx>/g, axis => axis.includes('val="100000003"') ? xAxis : axis))
+  await input.setInputFiles({ name: 'sales-xy.xlsx', mimeType, buffer: await zip.generateAsync({ type: 'nodebuffer' }) })
+  const figure = editor.locator('.xlsx-chart')
+  const bars = figure.locator('svg rect')
+  const dots = figure.locator('svg circle')
+  await expect(figure).toContainText('Observations')
+  await expect(bars).toHaveCount(3)
+  await expect(dots).toHaveCount(3)
+  const spacing = () => dots.evaluateAll(elements => {
+    const [a, b, c] = elements.map(el => Number(el.getAttribute('cx')))
+    return (c! - b!) / (b! - a!)
+  })
+  await expect.poll(spacing).toBeCloseTo(8, 4)
+  await figure.locator('.chart-edit-button').click()
+  await figure.locator('.chart-editor-series').first().locator('input').first().fill('E2:E4')
+  await figure.locator('.chart-editor-apply').click()
+  await expect(figure.locator('.chart-editor-apply')).toHaveCount(0)
+  await execute('xlsx.chart.update', { chartId: 'file-chart-xl-charts-chart1-xml',
+    series: [{ index: 1, name: 'Measurements', categories: ['0.5', '1.5', '6.5'], values: [-2, 3, 1] }] })
+  await expect(figure).toContainText('Measurements')
+  await expect.poll(spacing).toBeCloseTo(5, 4)
+  await execute('xlsx.history.undo', {})
+  await expect(figure).toContainText('Observations')
+  await expect.poll(spacing).toBeCloseTo(8, 4)
+  await execute('xlsx.history.redo', {})
+  await expect(figure).toContainText('Measurements')
+  for (const value of [8, 12]) {
+    const before = await bars.first().getAttribute('height')
+    await execute('xlsx.range.set_values', { sheet: 'Sheet1', range: 'E2', values: [[value]] })
+    await expect(bars.first()).not.toHaveAttribute('height', before!)
+  }
+  const bytes = await save()
+  const saved = await JSZip.loadAsync(bytes)
+  const native = await saved.file(chartPath)!.async('string')
+  const bar = /<c:barChart>[\s\S]*?<\/c:barChart>/.exec(native)![0]
+  const xy = /<c:scatterChart>[\s\S]*?<\/c:scatterChart>/.exec(native)![0]
+  expect(bar).toMatch(/<c:f>[^<]*!\$E\$2:\$E\$4<\/c:f>/)
+  expect(bar).toContain('<c:pt idx="0"><c:v>12</c:v></c:pt>')
+  expect(bar).toContain('<c:v>North</c:v>')
+  expect(xy).toContain('<c:marker><c:symbol val="diamond"/></c:marker>')
+  expect(xy).toContain('<c:xVal><c:numLit><c:formatCode>0.0</c:formatCode>')
+  expect(xy).toContain('<c:yVal><c:numLit>')
+  expect(xy).toContain('<c:v>-2</c:v>')
+  expect(native).toContain(xAxis)
+  await test.info().attach('sales-xy.xlsx', { body: bytes, contentType: mimeType })
+  await input.setInputFiles({ name: 'reopened-xy.xlsx', mimeType, buffer: bytes })
+  await expect(editor.locator('.workbook-status')).toContainText('reopened-xy.xlsx')
+  await expect(bars).toHaveCount(3)
+  await expect.poll(spacing).toBeCloseTo(5, 4)
+  expect(await page.evaluate(() => window.__codexVisualHost.editorLoads)).toBe(1)
+})
+
+test('column, area and line groups share Select Data, native undo and exported axes', async ({ page }) => {
+  test.setTimeout(90_000)
+  const { editor, input, mimeType, execute, save } = await openEditableWorkbook(page, 'plan.xlsx')
+  await execute('xlsx.range.set_values', { sheet: 'Sheet1', range: 'A1:D5',
+    values: [['Period', 'Actual', 'Plan', 'Rate'], ['Q1', 10, 2, 0.2], ['Q2', 20, 4, 0.4],
+      ['Q3', 30, 6, 0.6], ['Q4', 40, 8, 0.8]] })
+  const created = await execute('xlsx.chart.add', { sheet: 'Sheet1', dataRange: 'A1:D5', type: 'combo', anchorCell: 'F2' })
+  const chartId = (created?.output as { visualId: string }).visualId
+  const categories = ['Q1', 'Q2', 'Q3', 'Q4']
+  await execute('xlsx.chart.set_series', { chartId, series: [
+    { name: 'Actual', categories, values: [10, 20, 30, 40], plot: 'barChart' },
+    { name: 'Plan', categories, values: [2, 4, 6, 8], plot: 'areaChart' },
+    { name: 'Rate', categories, values: [0.2, 0.4, 0.6, 0.8], plot: 'lineChart', secondaryAxis: true },
+  ] })
+  const figure = editor.locator('.xlsx-chart')
+  await expect(figure.locator('svg rect')).toHaveCount(4)
+  await expect(figure.locator('svg polygon')).toHaveCount(1)
+  await expect(figure.locator('polyline[data-series-index]')).toHaveCount(1)
+  const chartPath = 'xl/charts/chart1.xml'
+  const areaGroup = async (bytes: Buffer) => {
+    const zip = await JSZip.loadAsync(bytes)
+    const xml = await zip.file(chartPath)!.async('string')
+    return /<c:areaChart>[\s\S]*?<\/c:areaChart>/.exec(xml)?.[0]
+  }
+  const added = await save()
+  expect(await areaGroup(added)).toContain('<c:axId val="100000001"/><c:axId val="100000002"/>')
+  await input.setInputFiles({ name: 'file-plan.xlsx', mimeType, buffer: added })
+  await expect(editor.locator('.workbook-status')).toContainText('file-plan.xlsx')
+  const polygon = figure.locator('svg polygon')
+  const shapeBefore = await polygon.getAttribute('points')
+  await figure.click({ button: 'right' })
+  await editor.getByText('选择数据…', { exact: true }).click()
+  const dialog = editor.getByRole('dialog', { name: '选择数据源' })
+  await expect(dialog.getByLabel('系列类型').nth(1)).toHaveValue('area')
+  const axes = dialog.getByLabel('次坐标轴')
+  await axes.nth(1).check()
+  await dialog.getByRole('button', { name: '确定', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(polygon).not.toHaveAttribute('points', shapeBefore!)
+  const shapeAfter = await polygon.getAttribute('points')
+  await execute('xlsx.history.undo', {})
+  await expect(polygon).toHaveAttribute('points', shapeBefore!)
+  await execute('xlsx.history.redo', {})
+  await expect(polygon).toHaveAttribute('points', shapeAfter!)
+  const moved = await save()
+  expect(await areaGroup(moved)).toContain('<c:axId val="100000003"/><c:axId val="100000004"/>')
+  await test.info().attach('three-family.xlsx', { body: moved, contentType: mimeType })
+  await input.setInputFiles({ name: 'reopened-plan.xlsx', mimeType, buffer: moved })
+  await expect(editor.locator('.workbook-status')).toContainText('reopened-plan.xlsx')
+  await expect(polygon).toHaveAttribute('points', shapeAfter!)
+  expect(await page.evaluate(() => window.__codexVisualHost.editorLoads)).toBe(1)
+})
+
+test('migration-start Excel resizes and renames a file table and saves What-If samples from the mounted sheet',async({page})=>{
+  const {editor,execute,save}=await openEditableWorkbook(page,'Design.xlsx',{buffer:await xlsxWithTableSource(),readyText:'Design.xlsx'})
+  await editor.getByRole('button',{name:'Format as Table',exact:true}).click()
+  await editor.getByRole('option',{name:'表设计',exact:true}).click()
+  const dialog = editor.getByRole('dialog',{name:'表设计'})
+  await dialog.locator('input[name="firstColumn"]').check()
+  await dialog.locator('button[type="submit"]').click()
+  await expect(dialog).toHaveCount(0)
+  await execute('xlsx.history.undo',{})
+  await execute('xlsx.table.set_design',{sheet:'Sheet1',table:'SalesTable',range:'A1:C3'})
+  await execute('xlsx.range.set_filter_values',{sheet:'Sheet1',range:'A1:C3',column:'A',values:['East'],includeBlank:false})
+  await execute('xlsx.history.undo',{})
+  await execute('xlsx.table.set_design',{sheet:'Sheet1',table:'SalesTable',name:'Revenue',range:'A1:C3',firstColumn:true,bandedColumns:true,filterButton:false})
+  const check=async(bytes:Buffer)=>{
+    const z=await JSZip.loadAsync(bytes)
+    const t=await z.file('xl/tables/table1.xml')!.async('text')
+    expect(t).toContain('displayName="Revenue"')
+    expect(t).toContain('ref="A1:C3"')
+    expect(t).toContain('showFirstColumn="1"')
+    expect(t).not.toContain('<autoFilter')
+    return z
+  }
+  await check(await save())
+  await execute('xlsx.range.set_values',{sheet:'Sheet1',range:'E4:E6',values:[[1],[3],[5]]})
+  await execute('xlsx.cell.set_formula',{sheet:'Sheet1',address:'F3',formula:'=H1*2'})
+  await execute('xlsx.range.set_values',{sheet:'Sheet1',range:'H1',values:[[7]]})
+  await execute('xlsx.calculation.data_table',{tableRange:'E3:F6',columnInputCell:'H1'})
+  await execute('xlsx.history.undo',{})
+  const restored=await check(await save())
+  expect(await restored.file('xl/worksheets/sheet1.xml')!.async('text')).not.toMatch(/<c\b[^>]*r="F6"[^>]*>\s*<v>10</)
+  await execute('xlsx.calculation.data_table',{tableRange:'E3:F6',columnInputCell:'H1'})
+  const z=await check(await save()), data=await z.file('xl/worksheets/sheet1.xml')!.async('text')
+  for(const [address,value] of [['F4',2],['F5',6],['F6',10],['H1',7]]) expect(data).toMatch(new RegExp('<c\\b[^>]*r="'+address+'"[^>]*>\\s*<v>'+value+'</v>'))
+  await editor.getByRole('button',{name:'数据',exact:true}).first().click()
+  await editor.getByRole('button',{name:/模拟分析/}).first().click()
+  await expect(editor.getByText(/模拟运算表|数据表/, {exact:false}).last()).toBeVisible()
 })

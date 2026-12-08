@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for active-sheet formula loading in the browser.
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { activateFormulaClosure } from '../src/renderer/univer-sync'
@@ -115,10 +116,54 @@ describe('activateFormulaClosure structural-edit race', () => {
     expect(state.closure.pinned.get('sheet-2')?.get('0:0')).toEqual({ v: 2 })
   })
 
+  it.each(["'Beta'!A1*2", `INDIRECT("'Beta'!$A$1")*2`])('activates the visible sheet and its precedents for %s without loading unrelated tabs', async (formula) => {
+    const state = closureState()
+    state.closure.bySheet = new Map()
+    const patches: PatchCall[] = []
+    const tabs = { active: 'sheet-1' }
+    const workbook = {
+      getActiveSheet: () => ({ getSheetId: () => tabs.active }),
+      getSheetBySheetId: (id: string) => stubWorksheet(id, patches),
+    }
+    const runtime = { univerAPI: { getActiveWorkbook: () => workbook } }
+    const sheets = [...state.file.sheets, sheetMeta('sheet-3', 'Unrelated')]
+    Object.assign(state.file, { sheets })
+    const values = new Map([
+      ['sheet-1', { row: 0, column: 0, formula, value: 6 }],
+      ['sheet-2', { row: 0, column: 0, formula: '1+2', value: 3 }],
+      ['sheet-3', { row: 0, column: 0, formula: 'INDIRECT("missing")', value: 9 }],
+    ])
+    const queries: string[] = []
+    Object.assign(globalThis, {
+      window: {
+        desktopApi: {
+          readWorkbookFormulas: async ({ sheetId }: { sheetId: string }) => {
+            queries.push(sheetId)
+            return { cells: [values.get(sheetId)!], indexingComplete: true, truncated: false }
+          },
+          readWorkbookRange: async ({ sheetId }: { sheetId: string }) => ({
+            cells: [values.get(sheetId)!],
+            rows: [],
+            indexingComplete: true,
+          }),
+        },
+      },
+    })
+    await activateFormulaClosure(runtime as never, { current: state }, () => {})
+    expect(queries).toEqual(['sheet-1', 'sheet-2'])
+    expect(state.closure.pinned.get('sheet-1')?.get('0:0')).toEqual({ f: formula, v: 6 })
+    expect(state.closure.pinned.get('sheet-2')?.get('0:0')).toEqual({ f: '1+2', v: 3 })
+    tabs.active = 'sheet-3'
+    await activateFormulaClosure(runtime as never, { current: state }, () => {})
+    expect(state.closure.bySheet.get('sheet-3')).toBe('unavailable')
+    expect(state.closure.pinned.has('sheet-3')).toBe(false)
+    expect(state.closure.pinned.has('sheet-2')).toBe(true)
+  })
+
   it('gives up and drops all pins when a structural edit lands during an install read', async () => {
     const state = closureState()
     const patches: PatchCall[] = []
-    // The first sheet installs cleanly; while the second sheet's read is in
+    // The first read is staged. While the second sheet's read is in
     // flight the user inserts rows. Installing that file-space result (or
     // keeping the already-stored pins for later re-application) would land
     // cells at shifted screen positions.
@@ -133,7 +178,7 @@ describe('activateFormulaClosure structural-edit race', () => {
     await activateFormulaClosure(stubRuntime(patches) as never, { current: state }, () => undefined)
 
     expect(state.closure.status).toBe('unavailable')
-    expect(patches).toHaveLength(1)
+    expect(patches).toHaveLength(0)
     expect(state.closure.pinned.size).toBe(0)
   })
 })

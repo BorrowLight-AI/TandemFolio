@@ -1,3 +1,5 @@
+// Modified by TandemFolio contributors for native workbook save fidelity.
+import JSZip from 'jszip'
 import { describe, expect, it } from 'vitest'
 
 import { createBufferEntrySource, planCellEditsToXlsx } from '../src/gateway/xlsx-gateway'
@@ -52,6 +54,17 @@ describe('table additions', () => {
     const contentTypes = plan.replaced.get('[Content_Types].xml')
     expect(contentTypes).toContain('PartName="/xl/tables/table1.xml"')
     expect(contentTypes).toContain('spreadsheetml.table+xml')
+  })
+
+  it('registers new tables at the worksheet level while preserving nested rule extensions', async () => {
+    const zip = await JSZip.loadAsync(await buildEditFixture())
+    const path = 'xl/worksheets/sheet1.xml'
+    const nested = '<conditionalFormatting sqref="A1"><cfRule type="dataBar" priority="1"><extLst><ext uri="rule"/></extLst></cfRule></conditionalFormatting>'
+    const extension = '<extLst><ext uri="sheet"/></extLst>'
+    const xml = await zip.file(path)!.async('string')
+    zip.file(path, xml.replace('</worksheet>', nested + extension + '</worksheet>'))
+    const plan = await planWith([tableAddition()], await zip.generateAsync({ type: 'nodebuffer' }))
+    expect(plan.replaced.get(path)).toContain(nested + '<tableParts count="1"><tablePart r:id="rId1"/></tableParts>' + extension)
   })
 
   it('honors style and banding options and escapes names', async () => {

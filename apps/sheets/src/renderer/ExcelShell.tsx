@@ -1,5 +1,5 @@
 // Modified by TandemFolio contributors: expose the shared UI-language selector.
-import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { platformShortcuts } from '@genoffice/i18n'
 import {
   EditorFileIcon,
@@ -19,7 +19,9 @@ import {
 } from './ribbon-icons'
 
 import { ColorDropdown } from './ColorDropdown'
+import { setSpellingEnabled, spellingEnabled, subscribeSpelling } from './spellcheck-pref'
 import { useI18n, type StringKey } from './i18n/locale'
+import { xlsxTableStyles } from '../shared/table-styles'
 import type { DefinedNameAction, DefinedNameRow } from './NameManagerDialog'
 import { categoryOptionForPattern, NUMBER_FORMAT_CATEGORIES } from './number-format'
 import { type SelectionFormat } from './selection-format'
@@ -32,6 +34,8 @@ import type { SubtotalConfig } from './SubtotalDialog'
 import type { ConsolidateConfig } from './consolidate'
 import type { HeaderFooterResult } from './HeaderFooterDialog'
 import type { HeaderFooterParts } from './header-footer-types'
+import type { selectedFileTableDesign, FileTableDesignInput } from './data-tools-actions'
+import { tableOptions } from '../gateway/xlsx-table-design'
 import type { DataTableInput, DataTableOutcome } from './data-table'
 import type { GoalSeekResult } from './goal-seek'
 import type { AllowEditRange } from './AllowEditRangesDialog'
@@ -160,6 +164,7 @@ function ToolSymbol({ symbol }: { readonly symbol: string }): React.JSX.Element 
 }
 
 interface ExcelShellProps {
+  readonly customTableStyles?: readonly string[]
   readonly onOpen: () => void
   readonly fullscreen: boolean
   readonly onToggleFullscreen: () => void
@@ -223,6 +228,8 @@ interface ExcelShellProps {
   readonly onApplyFormula: (formula: string) => string | null
   readonly onCreateSubtotal: (config: SubtotalConfig) => string | null
   readonly onCreateConsolidate: (config: ConsolidateConfig) => string | null
+  readonly onGetTableDesign: () => ReturnType<typeof selectedFileTableDesign>
+  readonly onSetTableDesign: (sheet: string, table: string, input: FileTableDesignInput) => Promise<unknown>
   readonly onDataTable: (input: DataTableInput) => Promise<DataTableOutcome>
   readonly onGoalSeek: (setCell: string, toValue: number, byCell: string) => Promise<GoalSeekResult>
   /// Prefill for the Consolidate reference input (current multi-cell selection).
@@ -254,6 +261,7 @@ export interface PageLayoutEcho {
 }
 
 export function ExcelShell({
+  customTableStyles = [],
   onOpen,
   fullscreen,
   onToggleFullscreen,
@@ -282,6 +290,8 @@ export function ExcelShell({
   onCreateConsolidate,
   onGoalSeek,
   onDataTable,
+  onGetTableDesign,
+  onSetTableDesign,
   onGetConsolidateDefault,
   onApplyHeaderFooter,
   onUndo,
@@ -316,6 +326,8 @@ export function ExcelShell({
   const [insertFunctionCat, setInsertFunctionCat] = useState<string | null>(null)
   const [showSubtotalDialog, setShowSubtotalDialog] = useState(false)
   const [showConsolidateDialog, setShowConsolidateDialog] = useState(false)
+  const [tableDesign, setTableDesign] = useState<ReturnType<typeof selectedFileTableDesign>>(null)
+  const [tableError, setTableError] = useState('')
   const [showDataTable, setShowDataTable] = useState(false)
   const [showGoalSeekDialog, setShowGoalSeekDialog] = useState(false)
   const [showAllowEditRanges, setShowAllowEditRanges] = useState(false)
@@ -328,6 +340,10 @@ export function ExcelShell({
       if ((event.metaKey || event.ctrlKey) && event.key === '1') {
         event.preventDefault()
         setShowFormatCells(true)
+      }
+      if (event.key === 'F7' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+        event.preventDefault()
+        onCommand('spelling')
       }
       // Excel's Go To shortcut (⌘G / Ctrl+G).
       if ((event.metaKey || event.ctrlKey) && event.key === 'g') {
@@ -449,6 +465,7 @@ export function ExcelShell({
 
         <Ribbon
           activeTab={activeTab}
+          customTableStyles={customTableStyles}
           selectionFormat={selectionFormat}
           sheetProtected={onGetSheetProtection()}
           workbookProtected={onGetWorkbookProtection()}
@@ -481,6 +498,10 @@ export function ExcelShell({
               setInsertFunctionCat(command.slice('insert-function-open:'.length))
             else if (command === 'subtotal-open') setShowSubtotalDialog(true)
             else if (command === 'consolidate-open') setShowConsolidateDialog(true)
+            else if (command === 'table-design-open') {
+              const selected = onGetTableDesign()
+              if (selected) { setTableDesign(selected); setTableError('') }
+            }
             else if (command === 'data-table-open') setShowDataTable(true)
             else if (command === 'goal-seek-open') setShowGoalSeekDialog(true)
             else if (command === 'allow-edit-ranges-open') setShowAllowEditRanges(true)
@@ -647,6 +668,28 @@ export function ExcelShell({
           onClose={() => setShowConsolidateDialog(false)}
         />
       )}
+      {tableDesign && <div className="dialog-backdrop">
+        <form className="format-cells-dialog" role="dialog" aria-modal="true" aria-label={t('appTabTableDesign')}
+          onSubmit={async event => {
+            event.preventDefault()
+            const data = new FormData(event.currentTarget)
+            const flags = Object.fromEntries(tableOptions.map(key => [key, data.has(key)]))
+            try {
+              await onSetTableDesign(tableDesign.sheet, tableDesign.table, { name: String(data.get('name')), range: String(data.get('range')), ...flags })
+              setTableDesign(null)
+            } catch (error) { setTableError(String(error instanceof Error ? error.message : error)) }
+          }}>
+          <header>{t('appTabTableDesign')}</header><section className="dialog-body">
+            <label>{t('appTableNameLabel')} <input name="name" defaultValue={tableDesign.table} required /></label>
+            <label>{t('appResizeTable')} <input name="range" defaultValue={tableDesign.range} required /></label>
+            {tableOptions.map(key => <label key={key}><input type="checkbox" name={key} defaultChecked={tableDesign[key]}/>
+              {t(({ headerRow: 'appTableOptHeaderRow', totalsRow: 'appTableOptTotalRow', filterButton: 'appTableOptFilterButton',
+                firstColumn: 'appTableOptFirstColumn', lastColumn: 'appTableOptLastColumn', bandedRows: 'appTableOptBandedRows',
+                bandedColumns: 'appTableOptBandedColumns' } as const)[key])}</label>)}
+            {tableError && <p role="alert">{tableError}</p>}
+          </section><div className="dialog-actions"><button type="button" onClick={() => setTableDesign(null)}>{t('dlgClose')}</button>
+            <button type="submit">{t('dlgOk')}</button></div>
+        </form></div>}
       {showDataTable && <DataTableDialog initialRange={onGetConsolidateDefault()} onApply={onDataTable} onClose={() => setShowDataTable(false)} />}
       {showGoalSeekDialog && (
         <GoalSeekDialog
@@ -1052,6 +1095,7 @@ function LinkDialog({
 
 function Ribbon({
   activeTab,
+  customTableStyles,
   selectionFormat,
   sheetProtected,
   workbookProtected,
@@ -1065,6 +1109,7 @@ function Ribbon({
   onIsSelectionInPivot,
 }: {
   readonly activeTab: RibbonTab
+  readonly customTableStyles: readonly string[]
   readonly selectionFormat: SelectionFormat | null
   readonly sheetProtected: boolean | null
   readonly workbookProtected: boolean | null
@@ -1079,6 +1124,7 @@ function Ribbon({
 }): React.JSX.Element {
   const { t } = useI18n()
   const [fontColor, setFontColor] = useState('#C00000')
+  const proofing = useSyncExternalStore(subscribeSpelling, spellingEnabled)
   const [fillColor, setFillColor] = useState('#FFF2CC')
   const [borderColor, setBorderColor] = useState('#000000')
   const { families: systemFontFamilies, load: loadSystemFonts } = useSystemFontFamilies()
@@ -1345,6 +1391,7 @@ function Ribbon({
             symbol="🖼"
             onClick={() => onCommand('insert-picture')}
           />
+          <button className="styles-row as-button" onClick={() => onCommand('insert-cell-picture')}>{t('appPlacePictureInCell')}</button>
           <div className="row-stack">
             <span className="styles-row" data-tip={t('appInsertShapeTitle')}>
               <ToolSymbol symbol="◇" />
@@ -1523,7 +1570,7 @@ function Ribbon({
             label={t('appNewComment')}
             detail={t('appAtSelection')}
             symbol="🗨"
-            onClick={() => onCommand('note-open')}
+            onClick={() => onCommand('comment-open')}
           />
         </RibbonGroup>
         <RibbonGroup label={t('appGroupText')}>
@@ -2190,7 +2237,11 @@ function Ribbon({
     return (
       <div className="ribbon">
         <RibbonGroup label={t('appGroupProofing')}>
-          <RibbonReserved large label={t('appSpelling')} symbol="abc" />
+          <RibbonButton large label={t('appSpelling')} detail={t('appSpellBtnDetail')} symbol="abc" disabled={!proofing} onClick={() => onCommand('spelling')} />
+          <label className="ribbon-check" title={t('appSpellToggleTip')}>
+            <input type="checkbox" checked={proofing} onChange={event => setSpellingEnabled(event.target.checked)} />
+            {t('appSpellToggle')}
+          </label>
           <RibbonReserved large label={t('appThesaurus')} symbol="🕮" />
           <RibbonButton
             large
@@ -2213,36 +2264,36 @@ function Ribbon({
             label={t('appNewComment')}
             detail={t('appNewCommentDetail')}
             symbol="🗨"
-            onClick={() => onCommand('note-open')}
+            onClick={() => onCommand('comment-open')}
           />
           <RibbonButton
             large
             label={t('appDeleteLabel')}
-            detail={t('appNoteAtSelection')}
+            detail={t('appCommentAtSelection')}
             symbol="🗑"
-            onClick={() => onCommand('note-delete')}
+            onClick={() => onCommand('comment-remove')}
           />
           <div className="row-stack">
             <button
               className="styles-row as-button"
-              data-tip={t('appNotePrevTitle')}
-              onClick={() => onCommand('note-prev')}
+              data-tip={t('appPrevious')}
+              onClick={() => onCommand('comment-prev')}
             >
               <ToolSymbol symbol="←" />
               {t('appPrevious')}
             </button>
             <button
               className="styles-row as-button"
-              data-tip={t('appNoteNextTitle')}
-              onClick={() => onCommand('note-next')}
+              data-tip={t('appNext')}
+              onClick={() => onCommand('comment-next')}
             >
               <ToolSymbol symbol="→" />
               {t('appNext')}
             </button>
             <button
               className="styles-row as-button"
-              data-tip={t('appShowCommentsTitle')}
-              onClick={() => onCommand('note-show-toggle')}
+              data-tip={t('appShowCommentsPaneTitle')}
+              onClick={() => onCommand('comment-toggle')}
             >
               <ToolSymbol symbol="🗨" />
               {t('appShowComments')}
@@ -2258,6 +2309,9 @@ function Ribbon({
             symbol="🗨"
             onClick={() => onCommand('note-open')}
           />
+          <button className="styles-row as-button" onClick={() => onCommand('note-picture-pane')}>{t('appNotePicturesToggle')}</button>
+          <button className="styles-row as-button" onClick={() => onCommand('note-delete')}>{t('appDeleteLabel')}</button>
+          <button className="styles-row as-button" onClick={() => onCommand('note-show-toggle')}>{t('appShowCommentsTitle')}</button>
         </RibbonGroup>
         <RibbonGroup label={t('appGroupProtection')}>
           <RibbonButton
@@ -2647,14 +2701,15 @@ function Ribbon({
               cover
               label="Format as Table"
               options={[
-                { value: 'TableStyleLight1', label: t('appTableStyleLight1') },
-                { value: 'TableStyleLight9', label: t('appTableStyleLight9') },
-                { value: 'TableStyleMedium2', label: t('appTableStyleMedium2') },
-                { value: 'TableStyleMedium4', label: t('appTableStyleMedium4') },
-                { value: 'TableStyleMedium7', label: t('appTableStyleMedium7') },
-                { value: 'TableStyleDark2', label: t('appTableStyleDark2') },
+                { value: 'table-design-open', label: t('appTabTableDesign') },
+                ...customTableStyles.map(name => ({ value: name, label: name })),
+                ...xlsxTableStyles.map(name => {
+                  const [, family, number] = /^TableStyle(Light|Medium|Dark)(\d+)$/.exec(name)!
+                  const detailed = ['TableStyleLight1', 'TableStyleLight9', 'TableStyleMedium2', 'TableStyleMedium4', 'TableStyleMedium7', 'TableStyleDark2'].includes(name)
+                  return { value: name, label: detailed ? t(('app' + name) as StringKey) : t(('appTableStyleFamily' + family) as StringKey) + ' ' + number }
+                }),
               ]}
-              onPick={(value) => onCommand(`format-as-table:${value}`)}
+              onPick={(value) => onCommand(value === 'table-design-open' ? value : `format-as-table:${value}`)}
             />
           </div>
           <div className="styles-row as-button" data-tip={t('appCellStylesTitle')}>

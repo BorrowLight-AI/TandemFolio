@@ -1,3 +1,10 @@
+import {
+  type PivotShowDataAs,
+  showDataAsNeedsBaseField,
+  showDataAsNeedsBaseItem,
+} from '../domain/pivot-value-modes'
+// Modified by TandemFolio contributors for native statistical PivotTable aggregations.
+import type { PivotAggregation } from '../domain/pivot-aggregation'
 import { useState } from 'react'
 
 import { useI18n, type StringKey } from './i18n/locale'
@@ -11,6 +18,7 @@ import { useI18n, type StringKey } from './i18n/locale'
 export interface PivotField {
   readonly label: string
   readonly colIndex: number
+  readonly members?: readonly string[]
 }
 
 /// Legacy v1 interface kept for SubtotalDialog which reuses PivotField.
@@ -20,7 +28,7 @@ export interface PivotConfig {
   readonly agg: 'sum' | 'count' | 'average'
 }
 
-export type PivotShowDataAsOption = 'percentOfTotal' | 'percentOfRow' | 'percentOfCol'
+export type PivotShowDataAsOption = PivotShowDataAs
 
 /// Grouping mode for dimension fields: dates by year/quarter/month, numbers by
 /// fixed-step intervals.
@@ -45,8 +53,10 @@ export interface PivotValueFilterOption {
 
 export interface PivotValueSpec {
   readonly fieldIndex: number // index into PivotField[]; -1 for calculated fields
-  readonly agg: 'sum' | 'count' | 'average' | 'max' | 'min'
+  readonly agg: PivotAggregation
   /// "Show values as" mode; undefined = normal (show the aggregate directly).
+  readonly baseField?: string | undefined
+  readonly baseItem?: string | undefined
   readonly showDataAs?: PivotShowDataAsOption | undefined
   /// Calculated field: name + formula (basic arithmetic over other field names,
   /// e.g. Revenue-Cost).
@@ -98,6 +108,10 @@ const AGG_LABELS: Record<PivotValueSpec['agg'], StringKey> = {
   average: 'dlgPivotAggAverage',
   max: 'dlgPivotAggMax',
   min: 'dlgPivotAggMin',
+  stdDev: 'dlgPivotAggStdDev',
+  stdDevp: 'dlgPivotAggStdDevp',
+  var: 'dlgPivotAggVar',
+  varp: 'dlgPivotAggVarp',
 }
 
 /// "Show values as" options; '' means normal (no showDataAs set).
@@ -106,6 +120,17 @@ const SHOW_DATA_AS_LABELS: readonly { value: PivotShowDataAsOption | ''; labelKe
   { value: 'percentOfTotal', labelKey: 'dlgPivotShowAsPctTotal' },
   { value: 'percentOfRow', labelKey: 'dlgPivotShowAsPctRow' },
   { value: 'percentOfCol', labelKey: 'dlgPivotShowAsPctCol' },
+  { value: 'percentOfParentRow', labelKey: 'dlgPivotShowAsPctParentRow' },
+  { value: 'percentOfParentCol', labelKey: 'dlgPivotShowAsPctParentCol' },
+  { value: 'index', labelKey: 'dlgPivotShowAsIndex' },
+  { value: 'percentOf', labelKey: 'dlgPivotShowAsPctOf' },
+  { value: 'percentOfParent', labelKey: 'dlgPivotShowAsPctParent' },
+  { value: 'difference', labelKey: 'dlgPivotShowAsDifference' },
+  { value: 'percentDiff', labelKey: 'dlgPivotShowAsPctDifference' },
+  { value: 'runTotal', labelKey: 'dlgPivotShowAsRunningTotal' },
+  { value: 'percentOfRunningTotal', labelKey: 'dlgPivotShowAsPctRunningTotal' },
+  { value: 'rankAscending', labelKey: 'dlgPivotShowAsRankAsc' },
+  { value: 'rankDescending', labelKey: 'dlgPivotShowAsRankDesc' },
 ]
 
 export function PivotDialog({
@@ -474,12 +499,21 @@ export function PivotDialog({
                     </>
                   )}
                   <select
+                    aria-label={t('dlgPivotShowAs')}
                     data-tip={t('dlgPivotShowAs')}
                     value={spec.showDataAs ?? ''}
                     onChange={(event) => {
                       const v = event.target.value as PivotShowDataAsOption | ''
                       // '' = normal: remove showDataAs from the spec.
-                      updateValue(i, { showDataAs: v === '' ? undefined : v })
+                      const axes = [...rowFieldIndices, ...colFieldIndices].map(
+                        (index) => fields[index]!,
+                      )
+                      const base = axes.find((field) => field.label === spec.baseField) ?? axes[0]
+                      updateValue(i, {
+                        showDataAs: v || undefined,
+                        baseField: v && showDataAsNeedsBaseField(v) ? base?.label : undefined,
+                        baseItem: v && showDataAsNeedsBaseItem(v) ? base?.members?.[0] : undefined,
+                      })
                     }}
                   >
                     {SHOW_DATA_AS_LABELS.map(({ value, labelKey }) => (
@@ -488,6 +522,46 @@ export function PivotDialog({
                       </option>
                     ))}
                   </select>
+                  {spec.showDataAs && showDataAsNeedsBaseField(spec.showDataAs) && (
+                    <label>
+                      {t('dlgPivotBaseField')}
+                      <select
+                        value={spec.baseField ?? ''}
+                        onChange={(event) => {
+                          const field = fields.find((field) => field.label === event.target.value)
+                          updateValue(i, {
+                            baseField: field?.label,
+                            baseItem: showDataAsNeedsBaseItem(spec.showDataAs!)
+                              ? field?.members?.[0]
+                              : undefined,
+                          })
+                        }}
+                      >
+                        {[...rowFieldIndices, ...colFieldIndices].map((index) => (
+                          <option key={index} value={fields[index]!.label}>
+                            {fields[index]!.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  {spec.showDataAs && showDataAsNeedsBaseItem(spec.showDataAs) && (
+                    <label>
+                      {t('dlgPivotBaseItem')}
+                      <input
+                        value={spec.baseItem ?? ''}
+                        list={`pivot-base-items-${i}`}
+                        onChange={(event) => updateValue(i, { baseItem: event.target.value })}
+                      />
+                      <datalist id={`pivot-base-items-${i}`}>
+                        {fields
+                          .find((field) => field.label === spec.baseField)
+                          ?.members?.map((item) => (
+                            <option key={item} value={item} />
+                          ))}
+                      </datalist>
+                    </label>
+                  )}
                   <select
                     data-tip={t('dlgPivotValueFilter')}
                     value={valueFilters[i]?.op ?? ''}

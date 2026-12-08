@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for paged workbook formula checks.
 import { columnIndex } from '../domain/cell-address'
 import { shiftFormulaText, StructuralShiftError } from '../gateway/xlsx-structure'
 import { isSheetRemoved } from './edit-journal'
@@ -78,26 +79,37 @@ export async function structuralDeleteFormulaError(
     if (journalCells) {
       for (const entry of journalCells.values()) if (entry.formula) texts.push(entry.formula)
     }
-    if (fileSheetIds.has(sheetId)) {
+    const qualifiedOnly = sheetId !== operation.sheetId
+    const editedError = deletedSpanTextError(texts, spec, qualifiedOnly)
+    if (editedError) return editedError
+    if (!fileSheetIds.has(sheetId)) continue
+    let offset = 0
+    for (;;) {
       let result
       try {
         result = await window.desktopApi.readWorkbookFormulas({
           sessionId: state.file.sessionId,
           sheetId,
+          offset,
+          limit: 2048,
         })
       } catch {
         return null
       }
-      if (result.truncated || !result.indexingComplete) return null
+      if (!result.indexingComplete) return null
+      const pageTexts: string[] = []
       for (const cell of result.cells) {
         if (!cell.formula) continue
         const entry = journalCells?.get(`${cell.row}:${cell.column}`)
         if (entry && (entry.hasValue || entry.formula)) continue
-        texts.push(cell.formula)
+        pageTexts.push(cell.formula)
       }
+      const error = deletedSpanTextError(pageTexts, spec, qualifiedOnly)
+      if (error) return error
+      if (!result.truncated) break
+      if (result.nextOffset === undefined || result.nextOffset <= offset) return null
+      offset = result.nextOffset
     }
-    const error = deletedSpanTextError(texts, spec, sheetId !== operation.sheetId)
-    if (error) return error
   }
   return null
 }

@@ -444,9 +444,12 @@ resource/performance budgets.
 ### December follow-up for everyday editing and file fidelity
 
 - DOCX comparisons produce independent redlines for ordinary table row and column edits. The review editor applies group decisions, native Undo and physical save/reopen. Footnote and comment text patching preserves empty paragraphs, fonts and entity spelling in unchanged runs.
+- The Sheets Select Data dialog and `xlsx.chart.set_series` share series types and primary/secondary axis assignments. The mounted pivot dialog, `xlsx.pivot.add` and `xlsx.pivot.update` share value modes and their base coordinates. Existing worksheet note artwork and author metadata are preserved during save.
 | Docs | Native text revisions in corresponding header/footer parts, scoped summaries, accept/reject via TipTap history, physical save and reopen. Verified against matching and shared parts and a LibreOffice DOCX round trip. |
 | Markdown | Native Word note links with part-local relationships and formatted labels. A note edit retains the hyperlink’s unaffected text. Verified the repeated number and clickable destination in a LibreOffice PDF. |
+| Sheets | The browser workbook address map and indexed sheet dimensions serve small range reads on sparse sheets. The desktop indexer, tab manager and native printer configuration from the three newer upstream commits use host-specific services. |
 - Word compares paragraphs, complete page fields and embedded pictures inside matching section stories. The new review copy shares the mounted editor’s decision and Undo paths. LibreOfficeDev renders accepted and rejected two-page files with the corresponding field values and logo.
+- Sheets indexes worksheet XML cooperatively and decodes shared strings and cell pages on demand. The active sheet installs bounded static cross-sheet dependencies through the retained Univer instance. Range edits, Undo, Redo and Save use the existing workbook session. Saved native formula caches carry changed values from the mounted calculation.
 ## December 4 ordered migration — DOCX comparison
 
 The Review ribbon and `docx.document.compare` carry the comparison level, ignored text differences, note-body selection and movement detection to the mounted preview and independent export. Footnote, endnote and paired move decisions use the existing ProseMirror transaction, undo and save. The DOCX build stores the shared ribbon dictionary keys once for all 19 installed translations. [Ordered worklist](upstream-review-2026-12-03.md#12-月-4-日按表顺序续迁) · [DOCX migration and tests](upstream-2026-12-docx.md#比较设置和注释正文)
@@ -467,11 +470,25 @@ The DOCX Insert ribbon, the on-page header/footer editor and `docx.header_footer
 
 Word comparison retains both native grids as tracked table rows when the grid width changes across a merged layout. Its existing review command now resolves whole paragraphs in body and nested cells, with separate decisions for other authors and retention of anchored inner tables through physical saves. [Examples and verification](upstream-2026-12-docx.md#列数变化的合并表格与内表段落)
 
+The native XLSX timeline can filter at year, quarter, month or day precision and change its displayed level independently. The mounted workbook saves independently edited member fields and visible pivot axes when a slicer and timeline update the same PivotTable. Reopening and restoring a filtered member can grow the pivot into its earlier empty cells, subject to the existing content check. [Timeline changes and evidence](upstream-2026-12-xlsx.md#时间线粒度与筛选保存)
+
+Worksheet slicer and timeline controls now restore, edit and save their full report connections. The journal keys native layout updates by PivotTable part so two reports sharing a cache each retain the correct field filters and axes. [Report connections](upstream-2026-12-xlsx.md#跨工作表的报表连接)
+
+Saved OLAP slicers can be inspected offline in the worksheet and through the typed read operation. The mounted history and downloaded native cache, view and connection were verified after an unrelated cell edit. [Read and save evidence](upstream-2026-12-xlsx.md#离线读取-olap-切片器)
+
+Chart Select Data and `xlsx.chart.set_series` handle column, area and line groups on either axis pair. The chart editor and `xlsx.chart.update` can patch a category or XY series in place while preserving its neighboring groups and links. [Packaged and independent-reader verification](upstream-2026-12-xlsx.md#混合图表的系列与坐标轴)
+
+The streamed worksheet can hydrate fixed A1 targets in INDIRECT and OFFSET, and write the mounted results to native formula caches. A read-only `xlsx.formula.list` page uses the worksheet index and mounted edits, including Undo. Structural deletion examines subsequent formula pages. [Large workbook evidence](upstream-2026-12-xlsx.md#大工作簿的动态引用与公式清单)
+
+Cell-driven INDIRECT and OFFSET can use all stored workbook inputs within the existing 50,000-cell calculation budget. Scrolling preserves edited precedents. Both fully loaded and streamed sheets write their current numeric, string and boolean caches. A bounded first-sheet preview appears during browser file opening. CRC failure leaves the prior sheet and undo stack available. [Formula evidence](upstream-2026-12-xlsx.md#大工作簿的动态引用与公式清单) · [Opening evidence](upstream-2026-12-xlsx.md#大文件打开预览)
+
 Sheets retains local threaded review for XLSX. The Review pane and six typed comment operations read and update the mounted worksheet's native note model. Existing root and reply ownership and resolved state round-trip through native thread and person parts alongside legacy notes. [Behavior and verification](upstream-2026-12-xlsx.md#线程批注)
 
 Sheets imports, previews and edits ordinary-note picture fills using the browser workbook and native note history. The broker stages local image bytes, a typed note operation attaches them and a separate operation clears the fill while retaining the note text. [Retained ordinary-note pictures](upstream-2026-12-xlsx.md#普通备注中的图片)
 
 Sheets reads and appends Excel in-cell picture metadata, renders images in visible cells, and routes local file insertion, replacement and removal through the mounted cell command. Existing rich-value references survive unrelated edits. [Native package and visual evidence](upstream-2026-12-xlsx.md#单元格内图片)
+
+The XLSX Home gallery can create a table or change its style with a workbook-defined palette or one of the 60 built-in Excel styles. The typed style query, table creation and restyling share the mounted workbook catalog. Creating or restyling a table participates in workbook Undo before saving or reopening the native table part. [Style behavior and verification](upstream-2026-12-xlsx.md#工作簿自定义表格样式)
 
 Workbook proofing uses the mounted Sheets text and native history for single corrections and workbook-wide replacements. The Review tab and F7 share the offline dictionary, per-cell and workbook dismissal scopes, and local word learning with the typed operations. [Scope and save evidence](upstream-2026-12-xlsx.md#工作簿拼写检查)
 

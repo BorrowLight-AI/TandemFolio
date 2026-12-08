@@ -1,8 +1,13 @@
 // Modified by TandemFolio contributors for browser workbook editing and bounded formula reads.
+import { PIVOT_SHOW_DATA_AS } from '../domain/pivot-value-modes'
+import { CATEGORY_COMBO_PLOTS } from '../domain/chart-plots'
+import { PIVOT_AGGREGATIONS } from '../domain/pivot-aggregation'
 import { z } from 'zod'
 
 import { ADDABLE_SHAPE_TYPES } from './shape-types'
 const MAX_RANGE_CELLS = 20_000
+export const MAX_WORKBOOK_FORMULA_CELLS = 100_000
+export const MAX_LIVE_FORMULA_CELLS = 50_000
 const commentMessageSchema = z.object({
   id: z.string(), personId: z.string(), author: z.string(), dT: z.string(), text: z.string(),
 }).strict()
@@ -41,6 +46,48 @@ const cellAreaSchema = z
     endColumn: z.number().int().nonnegative(),
   })
   .strict()
+/// OOXML customFilter comparison operators; absent means "equal". Wildcard
+/// matching (contains / begins with) is encoded in the value string itself.
+const customFilterOperatorSchema = z.enum([
+  'equal',
+  'notEqual',
+  'greaterThan',
+  'greaterThanOrEqual',
+  'lessThan',
+  'lessThanOrEqual',
+])
+
+export const filterColumnStateSchema = z
+  .object({
+    /// 0-based offset from the filter range's first column, per OOXML.
+    colId: z.number().int().nonnegative().max(16_383),
+    values: z.array(z.string().max(255)).max(10_000).optional(),
+    blank: z.boolean().optional(),
+    customs: z
+      .object({
+        and: z.boolean().optional(),
+        filters: z
+          .array(
+            z
+              .object({
+                val: z.union([z.string().max(255), z.number().finite()]),
+                operator: customFilterOperatorSchema.optional(),
+              })
+              .strict(),
+          )
+          .min(1)
+          .max(2),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict()
+  .refine(
+    (column) =>
+      column.values !== undefined || column.blank !== undefined || column.customs !== undefined,
+    { message: 'A filter column needs values, a blank flag, or custom criteria.' },
+  )
+
 const filePagePrintSettingsSchema = z
   .object({
     orientation: z.enum(['portrait', 'landscape']).optional(),
@@ -87,6 +134,35 @@ const filePagePrintSettingsSchema = z
       .optional(),
   })
   .strict()
+const tablePaletteFields = {
+  headerFill: z.string().optional(),
+  headerFontColor: z.string().optional(),
+  stripeFill: z.string().optional(),
+  secondRowStripeFill: z.string().optional(),
+  columnStripeFill: z.string().optional(),
+  secondColumnStripeFill: z.string().optional(),
+  wholeTableFill: z.string().optional(),
+  firstColumnFill: z.string().optional(),
+  lastColumnFill: z.string().optional(),
+  totalRowFill: z.string().optional(),
+  totalRowFontColor: z.string().optional(),
+  totalRowBorderColor: z.string().optional(),
+  totalRowBorderStyle: z.string().optional(),
+  bodyFontColor: z.string().optional(),
+  firstHeaderCellFontColor: z.string().optional(),
+  borderColor: z.string().optional(),
+  wholeTableBorderColor: z.string().optional(),
+  wholeTableBorderStyle: z.string().optional(),
+  innerHorizontalBorderColor: z.string().optional(),
+  innerHorizontalBorderStyle: z.string().optional(),
+  innerVerticalBorderColor: z.string().optional(),
+  innerVerticalBorderStyle: z.string().optional(),
+  headerBottomBorderColor: z.string().optional(),
+  headerBottomBorderStyle: z.string().optional(),
+}
+const customTableStyleSchema = z.object({ name: z.string(), palette: z.object(tablePaletteFields).strict() }).strict()
+export type CustomTableStyle = z.infer<typeof customTableStyleSchema>
+
 const worksheetMetadataSchema = z
   .object({
     id: z.string().min(1),
@@ -137,39 +213,20 @@ const worksheetMetadataSchema = z
         .object({
           range: cellAreaSchema,
           headerRowCount: z.number().int().nonnegative(),
+          filterButton: z.boolean().optional(),
           showRowStripes: z.boolean(),
           showColumnStripes: z.boolean(),
           /// autoFilter has live criteria: Excel re-ranks row stripes by
           /// visible order while a filter hides rows.
           filterActive: z.boolean().optional(),
+          filterColumns: z.array(filterColumnStateSchema).optional(),
           name: z.string().optional(),
           columns: z.array(z.string()).optional(),
           totalsRowCount: z.number().int().nonnegative().optional(),
           styleName: z.string().optional(),
-          headerFill: z.string().optional(),
-          headerFontColor: z.string().optional(),
-          stripeFill: z.string().optional(),
-          secondRowStripeFill: z.string().optional(),
-          columnStripeFill: z.string().optional(),
-          secondColumnStripeFill: z.string().optional(),
-          wholeTableFill: z.string().optional(),
-          firstColumnFill: z.string().optional(),
-          lastColumnFill: z.string().optional(),
-          totalRowFill: z.string().optional(),
-          totalRowFontColor: z.string().optional(),
-          totalRowBorderColor: z.string().optional(),
-          totalRowBorderStyle: z.string().optional(),
-          bodyFontColor: z.string().optional(),
-          firstHeaderCellFontColor: z.string().optional(),
-          borderColor: z.string().optional(),
-          wholeTableBorderColor: z.string().optional(),
-          wholeTableBorderStyle: z.string().optional(),
-          innerHorizontalBorderColor: z.string().optional(),
-          innerHorizontalBorderStyle: z.string().optional(),
-          innerVerticalBorderColor: z.string().optional(),
-          innerVerticalBorderStyle: z.string().optional(),
-          headerBottomBorderColor: z.string().optional(),
-          headerBottomBorderStyle: z.string().optional(),
+          showFirstColumn: z.boolean().optional(),
+          showLastColumn: z.boolean().optional(),
+          ...tablePaletteFields,
         })
         .strict(),
     ),
@@ -180,6 +237,8 @@ const worksheetMetadataSchema = z
           column: z.number().int().nonnegative(),
           author: z.string(),
           text: z.string(),
+          thread: commentThreadSchema.optional(),
+          picture: notePictureSchema.nullable().optional(),
         })
         .strict(),
     ),
@@ -193,6 +252,7 @@ const worksheetMetadataSchema = z
           .object({
             path: z.string().min(1),
             cachePath: z.string().min(1).nullable(),
+            name: z.string().optional(),
             outputRef: z.string().min(1),
             headerFill: z.string().optional(),
             headerFontColor: z.string().optional(),
@@ -267,6 +327,7 @@ const richRunSchema = z
     bold: z.boolean(),
     italic: z.boolean(),
     underline: z.boolean(),
+    underlineStyle: z.enum(['double', 'singleAccounting', 'doubleAccounting']).optional(),
     strikethrough: z.boolean(),
     color: z.string().optional(),
     size: z.number().positive().optional(),
@@ -322,6 +383,7 @@ const cellStyleSchema = z
     bold: z.boolean(),
     italic: z.boolean(),
     underline: z.boolean(),
+    underlineStyle: z.enum(['double', 'singleAccounting', 'doubleAccounting']).optional(),
     strikethrough: z.boolean(),
     wrapText: z.boolean(),
     /// OOXML alignment/@shrinkToFit; omitted when disabled.
@@ -346,6 +408,8 @@ const cellStyleSchema = z
     borderLeft: borderEdgeSchema.optional(),
     borderRight: borderEdgeSchema.optional(),
     borderDiagonal: borderEdgeSchema.optional(),
+    borderInnerHorizontal: borderEdgeSchema.optional(),
+    borderInnerVertical: borderEdgeSchema.optional(),
     diagonalUp: z.boolean(),
     diagonalDown: z.boolean(),
   })
@@ -390,6 +454,9 @@ const visualObjectSchema = z
               categoryFormat: z.string().optional(),
               color: z.string().optional(),
               lineColor: z.string().optional(),
+              plot: z.string().optional(),
+              multiLevelCategories: z.boolean().optional(),
+              secondaryAxis: z.boolean().optional(),
               trendline: z.string().optional(),
               /// `c:f` range references (groundwork for E5 data-range editing).
               valuesRef: z.string().optional(),
@@ -454,6 +521,7 @@ const visualObjectSchema = z
         categoryAxisFormat: z.string().optional(),
         gapWidthPct: z.number().optional(),
         holeSizePct: z.number().optional(),
+        pivotTablePath: z.string().min(1).max(255).optional(),
       })
       .strict()
       .optional(),
@@ -480,6 +548,77 @@ const visualObjectSchema = z
   })
   .strict()
 
+const reportPivotPaths = z.array(z.string().regex(/^xl\/pivotTables\/[A-Za-z0-9._-]+\.xml$/)).min(1).max(100)
+
+const cubeMemberName = z.object({ name: z.string(), parents: z.array(z.string()) }).strict()
+const cachedOlapSlicerSchema = z.object({
+  level: z.number().int().nonnegative(),
+  levelName: z.string(),
+  levelCaption: z.string(),
+  totalMembers: z.number().int().nonnegative(),
+  members: z.array(cubeMemberName.extend({
+    index: z.number().int().nonnegative(), caption: z.string(), noData: z.boolean(),
+  })),
+  selections: z.array(cubeMemberName),
+}).strict()
+export type CachedOlapSlicer = z.infer<typeof cachedOlapSlicerSchema>
+
+export const workbookSlicerPartSchema = z
+  .object({
+    /// `sheet-<sheetId>` — matches WorkbookFile sheets[].id.
+    sheetId: z.string().min(1),
+    worksheetPath: z.string().regex(/^xl\/[A-Za-z0-9._/-]+\.xml$/),
+    partPath: z.string().regex(/^xl\/[A-Za-z0-9._/-]+\.xml$/),
+    cachePath: z.string().regex(/^xl\/[A-Za-z0-9._/-]+\.xml$/),
+    name: z.string().min(1).max(255),
+    cacheName: z.string().min(1).max(255),
+    sourceName: z.string().max(255),
+    caption: z.string().max(255),
+    pivotPaths: reportPivotPaths.optional(),
+    pivotCacheDefinitionPath: z
+      .string()
+      .regex(/^xl\/[A-Za-z0-9._/-]+\.xml$/)
+      .nullable(),
+    /// sharedItems indices of the selected members; null = the cache carried
+    /// no item list (treat as unfiltered).
+    selectedItems: z.array(z.number().int().nonnegative()).max(100_000).nullable(),
+    olap: cachedOlapSlicerSchema.optional(),
+  })
+  .strict()
+
+export type WorkbookSlicerPart = z.infer<typeof workbookSlicerPartSchema>
+
+const timelineDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
+const timelineDatesSchema = z.object({ start: timelineDateSchema, end: timelineDateSchema }).strict()
+const timelineLevelSchema = z.enum(['year', 'quarter', 'month', 'day'])
+const timelineRangeSchema = z.union([
+  z.object({ start: z.number().int(), end: z.number().int() }).strict(),
+  timelineDatesSchema,
+])
+const timelinePathSchema = z.string().regex(/^xl\/[A-Za-z0-9._/-]+\.xml$/)
+const timelineControlSchema = z.object({
+  sheetId: z.string().min(1),
+  pivotPath: timelinePathSchema,
+  pivotPaths: reportPivotPaths.optional(),
+  sourceName: z.string().min(1).max(255),
+  caption: z.string().max(255),
+  minMonth: z.number().int(),
+  maxMonth: z.number().int(),
+  dateBounds: timelineDatesSchema.optional(),
+  level: timelineLevelSchema.optional(),
+  selectionLevel: timelineLevelSchema.optional(),
+  range: timelineRangeSchema.nullable(),
+  name: z.string().min(1).max(255).optional(),
+  cacheName: z.string().min(1).max(255).optional(),
+  partPath: timelinePathSchema.optional(),
+  cachePath: timelinePathSchema.optional(),
+}).strict()
+const workbookTimelinePartSchema = timelineControlSchema.required({
+  name: true, cacheName: true, partPath: true, cachePath: true,
+}).extend({ worksheetPath: timelinePathSchema })
+export type WorkbookTimelinePart = z.infer<typeof workbookTimelinePartSchema>
+export type WorkbookTimelineControl = z.infer<typeof timelineControlSchema>
+
 export const workbookFileSchema = z
   .object({
     sessionId: z.string().uuid(),
@@ -492,7 +631,11 @@ export const workbookFileSchema = z
     /// Original package size. Browser sessions populate this from the opened
     /// blob so formula fallback can avoid loading oversized workbooks.
     fileBytes: z.number().int().nonnegative().optional(),
+    hasCellPictures: z.boolean().optional(),
+    customTableStyles: z.array(customTableStyleSchema).optional(),
     sheets: z.array(worksheetMetadataSchema).min(1),
+    slicers: z.array(workbookSlicerPartSchema).optional(),
+    timelines: z.array(workbookTimelinePartSchema).optional(),
     styles: z.array(cellStyleSchema),
     dxfStyles: z.array(cellStyleSchema),
     visuals: z.array(visualObjectSchema),
@@ -563,6 +706,7 @@ const workbookCellRecordSchema = z
     arrayRef: z.string().max(64).optional(),
     styleIndex: z.number().int().nonnegative().optional(),
     rich: z.array(richRunSchema).optional(),
+    picture: cellPicturePartSchema.optional(),
   })
   .strict()
 
@@ -651,17 +795,30 @@ export const workbookFormulaCellsRequestSchema = z
   .object({
     sessionId: z.string().uuid(),
     sheetId: z.string().min(1),
+    offset: z.number().int().nonnegative().optional(),
+    after: z.string().regex(/^[A-Z]{1,3}[1-9][0-9]{0,6}$/).optional(),
+    limit: z.number().int().min(1).max(MAX_WORKBOOK_FORMULA_CELLS).optional(),
   })
   .strict()
 
-/// All formula cells of one sheet, for closure-mode analysis.
+/// One row-major page of worksheet formulas. Continue with nextOffset when present.
 export const workbookFormulaCellsResultSchema = z
   .object({
-    cells: z.array(workbookCellRecordSchema).max(100_000),
+    cells: z.array(workbookCellRecordSchema).max(MAX_WORKBOOK_FORMULA_CELLS),
     indexingComplete: z.boolean(),
     truncated: z.boolean(),
+    nextOffset: z.number().int().nonnegative().optional(),
   })
   .strict()
+
+export const workbookUsedCellsRequestSchema = workbookFormulaCellsRequestSchema
+  .pick({ sessionId: true, sheetId: true })
+  .extend({ limit: z.number().int().min(0).max(MAX_WORKBOOK_FORMULA_CELLS) })
+
+export interface WorkbookUsedCellsResult {
+  cells: { row: number; column: number }[]
+  truncated: boolean
+}
 
 /// IronCalc recalculation fallback (closure mode unavailable): pending edits
 /// go in as user input (formulas verbatim), evaluated values come back for the
@@ -735,7 +892,7 @@ export const workbookRecalcResultSchema = z
   })
   .strict()
 
-const MAX_SAVE_EDITS = 10_000
+export const MAX_SAVE_EDITS = 10_000
 const hexColorSchema = z.string().regex(/^#[0-9A-Fa-f]{6}$/)
 
 /// OOXML border line styles the editor can write.
@@ -814,6 +971,7 @@ export const workbookCellEditSchema = z
     style: workbookStyleEditSchema.optional(),
     /// Per-run styling for a rich-text value; `value` holds the joined text.
     rich: z.array(richRunSchema).max(1_000).optional(),
+    picture: workbookCellPictureSchema.optional(),
     /// Clear Formats / Clear All: reset the cell to the default style before
     /// applying any `style` delta.
     styleReset: z.boolean().optional(),
@@ -1065,6 +1223,11 @@ export const workbookChartEditSchema = z
             categories: z.array(z.string().max(255)).max(1_000).optional(),
             categoriesRef: z.string().max(512).optional(),
             color: hexColorSchema.optional(),
+            /// Combo charts: plot group the series joins. A fully-tagged set
+            /// re-derives the plotArea groups (single family = plain chart).
+            plot: z.enum(CATEGORY_COMBO_PLOTS).optional(),
+            /// Combo charts: the series rides the secondary axis pair.
+            secondaryAxis: z.boolean().optional(),
           })
           .strict(),
       )
@@ -1143,48 +1306,6 @@ export const workbookVisualEditSchema = z
     {
       message: 'A visual edit needs a removal, anchor, shape text, or shape fill.',
     },
-  )
-
-/// OOXML customFilter comparison operators; absent means "equal". Wildcard
-/// matching (contains / begins with) is encoded in the value string itself.
-const customFilterOperatorSchema = z.enum([
-  'equal',
-  'notEqual',
-  'greaterThan',
-  'greaterThanOrEqual',
-  'lessThan',
-  'lessThanOrEqual',
-])
-
-const filterColumnStateSchema = z
-  .object({
-    /// 0-based offset from the filter range's first column, per OOXML.
-    colId: z.number().int().nonnegative().max(16_383),
-    values: z.array(z.string().max(255)).max(10_000).optional(),
-    blank: z.boolean().optional(),
-    customs: z
-      .object({
-        and: z.boolean().optional(),
-        filters: z
-          .array(
-            z
-              .object({
-                val: z.union([z.string().max(255), z.number().finite()]),
-                operator: customFilterOperatorSchema.optional(),
-              })
-              .strict(),
-          )
-          .min(1)
-          .max(2),
-      })
-      .strict()
-      .optional(),
-  })
-  .strict()
-  .refine(
-    (column) =>
-      column.values !== undefined || column.blank !== undefined || column.customs !== undefined,
-    { message: 'A filter column needs values, a blank flag, or custom criteria.' },
   )
 
 /// Declarative per-sheet filter snapshot taken at save time. `filter: null`
@@ -1285,6 +1406,12 @@ export const workbookVisualAddSchema = z
                 valuesRef: z.string().max(512).optional(),
                 categoriesRef: z.string().max(512).optional(),
                 color: hexColorSchema.optional(),
+                /// Combo chart: plot group the series joins ('lineChart' =
+                /// line, anything else / absent = column). Untagged series
+                /// keep Insert Chart's combo shape.
+                plot: z.enum(CATEGORY_COMBO_PLOTS).optional(),
+                /// Combo chart: the series rides the secondary axis pair.
+                secondaryAxis: z.boolean().optional(),
                 /// Per-point fills (`c:dPt`), keyed by 0-based point index.
                 pointColors: z.record(z.string().regex(/^[0-9]{1,3}$/), hexColorSchema).optional(),
                 explosionPct: z.number().int().min(0).max(400).optional(),
@@ -1318,6 +1445,7 @@ export const workbookVisualAddSchema = z
           .optional(),
         gapWidthPct: z.number().int().min(0).max(500).optional(),
         holeSizePct: z.number().int().min(10).max(90).optional(),
+        pivotTablePath: z.string().min(1).max(255).optional(),
       })
       .strict()
       .optional(),
@@ -1362,6 +1490,8 @@ export const workbookNoteStateSchema = z
             column: z.number().int().nonnegative().max(16_383),
             author: z.string().max(255),
             text: z.string().max(32_767),
+            thread: commentThreadSchema.optional(),
+          picture: notePictureSchema.nullable().optional(),
           })
           .strict(),
       )
@@ -1372,7 +1502,16 @@ export const workbookNoteStateSchema = z
 /// A table (ListObject) created in the editor this session; the save writes
 /// a new xl/tables part and registers it on the worksheet. The header row is
 /// always the area's first row (headerRowCount=1).
-export const workbookTableAddSchema = z
+export const workbookTableDesignSchema = z.object({
+  sheetId: z.string().min(1), table: z.string().min(1), style: z.string().min(1).max(255).optional(),
+  name: z.string().min(1).max(255).optional(), area: cellAreaSchema.optional(),
+  columnNames: z.array(z.string().min(1).max(255)).max(16384).optional(),
+  headerRow: z.boolean().optional(), totalsRow: z.boolean().optional(), filterButton: z.boolean().optional(),
+  bandedRows: z.boolean().optional(), bandedColumns: z.boolean().optional(), firstColumn: z.boolean().optional(), lastColumn: z.boolean().optional(),
+}).strict()
+export type WorkbookTableDesign = z.infer<typeof workbookTableDesignSchema>
+
+const workbookTableAddSchema = z
   .object({
     sheetId: z.string().min(1),
     /// Table range in final (post-operation) coordinates, header row included.
@@ -1382,11 +1521,8 @@ export const workbookTableAddSchema = z
     /// Header-row cell texts captured at apply time. The save reconciles them
     /// against journaled header-cell edits; blanks become Column1, Column2, …
     columnNames: z.array(z.string().max(255)).min(1).max(1_000),
-    /// Built-in table style name; omitted = TableStyleMedium2.
-    style: z
-      .string()
-      .regex(/^TableStyle(?:Light|Medium|Dark)[1-9][0-9]?$/)
-      .optional(),
+    /// Built-in or workbook-defined table style name.
+    style: z.string().min(1).max(255).optional(),
     bandedRows: z.boolean(),
   })
   .strict()
@@ -1522,11 +1658,13 @@ export const workbookPivotAddSchema = z
           .object({
             /// Source field index; -1 for calculated fields (formula present).
             fieldIndex: z.number().int().min(-1),
-            agg: z.enum(['sum', 'count', 'average', 'max', 'min']),
+            agg: z.enum(PIVOT_AGGREGATIONS),
             /// Optional Excel number format string, e.g. "#,##0.00"
             numFmt: z.string().min(1).max(255).optional(),
             /// "Show values as" mode (percentages); absent = plain aggregate value.
-            showDataAs: z.enum(['percentOfTotal', 'percentOfRow', 'percentOfCol']).optional(),
+            showDataAs: z.enum(PIVOT_SHOW_DATA_AS).optional(),
+            baseFieldIndex: z.number().int().nonnegative().optional(),
+            baseItemIndex: z.number().int().nonnegative().optional(),
             /// Calculated field: formula (referencing source field names) plus the new
             /// field name; agg is fixed to sum.
             formula: z.string().min(1).max(1_024).optional(),
@@ -1536,6 +1674,15 @@ export const workbookPivotAddSchema = z
       )
       .min(1)
       .max(8),
+  })
+  .strict()
+
+const pivotLayoutLineSchema = z
+  .object({
+    t: z.string().max(32),
+    members: z.array(z.number().int().nullable()).max(64),
+    depth: z.number().int().nonnegative().max(64),
+    dataField: z.number().int().nonnegative().max(255),
   })
   .strict()
 
@@ -1549,6 +1696,7 @@ export const workbookSaveRequestSchema = z
     visualEdits: z.array(workbookVisualEditSchema).max(100),
     visualAdditions: z.array(workbookVisualAddSchema).max(50),
     tableAdditions: z.array(workbookTableAddSchema).max(50),
+    tableStyles: z.array(workbookTableDesignSchema).max(500).optional(),
     pivotAdditions: z.array(workbookPivotAddSchema).max(20),
     sheetOps: z.array(workbookSheetOpSchema).max(100),
     /// Final tab order (Univer sheet ids); required with any sheet op.
@@ -1572,7 +1720,7 @@ export const workbookSaveRequestSchema = z
           })
           .strict(),
       )
-      .max(MAX_SAVE_EDITS),
+      .max(MAX_LIVE_FORMULA_CELLS),
     /// pivotCacheDefinition paths to flag refreshOnLoad (recomputed pivots).
     pivotCacheRefreshPaths: z.array(z.string().regex(/^xl\/[A-Za-z0-9._/-]+\.xml$/)).max(100),
     /// Pivot output-area expansion after layout growth: on save, the
@@ -1590,6 +1738,8 @@ export const workbookSaveRequestSchema = z
             sheetId: z.string().min(1),
             newOutputRef: z.string().min(3).max(64),
             relayout: workbookPivotAddSchema.optional(),
+            rowLines: z.array(pivotLayoutLineSchema).max(100_000).optional(),
+            colLines: z.array(pivotLayoutLineSchema).max(10_000).optional(),
             pivotPath: z
               .string()
               .regex(/^xl\/pivotTables\/[A-Za-z0-9._-]+\.xml$/)
@@ -1695,6 +1845,67 @@ export const workbookSaveRequestSchema = z
       .nullable()
       .default(null),
     /// Full allow-edit-range snapshots for sheets changed this session.
+    timelineState: z.object({
+      timelines: z.array(timelineControlSchema).max(500),
+      removals: z.array(z.object({ partPath: timelinePathSchema, name: z.string().min(1).max(255) }).strict()).max(500),
+    }).strict().nullable().optional(),
+    slicerState: z
+      .object({
+        slicers: z
+          .array(
+            z
+              .object({
+                sheetId: z.string().min(1),
+                /// Package-absolute pivot part path (file.sheets[].pivotTables).
+                pivotPath: z.string().regex(/^xl\/[A-Za-z0-9._/-]+\.xml$/),
+                pivotPaths: reportPivotPaths.optional(),
+                /// Cache field name (slicerCacheDefinition@sourceName).
+                sourceName: z.string().min(1).max(255),
+                caption: z.string().max(255),
+                /// File identity from the restore; present = update in place.
+                name: z.string().min(1).max(255).optional(),
+                partPath: z
+                  .string()
+                  .regex(/^xl\/[A-Za-z0-9._/-]+\.xml$/)
+                  .optional(),
+                cachePath: z
+                  .string()
+                  .regex(/^xl\/[A-Za-z0-9._/-]+\.xml$/)
+                  .optional(),
+                cacheName: z.string().min(1).max(255).optional(),
+                /// Every member with its selection (x = sharedItems index).
+                items: z
+                  .array(
+                    z
+                      .object({
+                        x: z.number().int().nonnegative(),
+                        selected: z.boolean(),
+                      })
+                      .strict(),
+                  )
+                  .min(1)
+                  .max(100_000),
+              })
+              .strict(),
+          )
+          .max(100),
+        /// Controls restored from the file and deleted this session: their
+        /// parts and references are removed; file slicers the session never
+        /// restored are never listed here (and never touched).
+        removals: z
+          .array(
+            z
+              .object({
+                partPath: z.string().regex(/^xl\/[A-Za-z0-9._/-]+\.xml$/),
+                cachePath: z.string().regex(/^xl\/[A-Za-z0-9._/-]+\.xml$/),
+              })
+              .strict(),
+          )
+          .max(200),
+      })
+      .strict()
+      .nullable()
+      .optional(),
     protectedRangeStates: z
       .array(
         z
@@ -1742,6 +1953,8 @@ export const workbookSaveRequestSchema = z
       request.protectedRangeStates.length > 0 ||
       request.visualAdditions.length > 0 ||
       request.tableAdditions.length > 0 ||
+      (request.tableStyles?.length ?? 0) > 0 ||
+      request.timelineState != null ||
       request.pivotAdditions.length > 0 ||
       request.sparklineAdditions.length > 0,
     { message: 'A save needs at least one edit.' },
@@ -1829,15 +2042,6 @@ export const workbookPivotRequestSchema = z
   })
   .strict()
 
-const pivotLayoutLineSchema = z
-  .object({
-    t: z.string().max(32),
-    members: z.array(z.number().int().nullable()).max(64),
-    depth: z.number().int().nonnegative().max(64),
-    dataField: z.number().int().nonnegative().max(255),
-  })
-  .strict()
-
 /// Mirror of the gateway parser's PivotDefinition (validated across IPC).
 export const workbookPivotDefinitionSchema = z
   .object({
@@ -1905,7 +2109,9 @@ export const workbookPivotDefinitionSchema = z
             subtotal: z.string().max(32),
             /// "Show values as" mode (percentages); the parser only carries it over when
             /// supported.
-            showDataAs: z.enum(['percentOfTotal', 'percentOfRow', 'percentOfCol']).optional(),
+            showDataAs: z.enum(PIVOT_SHOW_DATA_AS).optional(),
+            baseField: z.number().int().nonnegative().optional(),
+            baseItem: z.number().int().nonnegative().optional(),
             /// Calculated-field formula (carried when fld points at a cacheField with a
             /// formula).
             formula: z.string().max(2_048).optional(),
@@ -1964,6 +2170,11 @@ export const workbookMediaResultSchema = z
   .strict()
 
 export type WorkbookFile = z.infer<typeof workbookFileSchema>
+export interface WorkbookOpeningPreview {
+  name: string
+  sheet: string
+  rows: { row: number; values: string[] }[]
+}
 export type WorkbookPagePrintSettings = z.infer<typeof filePagePrintSettingsSchema>
 export type WorkbookStyleEdit = z.infer<typeof workbookStyleEditSchema>
 export type WorkbookCellEdit = z.infer<typeof workbookCellEditSchema>
@@ -1981,6 +2192,7 @@ export type WorkbookSaveRequest = z.infer<typeof workbookSaveRequestSchema>
 export type WorkbookSaveResult = z.infer<typeof workbookSaveResultSchema>
 export type WorkbookRangeRequest = z.infer<typeof workbookRangeRequestSchema>
 export type WorkbookFormulaCellsRequest = z.infer<typeof workbookFormulaCellsRequestSchema>
+export type WorkbookUsedCellsRequest = z.infer<typeof workbookUsedCellsRequestSchema>
 export type WorkbookFormulaCellsResult = z.infer<typeof workbookFormulaCellsResultSchema>
 export type WorkbookRangeResult = z.infer<typeof workbookRangeResultSchema>
 export type WorkbookRecalcRequest = z.infer<typeof workbookRecalcRequestSchema>

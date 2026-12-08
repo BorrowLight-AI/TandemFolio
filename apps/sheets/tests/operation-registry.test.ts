@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import {
   BooleanNumber,
   BorderStyleTypes,
@@ -3226,6 +3227,40 @@ describe('XLSX operation registry', () => {
     expect(written).toEqual([['John·Sales'], ['Mary·Marketing'], ['Bob·Finance']])
   })
 
+  it('uses a connected source seven columns away through xlsx.range.flash_fill', async () => {
+    const grid = [
+      ['Alice', 'aa', 'bb', 'cc', 'dd', 'ee', 'blue', 'Alice·blue'],
+      ['Brian', 'aa', 'bb', 'cc', 'dd', 'ee', 'gold', ''],
+    ]
+    let written: unknown
+    const worksheet = {
+      getSheetName: () => 'Budget',
+      getSheetId: () => 'sheet-budget',
+      getRange: (row: string | number, column: number, rows: number, columns: number) =>
+        typeof row === 'string'
+          ? { getRow: () => 0, getColumn: () => 7, getHeight: () => 2, getWidth: () => 1 }
+          : {
+              getValues: () =>
+                grid.slice(row, row + rows).map((cells) => cells.slice(column, column + columns)),
+              setValues: (values: unknown) => {
+                written = values
+              },
+            },
+    }
+    const workbook = { getSheets: () => [worksheet], setActiveSheet: () => undefined }
+    await expect(
+      executeXlsxOperation(
+        { operation: 'xlsx.range.flash_fill', arguments: { sheet: 'Budget', range: 'H1:H2' } },
+        {
+          runtime: () => ({ univerAPI: { getActiveWorkbook: () => workbook } }),
+          loadStaged: async () => undefined,
+          save: async () => ({ ok: true, fileName: 'budget.xlsx' }),
+        },
+      ),
+    ).resolves.toMatchObject({ ok: true, output: { filled: 1 } })
+    expect(written).toEqual([['Alice·blue'], ['Brian·gold']])
+  })
+
   it('bounds single-cell flash-fill probing to 1,000 rows and reports the expanded target', async () => {
     let probeRows = 0
     let written: unknown[][] | null = null
@@ -3854,15 +3889,26 @@ describe('XLSX operation registry', () => {
           : { getValues: () => [['Region', 'Amount']] },
       addTable: (name: string, range: unknown) => {
         renderedTables.push({ name, range })
-        return Promise.resolve()
+        return Promise.resolve(true)
       },
     }
     const workbook = {
+      getId: () => 'workbook-budget',
       getSheets: () => [worksheet],
       getSheetBySheetId: () => worksheet,
       setActiveSheet: () => undefined,
     }
-    const runtime = { univerAPI: { getActiveWorkbook: () => workbook } }
+    const history = {
+      __tempBatchingUndoRedo: () => ({ dispose() {} }),
+      getALLRegisterThemes: () => [],
+      registerRangeTheme: () => undefined,
+      registerCommand: () => undefined,
+      pushUndoRedo: () => undefined,
+    }
+    const runtime = {
+      univerAPI: { getActiveWorkbook: () => workbook },
+      univer: { __getInjector: () => ({ get: () => history }) },
+    }
 
     await expect(
       executeXlsxOperation(
@@ -7128,8 +7174,8 @@ describe('XLSX operation registry', () => {
     ['pivot-open', 'xlsx.pivot.add'],
     ['pivot-edit', 'xlsx.pivot.update'],
     ['insert-pivot-chart:column', 'xlsx.pivot.add_chart'],
-    ['slicer-open', 'xlsx.pivot.set_member_filter'],
-    ['timeline-open', 'xlsx.pivot.set_member_filter'],
+    ['slicer-open', 'xlsx.pivot.set_slicer'],
+    ['timeline-open', 'xlsx.pivot.set_timeline'],
     ['insert-picture', 'xlsx.image.add'],
     ['insert-screenshot', 'xlsx.image.add'],
     ['insert-icons', 'xlsx.image.add'],
@@ -7364,7 +7410,7 @@ describe('XLSX operation registry', () => {
         toRowOffset: 0,
         toColumnOffset: 0,
       },
-      chart: { chartTypes: ['lineChart'], title: 'Old', series: [] },
+      chart: { chartTypes: ['lineChart'], title: 'Old', series: [{ name: 'Revenue', values: [1], categories: ['Jan'] }] },
     })
     const edits: unknown[] = []
     const removals: string[] = []
@@ -7384,6 +7430,7 @@ describe('XLSX operation registry', () => {
           arguments: {
             chartId: 'added-chart-1',
             title: 'Revenue',
+            series: [{ index: 0, values: [5, 9], valuesRef: 'Budget!B2:B3' }],
             type: 'bar',
             legend: 'bottom',
             dataLabels: 'value',
@@ -7408,6 +7455,15 @@ describe('XLSX operation registry', () => {
       ok: true,
       output: { changed: 1, chartId: 'added-chart-1' },
     })
+    for (const series of [
+      [{ index: 1, values: [9] }],
+      [{ index: 0, valuesRef: 'Budget!B2:B3' }],
+      [{ index: 0, name: 'A' }, { index: 0, name: 'B' }],
+    ]) {
+      await expect(executeXlsxOperation({
+        operation: 'xlsx.chart.update', arguments: { chartId: 'added-chart-1', series },
+      }, services)).resolves.toMatchObject({ ok: false, error: 'invalid_arguments' })
+    }
     await expect(
       executeXlsxOperation(
         { operation: 'xlsx.chart.remove', arguments: { chartId: 'added-chart-1' } },
@@ -7426,6 +7482,7 @@ describe('XLSX operation registry', () => {
         edit: {
           title: 'Revenue',
           chartType: 'bar',
+          series: [{ index: 0, values: [5, 9], valuesRef: 'Budget!B2:B3' }],
           legend: 'bottom',
           dataLabels: 'value',
           grouping: 'stacked',
@@ -7513,6 +7570,10 @@ describe('XLSX operation registry', () => {
       ok: true,
       output: { changed: 1, chartId: 'added-chart-1', seriesCount: 1 },
     })
+
+    await expect(executeXlsxOperation({
+      operation:'xlsx.chart.set_series',arguments:{chartId:'added-chart-1',series:[{name:'No combo',values:[1],plot:'lineChart',secondaryAxis:true}]},
+    },services)).resolves.toMatchObject({ok:false,error:'invalid_arguments'})
 
     expect(edits).toEqual([
       {
@@ -7632,7 +7693,7 @@ describe('XLSX operation registry', () => {
     expect(mutated).toBe(false)
   })
 
-  it('adds one bounded pivot through the shared workbook pivot action', async () => {
+  it.each(['sum', 'stdDev', 'stdDevp', 'var', 'varp'] as const)('adds a bounded %s pivot through the shared workbook pivot action', async aggregation => {
     const additions: unknown[] = []
     const sourceWorksheet = {
       getSheetName: () => 'Source',
@@ -7663,7 +7724,7 @@ describe('XLSX operation registry', () => {
             values: [
               {
                 field: 'Revenue',
-                aggregation: 'sum',
+                aggregation,
                 numberFormat: '#,##0.00',
                 showAs: null,
               },
@@ -7706,7 +7767,7 @@ describe('XLSX operation registry', () => {
         values: [
           {
             field: 'Revenue',
-            agg: 'sum',
+            agg: aggregation,
             numFmt: '#,##0.00',
           },
         ],
@@ -7858,7 +7919,7 @@ describe('XLSX operation registry', () => {
     expect(refreshed).toEqual(['sheet-report'])
   })
 
-  it('replaces one explicitly identified pivot layout without using current selection', async () => {
+  it.each(['average', 'stdDev', 'stdDevp', 'var', 'varp'] as const)('updates a named pivot to %s without using current selection', async aggregation => {
     const updates: unknown[] = []
 
     await expect(
@@ -7874,7 +7935,7 @@ describe('XLSX operation registry', () => {
             values: [
               {
                 field: 'Revenue',
-                aggregation: 'average',
+                aggregation,
                 numberFormat: '0.00',
                 showAs: 'percentOfTotal',
               },
@@ -7908,7 +7969,7 @@ describe('XLSX operation registry', () => {
         values: [
           {
             field: 'Revenue',
-            agg: 'average',
+            agg: aggregation,
             numFmt: '0.00',
             showDataAs: 'percentOfTotal',
           },
@@ -7957,6 +8018,117 @@ describe('XLSX operation registry', () => {
         selectedValues: ['East'],
       },
     ])
+  })
+
+  it('routes a month selection to the mounted timeline and rejects incomplete or reversed ranges', async () => {
+    const calls: unknown[] = []
+    const services = {
+      runtime: () => null,
+      setPivotTimeline: (input: unknown) => {
+        calls.push(input)
+      },
+      loadStaged: async () => undefined,
+      save: async () => ({ ok: true, fileName: 'pivot.xlsx' }),
+    }
+    const args = { pivotId: 'xl/pivotTables/pivotTable1.xml', field: 'Date', enabled: true }
+    const run = (range: Record<string, unknown>) =>
+      executeXlsxOperation(
+        { operation: 'xlsx.pivot.set_timeline', arguments: { ...args, ...range } },
+        services,
+      )
+    expect(await run({ startMonth: '2025-02', endMonth: '2025-03' })).toMatchObject({ ok: true })
+    for (const range of [
+      { startMonth: '2025-01' },
+      { startMonth: '2025-13', endMonth: '2025-13' },
+      { startMonth: '2025-03', endMonth: '2025-01' },
+      { enabled: false, startMonth: '2025-01', endMonth: '2025-02' },
+    ]) {
+      expect(await run(range)).toMatchObject({ ok: false })
+    }
+    expect(calls).toEqual([{ ...args, range: { start: 2025 * 12 + 1, end: 2025 * 12 + 2 } }])
+  })
+
+  it('sends calendar years, quarters and exact days through the existing timeline operation', async () => {
+    const calls: unknown[] = []
+    const base = { pivotId: 'xl/pivotTables/pivotTable1.xml', field: 'Date', enabled: true }
+    const run = (options: Record<string, unknown>) => executeXlsxOperation({
+      operation: 'xlsx.pivot.set_timeline', arguments: { ...base, ...options },
+    }, { runtime: () => null, setPivotTimeline: input => { calls.push(input) },
+      loadStaged: async () => undefined, save: async () => ({ ok: true, fileName: 'dates.xlsx' }) })
+    for (const [level, startPeriod, endPeriod, start, end] of [
+      ['year', '2023', '2024', '2023-01-01', '2024-12-31'],
+      ['quarter', '2023-Q4', '2024-Q1', '2023-10-01', '2024-03-31'],
+      ['day', '2024-02-29', '2024-03-01', '2024-02-29', '2024-03-01'],
+    ]) {
+      expect(await run({ level, startPeriod, endPeriod })).toMatchObject({ ok: true })
+      expect(calls.at(-1)).toEqual({ ...base, level, range: { start, end } })
+    }
+    expect(await run({ level: 'year' })).toMatchObject({ ok: true })
+    expect(calls.at(-1)).toEqual({ ...base, level: 'year' })
+    for (const invalid of [
+      { level: 'day', startPeriod: '2025-02-29', endPeriod: '2025-03-01' },
+      { level: 'quarter', startPeriod: '2025-Q5', endPeriod: '2025-Q1' },
+      { level: 'year', startPeriod: '2026' },
+      { level: 'year', startPeriod: '2025', endPeriod: '2024' },
+      { level: 'quarter', startMonth: '2025-01', endMonth: '2025-02', startPeriod: '2025-Q1', endPeriod: '2025-Q2' },
+    ]) expect(await run(invalid)).toMatchObject({ ok: false })
+    expect(calls).toHaveLength(4)
+  })
+
+  it.each(['xlsx.pivot.set_slicer', 'xlsx.pivot.set_timeline'])('routes report connections through %s', async operation => {
+    const calls: unknown[] = []
+    const pivotId = 'xl/pivotTables/pivotTable1.xml'
+    const connectedPivotIds = [pivotId, 'xl/pivotTables/pivotTable2.xml']
+    const base = { pivotId, field: 'Date', enabled: true, connectedPivotIds }
+    const run = (args: Record<string, unknown>) => executeXlsxOperation({ operation, arguments: args }, {
+      runtime: () => null, setPivotSlicer: input => { calls.push(input) }, setPivotTimeline: input => { calls.push(input) },
+      loadStaged: async () => undefined, save: async () => ({ ok: true, fileName: 'reports.xlsx' }),
+    })
+    expect(await run(base)).toMatchObject({ ok: true, output: base })
+    expect(calls).toEqual([base])
+    for (const connectedPivotIds of [[], [pivotId, pivotId], ['xl/workbook.xml']])
+      expect(await run({ ...base, connectedPivotIds })).toMatchObject({ ok: false })
+    expect(await run({ ...base, enabled: false })).toMatchObject({ ok: false })
+    expect(calls).toHaveLength(1)
+  })
+
+  it('pages cached OLAP members and saved selections through the published read-only operation', async () => {
+    const members = Array.from({ length: 45 }, (_, i) => ({
+      index: 1000 + i, name: 'city-' + i, caption: 'City ' + i, parents: ['country'], noData: false,
+    }))
+    const olap = { level: 1, levelName: '[City]', levelCaption: 'City', totalMembers: 2000, members,
+      selections: [{ name: 'selected-elsewhere', parents: ['district', 'country'] }] }
+    const state = { file: { slicers: [{ name: 'Cities', olap }, { name: 'Worksheet slicer' }] },
+      editJournal: createEditJournal() } as unknown as LazyWorkbookState
+    const run = (args: Record<string, unknown>) => executeXlsxOperation({ operation: 'xlsx.pivot.read_olap_slicer', arguments: args },
+      { runtime: () => null, state: () => state, loadStaged: async () => undefined, save: async () => ({ ok: true, fileName: 'cities.xlsx' }) })
+    expect(await run({ slicerName: 'Cities', offset: 40, limit: 3 })).toMatchObject({ ok: true,
+      output: { totalMembers: 2000, count: 45, items: members.slice(40, 43), nextOffset: 43 } })
+    expect(await run({ slicerName: 'Cities', list: 'selections' })).toMatchObject({ ok: true,
+      output: { count: 1, items: olap.selections, nextOffset: null } })
+    for (const input of [{ slicerName: 'Cities', limit: 0 }, { slicerName: 'Cities', offset: -1 }, { slicerName: 'Worksheet slicer' }])
+      expect(await run(input)).toMatchObject({ ok: false })
+    expect(xlsxOperationCatalog.operations.find(operation => operation.id === 'xlsx.pivot.read_olap_slicer'))
+      .toMatchObject({ mutates: false, undoable: false, effects: [] })
+  })
+
+  it('sets a slicer control through the mounted pivot service', async () => {
+    const calls: unknown[] = []
+    const setPivotSlicer = (input: unknown) => {
+      calls.push(input)
+    }
+    const args = { pivotId: 'xl/pivotTables/pivotTable1.xml', field: 'Region', enabled: true }
+    const reply = await executeXlsxOperation(
+      { operation: 'xlsx.pivot.set_slicer', arguments: args },
+      {
+        runtime: () => null,
+        setPivotSlicer,
+        loadStaged: async () => undefined,
+        save: async () => ({ ok: true, fileName: 'pivot.xlsx' }),
+      },
+    )
+    expect(reply).toMatchObject({ ok: true, output: args })
+    expect(calls).toEqual([args])
   })
 
   it('adds an explicitly anchored bounded shape through the shared visual history seam', async () => {

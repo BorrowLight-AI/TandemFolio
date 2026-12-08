@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for accurate workbook validation thresholds.
 import { describe, expect, it } from 'vitest'
 
 import { applyDvRules, DvEditError } from '../src/gateway/xlsx-dv'
@@ -47,10 +48,10 @@ describe('applyDvRules', () => {
       },
     ])
     expect(xml).toContain('<formula1>"Yes,No"</formula1>')
-    expect(xml).toContain("<formula1>'My Sheet'!$D$1:$D$9</formula1>")
+    expect(xml).toContain("<x14:formula1><xm:f>'My Sheet'!$D$1:$D$9</xm:f></x14:formula1>")
     // OOXML showDropDown="1" means "suppress the dropdown" — only the
     // dropdown-off rule carries it.
-    expect(xml).toContain('<dataValidation type="list" showDropDown="1" sqref="B1:B5">')
+    expect(xml).toContain('<x14:dataValidation type="list" showDropDown="1">')
     expect(xml).toContain('<dataValidation type="list" sqref="A1:A5">')
   })
 
@@ -182,5 +183,21 @@ describe('applyDvRules', () => {
         '<dataValidation type="whole" operator="equal" sqref="A1:A5">' +
         '<formula1>1</formula1></dataValidation></dataValidations></worksheet>',
     )
+  })
+})
+
+describe('validation thresholds for the Excel 1900 date system', () => {
+  const write = (type: string, formula1: string) => applyDvRules(SHEET, [{ ranges: [range], rule: { type, formula1 } }])
+  it('writes the January/February 1900 serials before the fictitious leap day', () => {
+    expect(write('date', '1900-01-01')).toContain('<formula1>1</formula1>')
+    expect(write('date', '1900-02-28 12:00')).toContain('<formula1>59.5</formula1>')
+    expect(write('date', '1900-03-01')).toContain('<formula1>61</formula1>')
+    expect(() => write('date', '0099-01-01')).toThrow(/before 1900/)
+  })
+  it('keeps invalid date/time input as written rather than normalizing it into a different threshold', () => {
+    for (const value of ['2023-02-29', '2024-04-31', '2024-03-01 25:00']) {
+      expect(write('date', value)).toContain('<formula1>' + value + '</formula1>')
+    }
+    expect(write('time', '09:60')).toContain('<formula1>09:60</formula1>')
   })
 })

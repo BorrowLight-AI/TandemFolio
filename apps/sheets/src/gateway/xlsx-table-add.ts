@@ -1,3 +1,5 @@
+// Modified by TandemFolio contributors for native workbook save fidelity.
+import { rootTail } from './xlsx-root-tail'
 import { columnLabel } from '../domain/cell-address'
 import {
   allocatePartPath,
@@ -139,7 +141,7 @@ async function tablePartPaths(pkg: MutablePackage): Promise<string[]> {
 }
 
 /// Table names share Excel's defined-name namespace.
-async function assertNameNotDefined(pkg: MutablePackage, name: string): Promise<void> {
+export async function assertNameNotDefined(pkg: MutablePackage, name: string): Promise<void> {
   const workbookXml = await pkg.readText('xl/workbook.xml')
   for (const match of workbookXml.matchAll(/<definedName\b[^>]*\bname="([^"]+)"/g)) {
     if (match[1]?.toLowerCase() === name.toLowerCase()) {
@@ -177,7 +179,7 @@ async function assertNoTableOverlap(
 }
 
 /// Excel forbids a table overlapping the sheet auto-filter or merged cells.
-function assertNoSheetConflicts(addition: TableAddition, worksheetXml: string): void {
+export function assertNoSheetConflicts(addition: Pick<TableAddition, 'area' | 'name'>, worksheetXml: string): void {
   const autoFilterRef = /<autoFilter\b[^>]*\bref="([^"]+)"/.exec(worksheetXml)?.[1]
   if (autoFilterRef && areasOverlap(addition.area, parseRef(autoFilterRef))) {
     throw new TableAddError(
@@ -235,11 +237,10 @@ function appendTablePart(worksheetXml: string, relId: string): string {
     return xml.replace(opener, reopened).replace('</tableParts>', `${part}</tableParts>`)
   }
   const element = `<tableParts count="1">${part}</tableParts>`
-  const extLstAt = xml.search(/<extLst\b/)
-  if (extLstAt >= 0) return xml.slice(0, extLstAt) + element + xml.slice(extLstAt)
-  const closeAt = xml.lastIndexOf('</worksheet>')
-  if (closeAt < 0) throw new TableAddError('The worksheet part is malformed.')
-  return xml.slice(0, closeAt) + element + xml.slice(closeAt)
+  const tail = rootTail(xml, 'worksheet')
+  if (!tail) throw new TableAddError('The worksheet part is malformed.')
+  const offset = tail.extLst?.open ?? tail.rootClose
+  return xml.slice(0, offset) + element + xml.slice(offset)
 }
 
 /// <tablePart> uses r:id; declare the relationships namespace when the
@@ -255,12 +256,12 @@ function ensureRelationshipNamespace(worksheetXml: string): string {
   return worksheetXml.replace(root, declared)
 }
 
-function areaToRef(area: TableArea): string {
+export function areaToRef(area: TableArea): string {
   return `${columnLabel(area.startColumn)}${area.startRow + 1}`
     + `:${columnLabel(area.endColumn)}${area.endRow + 1}`
 }
 
-function parseRef(ref: string): TableArea {
+export function parseRef(ref: string): TableArea {
   const match = /^([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/.exec(ref.replace(/\$/g, ''))
   if (!match || !match[1] || !match[2]) {
     throw new TableAddError(`Unsupported range reference "${ref}" in the workbook.`)
@@ -278,7 +279,7 @@ function labelToIndex(label: string): number {
   return index - 1
 }
 
-function areasOverlap(a: TableArea, b: TableArea): boolean {
+export function areasOverlap(a: TableArea, b: TableArea): boolean {
   return a.startRow <= b.endRow && b.startRow <= a.endRow
     && a.startColumn <= b.endColumn && b.startColumn <= a.endColumn
 }

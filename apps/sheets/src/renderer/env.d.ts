@@ -10,6 +10,8 @@ import type {
   ScreenCaptureResult,
   ScreenSourcesResult,
   WorkbookFormulaCellsRequest,
+  WorkbookUsedCellsRequest,
+  WorkbookUsedCellsResult,
   WorkbookFormulaCellsResult,
   WorkbookFile,
   WorkbookExportPdfRequest,
@@ -32,6 +34,7 @@ interface BrowserWorkbookHostApi {
   createBlankWorkbook(name?: string): Promise<WorkbookFile>
   readWorkbookRange(request: WorkbookRangeRequest): Promise<WorkbookRangeResult>
   readWorkbookFormulas(request: WorkbookFormulaCellsRequest): Promise<WorkbookFormulaCellsResult>
+  readWorkbookUsedCells(request: WorkbookUsedCellsRequest): Promise<WorkbookUsedCellsResult>
   recalcWorkbook(request: WorkbookRecalcRequest): Promise<WorkbookRecalcResult>
   readWorkbookMedia(request: WorkbookMediaRequest): Promise<WorkbookMediaResult>
   readPivotDefinition(request: WorkbookPivotRequest): Promise<WorkbookPivotDefinition>

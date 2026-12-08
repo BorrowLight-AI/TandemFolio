@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 /// Pure-function model for pivot grouped fields (date/numeric ranges): groups a
 /// dimension field's raw values into group labels by rule. Creation (baking the
 /// grid + writing cache records) and recompute share the same label functions,
@@ -48,30 +49,33 @@ export interface PivotGroupValue {
   readonly sort: number | null
 }
 
-/// Excel serial-date epoch: 1899-12-30 (compatible with the 1900 leap-year bug).
-const EXCEL_EPOCH_UTC = Date.UTC(1899, 11, 30)
-const DAY_MS = 86_400_000
+/// Converts an Excel serial using the workbook's date system, including fractions of a day.
+export function pivotSerialDate(serial: number, date1904: boolean): Date {
+  const epoch = date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, serial < 60 ? 31 : 30)
+  return new Date(epoch + serial * 86_400_000)
+}
 
 /// Parses a cell date: numbers as Excel serial dates, strings in YYYY-MM-DD /
 /// YYYY/M/D read digits directly (avoiding Date.parse timezone ambiguity), and
 /// everything else goes to Date.parse.
-export function parseDateParts(value: string | number): { year: number; month: number } | null {
+export function parseDateParts(value: string | number, date1904 = false): { year: number; month: number; day: number } | null {
   if (typeof value === 'number') {
     if (!Number.isFinite(value) || value < 0 || value > 2_958_465) return null
-    const date = new Date(EXCEL_EPOCH_UTC + Math.floor(value) * DAY_MS)
-    return { year: date.getUTCFullYear(), month: date.getUTCMonth() + 1 }
+    const date = pivotSerialDate(value, date1904)
+    if (date.getUTCFullYear() > 9999) return null
+    return { year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate() }
   }
   const direct = /^\s*(\d{4})[-/](\d{1,2})(?:[-/](\d{1,2}))?/.exec(value)
   if (direct) {
     const year = Number(direct[1])
     const month = Number(direct[2])
-    if (month >= 1 && month <= 12) return { year, month }
+    if (month >= 1 && month <= 12) return { year, month, day: Number(direct[3] ?? 1) }
     return null
   }
   const parsed = Date.parse(value)
   if (!Number.isFinite(parsed)) return null
   const date = new Date(parsed)
-  return { year: date.getFullYear(), month: date.getMonth() + 1 }
+  return { year: date.getFullYear(), month: date.getMonth() + 1, day: date.getDate() }
 }
 
 /// Collapses float bucket boundaries into stable short labels (removing noise

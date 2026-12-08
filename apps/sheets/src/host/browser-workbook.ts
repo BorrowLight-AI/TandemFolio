@@ -1,12 +1,20 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 // Browser-only XLSX package adapter used by the restored community renderer.
+import { WorksheetCellIndex } from './worksheet-cell-index'
+import { appendCellPictures, readCellPictures } from '../gateway/xlsx-cell-images'
+import { ensureFullCalcOnLoad, patchFormulaCachedValues } from '../gateway/xlsx-formula-cache'
+import { childElements } from '../gateway/xlsx-style-entries'
+import { resolveTableStyle } from '../shared/table-styles'
+import { appendChild, attribute as decodedAttribute, localName, opening } from '../gateway/xlsx-package-xml'
 import JSZip from 'jszip'
 
 import { applyDefinedNamesState } from '../gateway/xlsx-defined-names'
-import { applyChartEdit as applyChartEditToXml } from '../gateway/xlsx-chart'
+import { applyChartEdit as applyChartEditToXml, chartSeriesPlacement, leafCategoryPoints } from '../gateway/xlsx-chart'
 import { applyCfRules, type CfWireRule } from '../gateway/xlsx-cf'
-import { applyDvRules, type DvWireRule } from '../gateway/xlsx-dv'
+import { applyDvRules, extendedDvForReading, type DvWireRule } from '../gateway/xlsx-dv'
 import {
-  applyFilterState as applyFilterStateToXml,
+  applyScopedFilter,
+  sheetTablePaths,
   type SheetFilterState,
 } from '../gateway/xlsx-filter'
 import {
@@ -20,6 +28,8 @@ import {
   type HeaderFooterParts,
   type SheetPageSetupState,
 } from '../gateway/xlsx-page-setup'
+import { applyTimelineState, readTimelineParts, type TimelineStateWrite } from '../gateway/xlsx-timeline'
+import { applySlicerState, parseSlicerState, type SlicerStateWrite } from '../gateway/xlsx-slicer'
 import { parsePivotDefinition, setPivotRefreshOnLoad } from '../gateway/xlsx-pivot'
 import { applyPivotAdditions, type PivotAddition } from '../gateway/xlsx-pivot-add'
 import { applyPivotLayoutExpansions, type PivotRefreshUpdate } from '../gateway/xlsx-pivot-expand'
@@ -37,10 +47,14 @@ import {
 } from '../gateway/xlsx-theme'
 import { applySparklineAdditions, type SparklineGroupAdd } from '../gateway/xlsx-sparkline'
 import { DEFAULT_STYLESHEET_XML, DEFAULT_THEME_XML } from '../gateway/xlsx-default-parts'
+import { readUnderline, serializeRichRuns } from '../gateway/xlsx-rich-text'
 import { StylesheetEditor } from '../gateway/xlsx-styles'
-import { applyTableAdditions, type TableAddition } from '../gateway/xlsx-table-add'
+import { withFutureFunctionMarkers, withoutFutureFunctionMarkers } from '../gateway/future-functions'
+import { designTableXml, renamePivotTableSource, renameTableInPart, validTableName, type TableDesign } from '../gateway/xlsx-table-design'
+import { applyTableAdditions, areasOverlap, assertNameNotDefined, assertNoSheetConflicts, type TableAddition } from '../gateway/xlsx-table-add'
 import {
   applyStructuralOps,
+  materializeSharedFormulaGroups,
   shiftChartReferences,
   shiftCrossSheetFormulas,
   shiftDefinedNames,
@@ -71,18 +85,24 @@ import {
 } from '../gateway/xlsx-sheets'
 import {
   applyVisualAdditions,
+  resolveChartPivotSource,
   type MutablePackage,
   type VisualAddition,
 } from '../gateway/xlsx-drawing-add'
 import { applyVisualEdits as applyVisualEditsToPackage } from '../gateway/xlsx-drawing-edit'
-import { readPivotStyleMetadata, readTableStyleMetadata } from './xlsx-pivot-style'
+import { readCustomTableStyles, readPivotStyleMetadata, readTableStyleMetadata } from './xlsx-pivot-style'
+import { filterColumnStateSchema } from '../shared/desktop-api'
 import type { SheetPivotAddition } from '../gateway/xlsx-gateway'
 import type {
   WorkbookCellStyle,
+  WorkbookCellPicturePart,
+  WorkbookCellPicture,
+  CustomTableStyle,
   WorkbookChartEdit,
   WorkbookFile,
   WorkbookPagePrintSettings,
   WorkbookRangeResult,
+  WorkbookOpeningPreview,
   WorkbookRichRun,
   WorkbookStyleEdit,
   WorkbookVisualEdit,
@@ -97,13 +117,14 @@ export interface BrowserCell {
   formula?: string
   styleIndex?: number
   rich?: WorkbookRichRun[]
+  vm?: number
 }
 
 export interface BrowserSheet {
   name: string
   hidden: boolean
   path: string
-  cells: Map<string, BrowserCell>
+  cells: WorksheetCellIndex
   rows: WorkbookRangeResult['rows']
   columnWidths: WorkbookFile['sheets'][number]['columnWidths']
   defaultRowHeight: number | null
@@ -152,7 +173,8 @@ const THEME_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.theme+
 
 function xmlAttribute(attributes: string, name: string): string | undefined {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  return new RegExp(`(?:^|\\s)${escaped}="([^"]*)"`).exec(attributes)?.[1]
+  const match = new RegExp(`(?:^|\\s)${escaped}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(attributes)
+  return match?.[1] ?? match?.[2]
 }
 
 function decodeXml(value: string): string {
@@ -357,6 +379,8 @@ function runFlag(properties: string, tag: string): boolean {
 }
 
 function parseRichString(xml: string): BrowserRichString {
+  // Phonetic guides are annotations on the string, not additional cell text.
+  if (xml.includes('<rPh')) xml = xml.replace(/<rPh\b[^>]*?(?:\/>|>[\s\S]*?<\/rPh>)/g, '')
   const runs: WorkbookRichRun[] = []
   for (const match of xml.matchAll(/<r\b[^>]*>([\s\S]*?)<\/r>/g)) {
     const body = match[1] ?? ''
@@ -372,7 +396,7 @@ function parseRichString(xml: string): BrowserRichString {
       text,
       bold: runFlag(properties, 'b'),
       italic: runFlag(properties, 'i'),
-      underline: runFlag(properties, 'u'),
+      ...readUnderline(properties),
       strikethrough: runFlag(properties, 'strike'),
       ...(rgb && /^(?:[0-9A-Fa-f]{2})?[0-9A-Fa-f]{6}$/.test(rgb)
         ? { color: `#${rgb.slice(-6).toUpperCase()}` }
@@ -390,20 +414,46 @@ function parseRichString(xml: string): BrowserRichString {
   }
 }
 
-function readSharedStrings(xml: string | null): BrowserRichString[] {
-  if (!xml) return []
-  return [...xml.matchAll(/<si\b[^>]*>([\s\S]*?)<\/si>/g)].map((match) =>
-    parseRichString(match[1] ?? ''),
-  )
+/** Index string boundaries as requested. Decode rich formatting only for referenced strings. */
+class SharedStrings {
+  readonly #offsets: number[] = []
+  readonly #cache = new Map<number, BrowserRichString>()
+  readonly #tags = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<(\/?)(?:[\w.-]+:)?si(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>/g
+  #complete = false
+
+  constructor(private readonly xml: string) {}
+
+  get(index: number): BrowserRichString | undefined {
+    if (!Number.isSafeInteger(index) || index < 0) return
+    const cached = this.#cache.get(index)
+    if (cached) return cached
+    let start = 0
+    while (!this.#complete && this.#offsets.length <= index * 2) {
+      const tag = this.#tags.exec(this.xml)
+      if (!tag) this.#complete = true
+      else if (tag[1] === '/') this.#offsets.push(start, tag.index)
+      else if (tag[1] === '') {
+        start = this.#tags.lastIndex
+        if (tag[0].endsWith('/>')) this.#offsets.push(start, start)
+      }
+    }
+    const from = this.#offsets[index * 2]
+    if (from === undefined) return
+    const parsed = parseRichString(this.xml.slice(from, this.#offsets[index * 2 + 1]))
+    if (this.#cache.size >= 512) this.#cache.delete(this.#cache.keys().next().value!)
+    this.#cache.set(index, parsed)
+    return parsed
+  }
 }
 
-function parseCell(xml: string, sharedStrings: BrowserRichString[]): BrowserCell | null {
+function parseCell(xml: string, sharedStrings: SharedStrings): BrowserCell | null {
   const open = /^<c\b([^>]*)>/.exec(xml) ?? /^<c\b([^>]*)\/>/.exec(xml)
   const attributes = open?.[1] ?? ''
-  const address = xmlAttribute(attributes, 'r')?.toUpperCase()
+  const address = xmlAttribute(attributes, 'r')?.replaceAll('$', '').toUpperCase()
   if (!address) return null
   const type = xmlAttribute(attributes, 't')
   const style = xmlAttribute(attributes, 's')
+  const vm = xmlAttribute(attributes, 'vm')
   const formula = textContent(xml, 'f')
   const raw = textContent(xml, 'v')
   let value: CellScalar = null
@@ -413,7 +463,7 @@ function parseCell(xml: string, sharedStrings: BrowserRichString[]): BrowserCell
     value = parsed.text
     rich = parsed.rich
   } else if (type === 's') {
-    const shared = sharedStrings[Number(raw)]
+    const shared = sharedStrings.get(Number(raw))
     value = shared?.text ?? ''
     rich = shared?.rich
   } else if (type === 'b') {
@@ -427,7 +477,8 @@ function parseCell(xml: string, sharedStrings: BrowserRichString[]): BrowserCell
   return {
     address,
     value,
-    ...(formula !== undefined ? { formula } : {}),
+    ...(vm && /^[1-9]\d*$/.test(vm) ? { vm: Number(vm) } : {}),
+    ...(formula !== undefined ? { formula: withoutFutureFunctionMarkers(formula) } : {}),
     ...(style !== undefined && Number.isInteger(Number(style))
       ? { styleIndex: Number(style) }
       : {}),
@@ -536,7 +587,7 @@ function parseSheet(
   xml: string,
   name: string,
   path: string,
-  sharedStrings: BrowserRichString[],
+  sharedStrings: SharedStrings,
   relsXml: string | null = null,
   tables: WorkbookFile['sheets'][number]['tables'] = [],
   comments: WorkbookFile['sheets'][number]['comments'] = [],
@@ -545,12 +596,8 @@ function parseSheet(
     pivotTables: [],
   },
   hidden = false,
+  cells = WorksheetCellIndex.open(xml, fragment => parseCell(fragment, sharedStrings)),
 ): BrowserSheet {
-  const cells = new Map<string, BrowserCell>()
-  for (const match of xml.matchAll(/<c\b[^>]*(?:\/>|>[\s\S]*?<\/c>)/g)) {
-    const cell = parseCell(match[0], sharedStrings)
-    if (cell) cells.set(cell.address, cell)
-  }
   const rows: WorkbookRangeResult['rows'] = []
   for (const match of xml.matchAll(/<row\b([^>]*)\/?\s*>/g)) {
     const attributes = match[1] ?? ''
@@ -614,7 +661,8 @@ function parseSheet(
       ? rawZoomScale
       : undefined
   const dataValidations: WorkbookRangeResult['dataValidations'] = []
-  for (const match of xml.matchAll(
+  const validationXml = xml.includes(':dataValidations') ? xml + extendedDvForReading(xml) : xml
+  for (const match of validationXml.matchAll(
     /<dataValidation\b([^>]*?)(?:\/>|>([\s\S]*?)<\/dataValidation>)/g,
   )) {
     const attributes = match[1] ?? ''
@@ -855,10 +903,29 @@ function chartSeries(chartXml: string): NonNullable<WorkbookVisualObject['chart'
     const valuesBody = xmlElementBody(body, 'c:val') ?? xmlElementBody(body, 'c:yVal') ?? ''
     const name = textContent(tx, 'c:v') ?? xmlTexts(tx, 'a:t').join('')
     const numericPoints = chartNumericPoints(valuesBody)
-    const categories = chartPointValues(categoriesBody)
+    const leaves = leafCategoryPoints(categoriesBody)
+    const multiLevelCategories = /<c:multiLvlStrRef\b/.test(categoriesBody)
+    const categories = multiLevelCategories ? Array<string>(numericPoints.values.length).fill('') : chartPointValues(leaves)
+    if (multiLevelCategories) {
+      for (const child of childElements(leaves)) {
+        const index = integerAttribute(child.xml, 'c:pt', 'idx')
+        if (child.name === 'c:pt' && index !== undefined && index >= 0 && index < categories.length) {
+          categories[index] = textContent(child.inner, 'c:v') ?? ''
+        }
+      }
+    }
     const valuesRef = textContent(valuesBody, 'c:f')
     const categoriesRef = textContent(categoriesBody, 'c:f')
-    const seriesShape = xmlElementBody(body, 'c:spPr') ?? ''
+    const children = childElements(body)
+    const seriesShape = children.find(child => child.name === 'c:spPr')?.inner ?? ''
+    const pointColors = children.filter(child => child.name === 'c:dPt').flatMap(point => {
+      const index = integerAttribute(point.inner, 'c:idx', 'val')
+      const shape = childElements(point.inner).find(child => child.name === 'c:spPr')
+      const fill = shape && childElements(shape.inner).find(child => child.name === 'a:solidFill')
+      const rgb = fill && elementAttribute(fill.inner, 'a:srgbClr', 'val')
+      return index !== undefined && index >= 0 && rgb && /^[0-9a-f]{6}$/i.test(rgb)
+        ? [{index, color: `#${rgb.toUpperCase()}`}] : []
+    })
     const lineShape = xmlElementBody(seriesShape, 'a:ln')
     const fillShape =
       lineShape === undefined
@@ -874,10 +941,12 @@ function chartSeries(chartXml: string): NonNullable<WorkbookVisualObject['chart'
           : rawLineColor && /^[0-9A-Fa-f]{6}$/.test(rawLineColor)
             ? `#${rawLineColor}`
             : undefined
-    const explosionPct = integerAttribute(body, 'c:explosion', 'val')
+    const explosionPct = integerAttribute(children.find(child=>child.name==='c:explosion')?.xml ?? '', 'c:explosion', 'val')
     return {
       name,
       categories,
+      ...(multiLevelCategories ? {multiLevelCategories:true} : {}),
+      ...(pointColors.length ? {pointColors} : {}),
       values: numericPoints.values,
       ...(numericPoints.blanks.length === 0 ? {} : { blanks: numericPoints.blanks }),
       ...(valuesRef === undefined ? {} : { valuesRef }),
@@ -892,11 +961,12 @@ function chartSeries(chartXml: string): NonNullable<WorkbookVisualObject['chart'
 function chartMetadata(chartXml: string): NonNullable<WorkbookVisualObject['chart']> | null {
   const plotArea = xmlElementBody(chartXml, 'c:plotArea')
   if (plotArea === undefined) return null
-  const chartTypes = [
+  const placements = chartSeriesPlacement(plotArea)
+  const chartTypes = [...new Set([
     ...plotArea.matchAll(
-      /<c:(barChart|lineChart|areaChart|pieChart|doughnutChart|scatterChart|radarChart)\b/g,
+      /<c:([A-Za-z][A-Za-z0-9]*Chart)\b/g,
     ),
-  ].map((match) => match[1]!)
+  ].map((match) => match[1]!))]
   if (chartTypes.length === 0) return null
   const chartTitle = xmlElementBody(chartXml, 'c:title')
   const title =
@@ -971,7 +1041,7 @@ function chartMetadata(chartXml: string): NonNullable<WorkbookVisualObject['char
       ? {}
       : { barDirection: elementAttribute(plotArea, 'c:barDir', 'val') }),
     title,
-    series: chartSeries(plotArea),
+    series: chartSeries(plotArea).map((series, index) => ({...series, ...placements[index]})),
     ...(dispBlanksAs === undefined ? {} : { dispBlanksAs }),
     legend,
     ...(dataLabels === undefined ? {} : { dataLabels }),
@@ -1327,12 +1397,53 @@ function tableArea(ref: string): WorkbookFile['sheets'][number]['tables'][number
   }
 }
 
+/** Supported native criteria, in table-relative column coordinates. */
+function readTableFilterColumns(xml: string) {
+  const columns: NonNullable<WorkbookFile['sheets'][number]['tables'][number]['filterColumns']> = []
+  for (const match of xml.matchAll(/<filterColumn\b([^>]*?)(?:\/>|>([\s\S]*?)<\/filterColumn>)/g)) {
+    const colId = Number(xmlAttribute(match[1] ?? '', 'colId') ?? -1)
+    const body = match[2] ?? ''
+    const valuesTag = /<filters\b([^>]*)>/.exec(body)
+    const customTag = /<customFilters\b([^>]*)>/.exec(body)
+    const values = [...body.matchAll(/<filter\b([^>]*)>/g)].flatMap(([, attrs]) => {
+      const val = xmlAttribute(attrs ?? '', 'val')
+      return val === undefined ? [] : [decodeXml(val)]
+    })
+    const customs = [...body.matchAll(/<customFilter\b([^>]*)>/g)].flatMap(([, attrs]) => {
+      const val = xmlAttribute(attrs ?? '', 'val')
+      const operator = xmlAttribute(attrs ?? '', 'operator')
+      return val === undefined ? [] : [{ val: decodeXml(val), ...(operator ? { operator } : {}) }]
+    })
+    const parsed = filterColumnStateSchema.safeParse({
+      colId,
+      ...(valuesTag ? { values, blank: /\bblank="(?:1|true)"/.test(valuesTag[1] ?? '') } : {}),
+      ...(customTag ? { customs: { and: /\band="(?:1|true)"/.test(customTag[1] ?? ''), filters: customs } } : {}),
+    })
+    if (parsed.success) columns.push(parsed.data)
+  }
+  return columns
+}
+
+function tablePartElements(xml: string) {
+  const root = childElements(xml)[0]
+  if (!root || localName(root.name) !== 'table') return null
+  const children = childElements(root.inner)
+  const child = (name: string) => children.find(node => localName(node.name) === name)
+  return {
+    tag: opening(root.xml),
+    columns: child('tableColumns'),
+    style: child('tableStyleInfo'),
+    filter: child('autoFilter'),
+  }
+}
+
 async function readSheetTables(
   worksheetXml: string,
   worksheetPath: string,
   relsXml: string | null,
   readPart: (path: string) => Promise<string | null>,
   themeColors?: readonly string[],
+  customStyles?: readonly CustomTableStyle[],
 ): Promise<WorkbookFile['sheets'][number]['tables']> {
   if (!relsXml) return []
   const relationshipTargets = new Map<string, string>()
@@ -1349,37 +1460,45 @@ async function readSheetTables(
     if (!target) continue
     const tableXml = await readPart(resolvePartTarget(worksheetPath, target))
     if (!tableXml) continue
-    const ref = elementAttribute(tableXml, 'table', 'ref')
+    const table = tablePartElements(tableXml)
+    if (!table) continue
+    const ref = decodedAttribute(table.tag, 'ref')
     if (!ref) continue
-    const headerRowCount = integerAttribute(tableXml, 'table', 'headerRowCount') ?? 1
-    const totalsRowCount = integerAttribute(tableXml, 'table', 'totalsRowCount') ?? 0
-    const name =
-      elementAttribute(tableXml, 'table', 'displayName') ??
-      elementAttribute(tableXml, 'table', 'name')
-    const columns = [...tableXml.matchAll(/<tableColumn\b([^>]*)\/?\s*>/g)].flatMap((entry) => {
-      const columnName = xmlAttribute(entry[1] ?? '', 'name')
-      return columnName === undefined ? [] : [decodeXml(columnName)]
+    const count = (name: string, fallback: number) => {
+      const value = Number(decodedAttribute(table.tag, name) ?? fallback)
+      return Number.isInteger(value) ? value : fallback
+    }
+    const headerRowCount = count('headerRowCount', 1)
+    const totalsRowCount = count('totalsRowCount', 0)
+    const name = decodedAttribute(table.tag, 'displayName') ?? decodedAttribute(table.tag, 'name')
+    const columns = childElements(table.columns?.inner ?? '').flatMap(column => {
+      const name = localName(column.name) === 'tableColumn' && decodedAttribute(opening(column.xml), 'name')
+      return name ? [name] : []
     })
-    const styleName = elementAttribute(tableXml, 'tableStyleInfo', 'name')
-    const showRowStripes = elementAttribute(tableXml, 'tableStyleInfo', 'showRowStripes')
-    const showColumnStripes = elementAttribute(tableXml, 'tableStyleInfo', 'showColumnStripes')
-    const autoFilterXml = xmlElementBody(tableXml, 'autoFilter')
+    const styleTag = opening(table.style?.xml ?? '')
+    const styleName = decodedAttribute(styleTag, 'name') ?? undefined
+    const autoFilterXml = table.filter?.inner
     const filterActive =
       autoFilterXml !== undefined &&
       /<(?:[A-Za-z_][\w.-]*:)?(?:filters|customFilters|dynamicFilter|top10|colorFilter|iconFilter)\b/.test(
         autoFilterXml,
       )
+    const filterColumns = readTableFilterColumns(autoFilterXml ?? '')
     tables.push({
       range: tableArea(ref),
+      ...(filterColumns.length ? { filterColumns } : {}),
       headerRowCount,
-      showRowStripes: showRowStripes === '1' || showRowStripes === 'true',
-      showColumnStripes: showColumnStripes === '1' || showColumnStripes === 'true',
+      filterButton: Boolean(table.filter),
+      showRowStripes: booleanXmlAttribute(styleTag, 'showRowStripes'),
+      showColumnStripes: booleanXmlAttribute(styleTag, 'showColumnStripes'),
+      ...(booleanXmlAttribute(styleTag, 'showFirstColumn') ? { showFirstColumn: true } : {}),
+      ...(booleanXmlAttribute(styleTag, 'showLastColumn') ? { showLastColumn: true } : {}),
       ...(filterActive ? { filterActive: true } : {}),
-      ...(name ? { name: decodeXml(name) } : {}),
+      ...(name ? { name } : {}),
       ...(columns.length > 0 ? { columns } : {}),
       ...(totalsRowCount > 0 ? { totalsRowCount } : {}),
-      ...(styleName ? { styleName: decodeXml(styleName) } : {}),
-      ...readTableStyleMetadata(styleName ? decodeXml(styleName) : undefined, themeColors),
+      ...(styleName ? { styleName } : {}),
+      ...readTableStyleMetadata(styleName, themeColors, customStyles),
     })
   }
   return tables
@@ -1413,8 +1532,10 @@ async function readSheetPivots(
           candidate.type?.endsWith('/pivotCacheDefinition'),
         )
       : undefined
+    const name = elementAttribute(pivotXml, 'pivotTableDefinition', 'name')
     pivotTables.push({
       path,
+      ...(name && { name: decodeXml(name) }),
       cachePath: cacheRelationship ? resolvePartTarget(path, cacheRelationship.target) : null,
       outputRef,
       ...readPivotStyleMetadata(pivotXml, themeColors),
@@ -1447,14 +1568,16 @@ function parseAddress(address: string): { row: number; column: number } {
 
 function cellXml(cell: BrowserCell): string {
   const style = cell.styleIndex === undefined ? '' : ` s="${cell.styleIndex}"`
+  if (cell.vm !== undefined) return `<c r="${cell.address}"${style} t="e" vm="${cell.vm}"><v>#VALUE!</v></c>`
   if (cell.value === null && !cell.formula) {
     return cell.styleIndex === undefined ? '' : `<c r="${cell.address}"${style}/>`
   }
-  const formula = cell.formula ? `<f>${escapeXml(cell.formula)}</f>` : ''
+  const formula = cell.formula ? `<f>${escapeXml(withFutureFunctionMarkers(cell.formula))}</f>` : ''
   if (typeof cell.value === 'string') {
     if (formula)
       return `<c r="${cell.address}"${style} t="str">${formula}<v>${escapeXml(cell.value)}</v></c>`
-    return `<c r="${cell.address}"${style} t="inlineStr"><is><t xml:space="preserve">${escapeXml(cell.value)}</t></is></c>`
+    const text = cell.rich?.length ? serializeRichRuns(cell.rich) : `<t xml:space="preserve">${escapeXml(cell.value)}</t>`
+    return `<c r="${cell.address}"${style} t="inlineStr"><is>${text}</is></c>`
   }
   if (typeof cell.value === 'boolean') {
     return `<c r="${cell.address}"${style} t="b">${formula}<v>${cell.value ? 1 : 0}</v></c>`
@@ -1462,10 +1585,43 @@ function cellXml(cell: BrowserCell): string {
   return `<c r="${cell.address}"${style}>${formula}<v>${cell.value ?? ''}</v></c>`
 }
 
-function patchCell(xml: string, cell: BrowserCell): string {
-  const pattern = new RegExp(`<c\\b[^>]*\\br="${cell.address}"[^>]*(?:\\/>|>[\\s\\S]*?<\\/c>)`)
+function patchCell(xml: string, cell: BrowserCell, styleOnly = false): string {
+  const coordinate = /^([A-Z]+)([0-9]+)$/.exec(cell.address)!
+  const ref = `\\$?${coordinate[1]}\\$?${coordinate[2]}`
+  const pattern = new RegExp(
+    `<c\\b[^>]*?\\sr\\s*=\\s*(?:"${ref}"|'${ref}')[^>]*?(?:\\/>|>[\\s\\S]*?<\\/c>)`,
+    'i',
+  )
   const next = cellXml(cell)
-  if (pattern.test(xml)) return xml.replace(pattern, () => next)
+  const previous = pattern.exec(xml)
+  if (previous) {
+    if (styleOnly) {
+      const existing = previous[0].replace(
+        /^<c\b([^>]*?)(\/?)>/,
+        (_tag, before: string, slash: string) =>
+          '<c' +
+          before.replace(/\ss\s*=\s*(?:"[^"]*"|'[^']*')/, '') +
+          (cell.styleIndex === undefined ? '' : ` s="${cell.styleIndex}"`) +
+          slash +
+          '>',
+      )
+      return (
+        xml.slice(0, previous.index) + existing + xml.slice(previous.index + previous[0].length)
+      )
+    }
+    const formulaTag = /<f\b[^>]*>/.exec(previous[0])?.[0]
+    if (formulaTag?.includes('t="shared"') && /\bref="/.test(formulaTag)) {
+      const address = parseAddress(cell.address)
+      xml = materializeSharedFormulaGroups(
+        xml,
+        (group) =>
+          group.anchor.row === address.row - 1 && group.anchor.column === address.column - 1,
+        () => false,
+        'cached-value',
+      )
+    }
+    return xml.replace(pattern, () => next)
+  }
   if (!next) return xml
   const { row } = parseAddress(cell.address)
   const rowPattern = new RegExp(`(<row\\b[^>]*\\br="${row}"[^>]*>)([\\s\\S]*?)(<\\/row>)`)
@@ -1504,7 +1660,7 @@ export class BrowserWorkbook {
   readonly #sheetXml = new Map<string, string>()
   readonly #zip: JSZip
   readonly #stylesheet: StylesheetEditor | null
-  readonly #sharedStrings: BrowserRichString[]
+  readonly #sharedStrings: SharedStrings
   readonly #metadataXml: Map<string, string>
   readonly #removedPaths = new Set<string>()
   readonly #structureUndo: StructureSnapshot[] = []
@@ -1517,8 +1673,10 @@ export class BrowserWorkbook {
     zip: JSZip,
     sheetXml: ReadonlyMap<string, string>,
     stylesheet: StylesheetEditor | null,
-    sharedStrings: BrowserRichString[],
+    sharedStrings: SharedStrings,
     metadataXml: ReadonlyMap<string, string>,
+    readonly cellPictures: Map<number, WorkbookCellPicturePart>,
+    readonly customTableStyles: CustomTableStyle[],
   ) {
     this.#zip = zip
     this.#sheetXml = new Map(sheetXml)
@@ -1564,10 +1722,18 @@ export class BrowserWorkbook {
     )
   }
 
+  pivotDestinationWorksheets(sheetNames: readonly string[]): ReadonlyMap<string, string> {
+    return new Map(sheetNames.map(name => {
+      const { path } = this.#sheet(name)
+      return [path, this.#sheetXml.get(path)!]
+    }))
+  }
+
   async applyPivots(
     additions: readonly SheetPivotAddition[],
     refreshPaths: readonly string[],
     refreshUpdates: readonly PivotRefreshUpdate[],
+    worksheetsBeforeCellEdits?: ReadonlyMap<string, string>,
   ): Promise<void> {
     if (additions.length === 0 && refreshPaths.length === 0 && refreshUpdates.length === 0) return
     const overlayText = new Map<string, string>()
@@ -1630,6 +1796,7 @@ export class BrowserWorkbook {
       pkg,
       resolvedUpdates as readonly PivotRefreshUpdate[],
       new Set<string>(),
+      worksheetsBeforeCellEdits,
     )
     for (const cachePath of refreshPaths) {
       pkg.write(cachePath, setPivotRefreshOnLoad(await pkg.readText(cachePath)))
@@ -1855,12 +2022,90 @@ export class BrowserWorkbook {
     return this.pageSetup(sheetName)
   }
 
+  async setTableDesign(sheetName: string, tableName: string, edit: TableDesign): Promise<void> {
+    const sheet = this.#sheet(sheetName)
+    const sheetXml = this.#sheetXml.get(sheet.path)!
+    const rels = this.#metadataXml.get(worksheetRelationshipsPath(sheet.path)) ?? ''
+    const tables = sheetTablePaths(sheet.path, sheetXml, rels)
+    await this.#mutatePackage(async pkg => {
+      let target: { path: string; xml: string } | undefined
+      for (const path of tables) {
+        const xml = await pkg.readText(path), table = tablePartElements(xml)
+        if (!table) continue
+        const name = decodedAttribute(table.tag, 'displayName') ?? decodedAttribute(table.tag, 'name')
+        if (name?.toLowerCase() === tableName.toLowerCase()) target = { path, xml }
+        else if (edit.area && areasOverlap(edit.area, tableArea(decodedAttribute(table.tag, 'ref')!))) throw new Error('The new range overlaps another table.')
+      }
+      if (!target) throw new Error('Unknown Excel table: ' + tableName)
+      if (edit.area) assertNoSheetConflicts({ name: tableName, area: edit.area }, sheetXml)
+      if (edit.name !== undefined && edit.name !== tableName) {
+        if (!validTableName(edit.name)) throw new Error('Invalid Excel table name: ' + edit.name)
+        await assertNameNotDefined(pkg, edit.name)
+        for (const path of await pkg.paths()) {
+          if (path === target.path || !/^xl\/tables\/[^/]+\.xml$/.test(path)) continue
+          const tag = tablePartElements(await pkg.readText(path))?.tag ?? ''
+          if (['name','displayName'].some(key => decodedAttribute(tag, key)?.toLowerCase() === edit.name!.toLowerCase()))
+            throw new Error('A table already uses the name ' + edit.name)
+        }
+      }
+      pkg.write(target.path, designTableXml(target.xml, edit))
+      if (edit.name && edit.name !== tableName) {
+        for (const path of await pkg.paths()) {
+          const pivotCache = /^xl\/pivotCache\/pivotCacheDefinition[^/]*\.xml$/.test(path)
+          if (!pivotCache && !/^xl\/(?:workbook\.xml|(?:worksheets|charts|tables)\/[^/]+\.xml)$/.test(path)) continue
+          const xml = await pkg.readText(path)
+          const updated = pivotCache ? renamePivotTableSource(xml,tableName,edit.name) : renameTableInPart(xml, tableName, edit.name)
+          if (updated !== xml) pkg.write(path, updated)
+        }
+      }
+    })
+  }
+
+  setTableStyle(sheetName: string, tableName: string, nameOfStyle: string): void {
+    const style = escapeXml(resolveTableStyle(nameOfStyle, this.customTableStyles))
+    const sheet = this.#sheet(sheetName)
+    const rels = this.#metadataXml.get(worksheetRelationshipsPath(sheet.path)) ?? ''
+    for (const path of sheetTablePaths(sheet.path, this.#sheetXml.get(sheet.path)!, rels)) {
+      const source = this.#metadataXml.get(path)
+      if (!source) continue
+      const table = tablePartElements(source)
+      if (!table) continue
+      const name = decodedAttribute(table.tag, 'displayName') ?? decodedAttribute(table.tag, 'name')
+      if (name?.toLowerCase() !== tableName.toLowerCase()) continue
+      let updated: string
+      if (table.style) {
+        const tag = opening(table.style.xml)
+        const styled = decodedAttribute(tag, 'name') !== null
+          ? tag.replace(/(\sname\s*=\s*)(?:"[^"]*"|'[^']*')/, (_match, prefix: string) => `${prefix}"${style}"`)
+          : tag.replace(/^<[^\s/>]+/, start => `${start} name="${style}"`)
+        updated = source.replace(table.style.xml, () => styled + table.style!.xml.slice(tag.length))
+      } else {
+        updated = appendChild(source, ns => `<${ns}tableStyleInfo name="${style}"/>`)
+      }
+      if (updated !== source) {
+        this.#metadataXml.set(path, updated)
+        this.#dirtyPaths.add(path)
+      }
+      return
+    }
+    throw new Error(`Unknown table "${tableName}" on "${sheetName}".`)
+  }
+
   applyFilterState(sheetName: string, state: Omit<SheetFilterState, 'sheetName'>): void {
     const sheet = this.#sheet(sheetName)
-    const xml = applyFilterStateToXml(this.#sheetXml.get(sheet.path)!, {
-      sheetName,
-      ...state,
-    })
+    const source = this.#sheetXml.get(sheet.path)!
+    const rels = this.#metadataXml.get(worksheetRelationshipsPath(sheet.path)) ?? ''
+    const tables = new Map<string, string>()
+    for (const path of sheetTablePaths(sheet.path, source, rels)) {
+      const tableXml = this.#metadataXml.get(path)
+      if (tableXml === undefined) throw new Error(`Workbook is missing table part ${path}.`)
+      tables.set(path, tableXml)
+    }
+    const { worksheetXml: xml, table } = applyScopedFilter(source, { sheetName, ...state }, tables)
+    if (table && table.xml !== tables.get(table.path)) {
+      this.#metadataXml.set(table.path, table.xml)
+      this.#dirtyPaths.add(table.path)
+    }
     this.#sheetXml.set(sheet.path, xml)
     const index = this.sheets.indexOf(sheet)
     this.sheets[index] = parseSheet(
@@ -1896,7 +2141,9 @@ export class BrowserWorkbook {
     this.#dirtyPaths.add(sheet.path)
   }
 
-  protectedRanges(sheetName: string): Array<ProtectedRangeState & { readonly hasPassword: boolean }> {
+  protectedRanges(
+    sheetName: string,
+  ): Array<ProtectedRangeState & { readonly hasPassword: boolean }> {
     return this.#sheet(sheetName).protectedRanges.map((range) => ({ ...range }))
   }
 
@@ -2092,7 +2339,7 @@ export class BrowserWorkbook {
         const metadata = this.#metadataXml.get(path)
         if (metadata !== undefined) return metadata
         return this.#zip.file(path) ? zipText(this.#zip, path) : null
-      })
+      }, this.theme()?.colors?.values, this.customTableStyles)
       const index = this.sheets.indexOf(sheet)
       this.sheets[index] = parseSheet(
         xml,
@@ -2108,10 +2355,33 @@ export class BrowserWorkbook {
     }
   }
 
+  async readTimelines() {
+    const paths = Object.values(this.#zip.files)
+      .filter((entry) => !entry.dir)
+      .map((entry) => entry.name)
+    return readTimelineParts({
+      paths: async () => paths,
+      readText: (path) => zipText(this.#zip, path),
+    })
+  }
+
+  async readSlicers() {
+    const paths = Object.values(this.#zip.files)
+      .filter((entry) => !entry.dir)
+      .map((entry) => entry.name)
+    if (!paths.some((path) => path.startsWith('xl/slicers/'))) return []
+    return parseSlicerState({
+      paths: async () => paths,
+      readText: (path) => zipText(this.#zip, path),
+    })
+  }
+
   async applyVisuals(
     additions: readonly (Omit<VisualAddition, 'worksheetPath'> & { readonly sheetName: string })[],
+    slicerState?: SlicerStateWrite,
+    timelineState?: TimelineStateWrite,
   ): Promise<void> {
-    if (additions.length === 0) return
+    if (additions.length === 0 && !slicerState && !timelineState) return
     const overlayText = new Map<string, string>()
     const overlayBinary = new Map<string, Uint8Array>()
     const removed = new Set<string>()
@@ -2129,6 +2399,7 @@ export class BrowserWorkbook {
       ].filter((path) => !removed.has(path))
     const pkg: MutablePackage = {
       paths,
+      removedPaths: () => removed,
       has: async (path) =>
         !removed.has(path) &&
         (overlayText.has(path) ||
@@ -2166,12 +2437,27 @@ export class BrowserWorkbook {
     }
     await applyVisualAdditions(
       pkg,
-      additions.map(({ sheetName, ...addition }) => ({
-        ...addition,
-        worksheetPath: this.#sheet(sheetName).path,
-      })),
+      await Promise.all(
+        additions.map(async ({ sheetName, ...addition }) => ({
+          ...addition,
+          worksheetPath: this.#sheet(sheetName).path,
+          chart: addition.chart && (await resolveChartPivotSource(pkg, sheetName, addition.chart)),
+        })),
+      ),
       new Set<string>(),
     )
+    if (slicerState) {
+      const path = 'xl/workbook.xml'
+      const xml = await pkg.readText(path)
+      const updated = await applySlicerState(pkg, slicerState, xml, new Set<string>())
+      if (updated !== xml) pkg.write(path, updated)
+    }
+    if (timelineState) {
+      const path = 'xl/workbook.xml'
+      const xml = await pkg.readText(path)
+      const updated = await applyTimelineState(pkg, timelineState, xml)
+      if (updated !== xml) pkg.write(path, updated)
+    }
     for (const path of removed) {
       this.#sheetXml.delete(path)
       this.#metadataXml.delete(path)
@@ -2335,6 +2621,27 @@ export class BrowserWorkbook {
     return result
   }
 
+  async applyCellPictures(edits: readonly { sheetName: string; address: string; picture: WorkbookCellPicture }[]): Promise<void> {
+    if (!edits.length) return
+    const added = await this.#mutatePackage(pkg => appendCellPictures(pkg,
+      edits.flatMap(({ picture }) => picture.kind === 'inline' ? [picture] : [])))
+    let next = 0
+    for (const { sheetName, address, picture } of edits) {
+      const part = picture.kind === 'inline' ? added[next++]! : this.cellPictures.get(picture.vm)
+      if (!part || (picture.kind === 'part' && part.mediaPath !== picture.mediaPath))
+        throw new Error('This cell picture does not belong to the workbook.')
+      this.cellPictures.set(part.vm, part)
+      const sheet = this.#sheet(sheetName)
+      const previous = sheet.cells.get(address)
+      if (previous?.vm === part.vm) continue
+      const cell = { address, value: '#VALUE!', vm: part.vm,
+        ...(previous?.styleIndex === undefined ? {} : { styleIndex: previous.styleIndex }) }
+      sheet.cells.set(address, cell)
+      this.#sheetXml.set(sheet.path, patchCell(this.#sheetXml.get(sheet.path)!, cell))
+      this.#dirtyPaths.add(sheet.path)
+    }
+  }
+
   async applyNotes(sheetName: string, notes: readonly SheetNote[]): Promise<void> {
     const sheet = this.#sheet(sheetName)
     await this.#mutatePackage(pkg => applySheetNotes(pkg, sheet.path, notes, new Set<string>()))
@@ -2352,14 +2659,22 @@ export class BrowserWorkbook {
     )
   }
 
-  setCellValue(sheetName: string, address: string, value: CellScalar): void {
+  setCellValue(sheetName: string, address: string, value: CellScalar, rich?: readonly WorkbookRichRun[]): void {
+    if (rich?.length && rich.map((run) => run.text).join('') !== value) {
+      throw new Error('Rich-text runs must match the cell value.')
+    }
     const sheet = this.#sheet(sheetName)
     const normalized = address.toUpperCase()
     parseAddress(normalized)
     const previous = sheet.cells.get(normalized)
+    // Native undo can replay the original rich document alongside a style edit.
+    // Keep its exact XML (including unmapped run properties and shared strings).
+    if (previous?.rich && rich && !previous.formula && value === previous.value &&
+        serializeRichRuns(previous.rich) === serializeRichRuns(rich)) return
     const cell: BrowserCell = {
       address: normalized,
       value,
+      ...(rich?.length ? { rich: [...rich] } : {}),
       ...(previous?.styleIndex !== undefined ? { styleIndex: previous.styleIndex } : {}),
     }
     sheet.cells.set(normalized, cell)
@@ -2409,6 +2724,28 @@ export class BrowserWorkbook {
     return changed
   }
 
+  refreshFormulaValues(sheetName: string, values: ReadonlyMap<string, CellScalar>): void {
+    const sheet = this.#sheet(sheetName)
+    const xml = this.#sheetXml.get(sheet.path)!
+    const updated = patchFormulaCachedValues(xml, values)
+    if (updated === xml) return
+    this.#sheetXml.set(sheet.path, updated)
+    this.#dirtyPaths.add(sheet.path)
+    for (const [address, value] of values) {
+      const cell = sheet.cells.get(address)
+      if (cell?.formula && cell.value !== value) sheet.cells.set(address, { ...cell, value })
+    }
+  }
+
+  requestFormulaRecalculation(): void {
+    const path = 'xl/workbook.xml'
+    const xml = this.#metadataXml.get(path)!
+    const updated = ensureFullCalcOnLoad(xml)
+    if (updated === xml) return
+    this.#metadataXml.set(path, updated)
+    this.#dirtyPaths.add(path)
+  }
+
   setRangeStyle(sheetName: string, range: string, style: WorkbookStyleEdit): number {
     if (!this.#stylesheet) {
       throw new Error('The workbook stylesheet is missing; formatting cannot be saved.')
@@ -2431,7 +2768,7 @@ export class BrowserWorkbook {
           styleIndex: this.#stylesheet.resolveStyle(previous.styleIndex ?? 0, style),
         }
         sheet.cells.set(address, cell)
-        this.#sheetXml.set(sheet.path, patchCell(this.#sheetXml.get(sheet.path)!, cell))
+        this.#sheetXml.set(sheet.path, patchCell(this.#sheetXml.get(sheet.path)!, cell, true))
         this.#dirtyPaths.add(sheet.path)
         changed += 1
       }
@@ -2917,17 +3254,7 @@ export class BrowserWorkbook {
       metadataXml: new Map(this.#metadataXml),
       sheets: this.sheets.map((sheet) => ({
         ...sheet,
-        cells: new Map(
-          [...sheet.cells].map(([address, cell]) => [
-            address,
-            {
-              ...cell,
-              ...(cell.rich === undefined
-                ? {}
-                : { rich: cell.rich.map((run) => ({ ...run })) }),
-            },
-          ]),
-        ),
+        cells: sheet.cells.clone(),
         rows: sheet.rows.map((row) => ({ ...row })),
         columnWidths: sheet.columnWidths.map((column) => ({ ...column })),
         dataValidations: sheet.dataValidations.map((rule) => ({
@@ -2961,10 +3288,94 @@ export class BrowserWorkbook {
   }
 }
 
+/** Read at most a small XML prefix while the rest of the ZIP is still compressed. */
+function openingXmlPrefix(entry: JSZip.JSZipObject | null, limit: number): Promise<string> {
+  if (!entry) return Promise.resolve('')
+  return new Promise((resolve, reject) => {
+    const decoder = new TextDecoder()
+    // JSZip's browser entry stream is available at runtime but absent from its 3.x declarations.
+    const stream = (entry as typeof entry & {
+      internalStream(type: 'uint8array'): JSZip.JSZipStreamHelper<Uint8Array>
+    }).internalStream('uint8array')
+    let text = ''
+    let remaining = limit
+    stream.on('data', bytes => {
+      const take = Math.min(bytes.length, remaining)
+      text += decoder.decode(bytes.subarray(0, take), { stream: true })
+      remaining -= take
+      if (remaining === 0) {
+        stream.pause()
+        resolve(text)
+      }
+    }).on('end', () => resolve(text + decoder.decode())).on('error', reject).resume()
+  })
+}
+
+async function previewFirstWorksheet(zip: JSZip, name: string): Promise<WorkbookOpeningPreview | null> {
+  const limit = 128 * 1024
+  const [book, rels] = await Promise.all([
+    openingXmlPrefix(zip.file('xl/workbook.xml'), limit),
+    openingXmlPrefix(zip.file('xl/_rels/workbook.xml.rels'), limit),
+  ])
+  const visible = [...book.matchAll(/<sheet\b([^>]*?)\/?>/g)].find(match =>
+    !['hidden', 'veryHidden'].includes(xmlAttribute(match[1]!, 'state') ?? ''))
+  if (!visible) return null
+  const sheet = xmlAttribute(visible[1]!, 'name')
+  const id = xmlAttribute(visible[1]!, 'r:id')
+  if (!sheet || !id) return null
+  const link = [...rels.matchAll(/<Relationship\b([^>]*?)\/?>/g)].find(match => xmlAttribute(match[1]!, 'Id') === id)
+  const target = link && xmlAttribute(link[1]!, 'Target')
+  if (!target || xmlAttribute(link![1]!, 'TargetMode') === 'External') return null
+  const path = 'xl/' + target.replace(/^\/?xl\//, '').replace(/^\.\//, '')
+  const xml = await openingXmlPrefix(zip.file(path), limit)
+  const data = /<sheetData\b[^>]*>([\s\S]*?)(?:<\/sheetData>|$)/.exec(xml)?.[1]
+  if (!data) return null
+  const strings = new SharedStrings(/\st\s*=\s*["']s["']/.test(data)
+    ? await openingXmlPrefix(zip.file('xl/sharedStrings.xml'), limit) : '')
+  const rows: WorkbookOpeningPreview['rows'] = []
+  let columns = 0
+  for (const row of data.matchAll(/<row\b([^>]*?)(?:\/>|>([\s\S]*?)(?:<\/row>|$))/g)) {
+    if (['1', 'true'].includes(xmlAttribute(row[1]!, 'hidden') ?? '')) continue
+    const values: string[] = []
+    let number = 0
+    for (const raw of (row[2] ?? '').matchAll(/<c\b(?:[^>"']|"[^"]*"|'[^']*')*?(?:\/>|>[\s\S]*?<\/c>)/g)) {
+      const cell = parseCell(raw[0], strings)
+      if (!cell || cell.value === null || !/^[A-F][1-8]$/.test(cell.address)) continue
+      const position = parseAddress(cell.address)
+      number = position.row
+      values[position.column - 1] = typeof cell.value === 'boolean' ? String(cell.value).toUpperCase() : String(cell.value).slice(0, 256)
+    }
+    if (values.length) {
+      columns = Math.max(columns, values.length)
+      rows.push({ row: number, values })
+      if (rows.length === 8) break
+    }
+  }
+  for (const row of rows) row.values = Array.from({ length: columns }, (_, i) => row.values[i] ?? '')
+  return rows.length ? { name, sheet: decodeXml(sheet), rows } : null
+}
+
 export async function openBrowserWorkbook(
   data: ArrayBuffer | Uint8Array,
   name: string,
+  onPreview?: (preview: WorkbookOpeningPreview) => void,
 ): Promise<BrowserWorkbook> {
+  if (onPreview) {
+    const directory = await JSZip.loadAsync(data)
+    const files = Object.values(directory.files).filter(file => !file.dir)
+    if (files.length > MAX_ENTRIES) throw new Error('Workbook contains too many ZIP entries.')
+    let declared = 0
+    for (const entry of files) {
+      const original = entry.unsafeOriginalName ?? entry.name
+      if (original.startsWith('/') || original.split('/').includes('..')) throw new Error('Workbook contains an unsafe ZIP path.')
+      declared += (entry as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize ?? 0
+    }
+    if (declared > MAX_UNCOMPRESSED_BYTES) throw new Error('Workbook exceeds the uncompressed size limit.')
+    if (declared >= 1024 * 1024) {
+      const preview = await previewFirstWorksheet(directory, name)
+      if (preview) onPreview(preview)
+    }
+  }
   const zip = await JSZip.loadAsync(data, { checkCRC32: true })
   const files = Object.values(zip.files).filter((entry) => !entry.dir)
   if (files.length > MAX_ENTRIES) throw new Error('Workbook contains too many ZIP entries.')
@@ -3020,12 +3431,23 @@ export async function openBrowserWorkbook(
       themeColors = readThemeState(themeXml)?.colors?.values
     }
   }
-  const sharedStrings = readSharedStrings(
-    zip.file('xl/sharedStrings.xml') ? await zipText(zip, 'xl/sharedStrings.xml') : null,
+  const sharedStrings = new SharedStrings(
+    zip.file('xl/sharedStrings.xml') ? await zipText(zip, 'xl/sharedStrings.xml') : '',
   )
+  const stylesXml = zip.file('xl/styles.xml') ? await zipText(zip, 'xl/styles.xml') : null
+  const stylesheet = stylesXml === null ? null : new StylesheetEditor(stylesXml)
+  const customTableStyles = stylesXml && stylesheet && /<(?:[\w.-]+:)?tableStyle[\s/>]/.test(stylesXml)
+    ? readCustomTableStyles(stylesXml, stylesheet.dxfCatalog(), themeColors) : []
   const sheets: BrowserSheet[] = []
   const visuals: BrowserVisual[] = []
   const sheetXml = new Map<string, string>()
+  const readMetadataPart = async (partPath: string): Promise<string | null> => {
+    if (!zip.file(partPath)) return null
+    const content = await zipText(zip, partPath)
+    metadataXml.set(partPath, content)
+    return content
+  }
+  const cellPictures = await readCellPictures(relsXml, readMetadataPart)
   for (const match of workbookXml.matchAll(/<sheet\b([^>]*)\/>/g)) {
     const attributes = match[1] ?? ''
     const sheetName = xmlAttribute(attributes, 'name')
@@ -3037,18 +3459,13 @@ export async function openBrowserWorkbook(
     const xml = await zipText(zip, path)
     const sheetRelsPath = worksheetRelationshipsPath(path)
     const sheetRelsXml = zip.file(sheetRelsPath) ? await zipText(zip, sheetRelsPath) : null
-    const readMetadataPart = async (partPath: string): Promise<string | null> => {
-      if (!zip.file(partPath)) return null
-      const content = await zipText(zip, partPath)
-      metadataXml.set(partPath, content)
-      return content
-    }
     const tables = await readSheetTables(
       xml,
       path,
       sheetRelsXml,
       readMetadataPart,
       themeColors,
+      customTableStyles,
     )
     const comments = await readSheetNotes(path, sheetRelsXml, readMetadataPart)
     const pivots = await readSheetPivots(
@@ -3073,19 +3490,21 @@ export async function openBrowserWorkbook(
         comments,
         pivots,
         state === 'hidden' || state === 'veryHidden',
+        await WorksheetCellIndex.openCooperatively(xml, fragment => parseCell(fragment, sharedStrings)),
       ),
     )
   }
   if (sheets.length === 0) throw new Error('Workbook contains no readable worksheets.')
-  const stylesXml = zip.file('xl/styles.xml') ? await zipText(zip, 'xl/styles.xml') : null
   return new BrowserWorkbook(
     name,
     sheets,
     visuals,
     zip,
     sheetXml,
-    stylesXml === null ? null : new StylesheetEditor(stylesXml),
+    stylesheet,
     sharedStrings,
     metadataXml,
+    cellPictures,
+    customTableStyles,
   )
 }

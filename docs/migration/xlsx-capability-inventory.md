@@ -1,13 +1,19 @@
 # XLSX community renderer migration inventory
 
+## December 3 migration-start review, completed December 8
+
+Edit an imported table’s name, range and design flags. Dependent structured formulas and named local pivot-cache sources follow renames. Sample one- and two-variable What-If Data Tables through the mounted calculation engine. The current catalog contains 147 Agent operations and 5 internal routes. [Per-format migration and boundaries](upstream-2026-12-xlsx.md)
+
+## Earlier inventory
+
 - Baseline: `genspark-ai/genoffice@dc4d7e5927864498913b7ba42d0da06cc7cf628e`
 - Renderer-source status: complete for the permitted pinned community source set
-- Capability status: candidate-native migration complete; 123 XLSX registry operations (120 Agent-visible, three internal) cover every retained state-changing command, including calculation mode, explicit recalculation, Goal Seek, native workbook themes, workbook structure protection, allow-edit ranges, manual page breaks, create-names-from-selection, and staged workbook merging
-- Product readiness: source-current five-format release evidence is approved; later source drift
-  remains fail-closed
+- Capability status: candidate-native migration complete; 138 XLSX registry operations (134 Agent-visible, four internal) cover every retained state-changing command, including calculation mode, explicit recalculation, Goal Seek, native workbook themes, workbook structure protection, allow-edit ranges, manual page breaks, create-names-from-selection, and staged workbook merging
+- The earlier five-format release approval applies to its recorded source. The December changes
+  require updated release evidence.
 
-This file separates renderer-source restoration from product completion. The format-local migration
-is complete, and the shared ADR 0003/ADR 0005 release evidence is approved against this source.
+The pinned renderer extraction is complete. The December review below records later browser adaptations
+and their verification under ADR 0003 and ADR 0005.
 
 ## 2026-09-05 candidate-native migration
 
@@ -376,7 +382,7 @@ requires the real worksheet canvas, so an outer shell with a blank renderer cann
 | Sheet view          | `xlsx.sheet.set_freeze`, `xlsx.sheet.set_gridlines`, `xlsx.sheet.set_formula_view`                                                                                                                                                                                                                                        | Explicit final states through native/renderer undo and the page-setup journal.                                                                                                                                       |
 | Page setup          | `xlsx.sheet.set_page_orientation`, `xlsx.sheet.set_page_margins`, `xlsx.sheet.set_paper_size`, `xlsx.sheet.set_fit_to_pages`, `xlsx.sheet.set_print_scale`, `xlsx.sheet.set_print_gridlines`, `xlsx.sheet.set_print_headings`, `xlsx.sheet.set_print_area`, `xlsx.sheet.set_print_titles`, `xlsx.sheet.set_header_footer` | Explicit print layout plus bounded final header/footer sections through one renderer-owned page-setup history and OOXML journal.                                                                                     |
 | Hyperlinks          | `xlsx.hyperlink.set`, `xlsx.hyperlink.remove`                                                                                                                                                                                                                                                                             | Shared normalized target/link style; browser package save and streamed reopen reuse the retained worksheet/relationship gateway.                                                                                     |
-| Table lifecycle     | `xlsx.table.add`, `xlsx.table.insert_rows`, `xlsx.table.delete_rows`, `xlsx.table.insert_columns`, `xlsx.table.delete_columns`, `xlsx.table.convert_to_range`                                                                                                                                                             | Retained table model/history with stable table names, bounded relative targets, declarative save, and reopen.                                                                                                        |
+| Table lifecycle     | `xlsx.table.list_styles`, `xlsx.table.add`, `xlsx.table.set_style`, `xlsx.table.insert_rows`, `xlsx.table.delete_rows`, `xlsx.table.insert_columns`, `xlsx.table.delete_columns`, `xlsx.table.convert_to_range`                                                                                                                                                             | Retained table model/history with stable table names, bounded relative targets, declarative save, and reopen.                                                                                                        |
 | Protection          | `xlsx.range.set_protection`, `xlsx.sheet.set_protection`                                                                                                                                                                                                                                                                  | Shared file-side journals; explicit fields/state, with password guard.                                                                                                                                               |
 | Sparklines          | `xlsx.sparkline.add`                                                                                                                                                                                                                                                                                                      | Explicit row-aligned source/target ranges through the shared journal, renderer-owned Undo, retained x14 writer, and browser reopen hydration.                                                                        |
 | Outline             | `xlsx.outline.set_level`, `xlsx.outline.set_detail_visibility`                                                                                                                                                                                                                                                            | Absolute bounded level and detail visibility over shared Ribbon actions, one renderer-owned Undo unit, structural OOXML save, and row/column metadata hydration on reopen.                                           |
@@ -384,8 +390,11 @@ requires the real worksheet canvas, so an outer shell with a blank renderer cann
 | Shape lifecycle     | `xlsx.shape.add`, `xlsx.shape.update`, `xlsx.shape.remove`                                                                                                                                                                                                                                                                | Bounded insertion/final-state edit/removal with explicit anchors, stable IDs, shared visual Undo, and native drawing save/reopen.                                                                                    |
 | Image lifecycle     | `xlsx.image.add`, `xlsx.image.move`, `xlsx.image.remove`                                                                                                                                                                                                                                                                  | Hidden staged-byte insertion plus stable reopened IDs, exact package media reads, shared visual Undo, and drawing move/remove save.                                                                                  |
 | Cell notes          | `xlsx.note.set`, `xlsx.note.remove`                                                                                                                                                                                                                                                                                       | Explicit cell targets through Univer native note history, declarative note snapshots, legacy comments/VML save, and reopen hydration.                                                                                |
+| Threaded comments | `xlsx.comment.read`, `add`, `reply`, `edit`, `set_resolved`, `remove` in the same family | The Review pane shares native note mutations, range anchors and history with MCP. Root, replies and resolved status persist in the original thread and person parts. [Round trip](upstream-2026-12-xlsx.md#线程批注) |
+| Note pictures | `xlsx.note.read_picture`, `xlsx.note.set_picture`, `xlsx.note.remove_picture` | The worksheet stores the VML image with its ordinary note. The broker stages the user's local bytes, and the same native note history serves UI and MCP. [Round trip](upstream-2026-12-xlsx.md#普通备注中的图片) |
+| Pictures in cells | `xlsx.cell.read_picture`, `xlsx.cell.set_picture`, `xlsx.cell.remove_picture` | The worksheet value owns the image and native undo. Local images save as Excel rich values. [Compatibility evidence](upstream-2026-12-xlsx.md#单元格内图片) |
 | Data tools          | `xlsx.range.insert_subtotals`, `xlsx.range.consolidate`                                                                                                                                                                                                                                                                   | Explicit bounded source/target contracts over shared Subtotal/Consolidate actions, native writes, and package persistence.                                                                                           |
-| Pivot lifecycle     | `xlsx.pivot.add`, `xlsx.pivot.refresh`, `xlsx.pivot.update`, `xlsx.pivot.set_member_filter`, `xlsx.pivot.add_chart`                                                                                                                                                                                                       | Stable pivot identities, bounded layout/filter/chart contracts, renderer-owned Undo where applicable, native Pivot OOXML/cache persistence, and reopen.                                                              |
+| Pivot lifecycle     | `xlsx.pivot.add`, `xlsx.pivot.refresh`, `xlsx.pivot.update`, `xlsx.pivot.set_member_filter`, `xlsx.pivot.set_slicer`, `xlsx.pivot.set_timeline`, `xlsx.pivot.add_chart`                                                                                                                                                                                                       | Stable pivot identities, bounded layout/filter/chart contracts, renderer-owned Undo where applicable, native Pivot OOXML/cache persistence, and reopen.                                                              |
 | Row structure       | `xlsx.row.insert`, `xlsx.row.delete`                                                                                                                                                                                                                                                                                      | Univer worksheet structure commands and the same undo journal.                                                                                                                                                       |
 | Column structure    | `xlsx.column.insert`, `xlsx.column.delete`                                                                                                                                                                                                                                                                                | Univer worksheet structure commands and the same undo journal.                                                                                                                                                       |
 | Worksheet structure | `xlsx.sheet.add`, `xlsx.sheet.duplicate`, `xlsx.sheet.rename`, `xlsx.sheet.delete`, `xlsx.sheet.move`, `xlsx.sheet.set_visibility`, `xlsx.sheet.set_tab_color`                                                                                                                                                            | Active Univer workbook/sheet commands and original sheet journal; browser save/reopen covers duplicate, explicit visibility, and native tab color.                                                                   |
@@ -494,8 +503,7 @@ undo/redo, and the saved row order/cleared duplicate row.
 `xlsx.hyperlink.set`, `xlsx.hyperlink.remove`, `xlsx.table.add`,
 `xlsx.range.set_protection`, and `xlsx.sheet.set_protection` complete R2-44 through R2-48. The two
 hyperlink operations normalize the same URL/internal-reference forms as the Ribbon and share its
-journal plus link appearance. Table creation uses the retained Format as Table engine and only the
-six visible gallery styles; no unsupported existing-table restyle operation is advertised. Cell
+journal plus link appearance. The Format as Table gallery and `xlsx.table.list_styles` provide the workbook’s styles and 60 built-in choices. Both table creation and restyling with `xlsx.table.set_style` share native workbook Undo. Cell
 protection has an exact `locked | hidden` mask and a 10,000-cell ceiling. Sheet protection takes an
 explicit boolean and preserves the password-removal guard. These file-side operations are marked
 non-undoable where Univer has no model. Hyperlink save/reopen is complete in R2-78; table and
@@ -918,3 +926,53 @@ resource. The initial entry inflates to 8,393,847 bytes and remains capped at 11
 Office font fallback and optional locale/hyphenation modules inflate only on demand and remain
 available before their first use. These budgets are regression guardrails and cannot justify
 deleting renderer capabilities.
+
+## December 2026 selective port of PivotCharts and slicers
+
+The ribbon and `xlsx.pivot.add_chart` write a native PivotChart bound to its PivotTable part.
+The browser serializer resolves the table name and emits `c:pivotSource` and `c:pivotFmts`.
+Existing chart references, series caches and the add-visual Undo entry stay on the mounted renderer.
+The selection context lists the active worksheet's PivotTable IDs, ranges, dimension names and slicer fields.
+
+`xlsx.pivot.set_slicer` addresses one pivot ID and dimension name and takes an explicit final
+`enabled` value. The ribbon picker, removal buttons and Agent route use the same control actions.
+An existing slicer's selection is editable with `xlsx.pivot.set_member_filter` from any connected report. The two control operations accept a complete `connectedPivotIds` list. The mounted Report connections checkboxes edit the same list. [Report connection coverage](upstream-2026-12-xlsx.md#跨工作表的报表连接) Control and filter
+changes use the mounted workbook's Undo stack. Save and recovery serialize only changed slicers,
+including their x14 caches, worksheet drawing, relationships, workbook references and defined names.
+Reopen reconstructs the panels after loading the pivot definitions. X15 timeline panels also restore from native view/cache relationships. The local `xlsx.pivot.set_timeline` route and Timeline ribbon share control creation, filtering, removal and workbook Undo.
+The panel and MCP support year, quarter, month and day periods. Changing the view level preserves the selection level and the exact cached dates. A period can extend across a year boundary, and a single-day filter distinguishes two members in the same month. [Timeline levels and round-trip coverage](upstream-2026-12-xlsx.md#时间线粒度与筛选保存)
+Updating or removing an x14 slicer retains the timeline's view, cache, drawing frame, extension references
+and relationships. A timeline's state can use the same x14 pivot cache ID, so removing the last slicer
+keeps the ID while a linked timeline cache still references it. [MS-XLSX §2.6.116](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-xlsx/aa9bf132-1afa-4ce9-b3d2-e6dc00e48fde)
+
+Upstream sources are [PivotChart persistence](https://github.com/genspark-ai/genoffice/pull/2230),
+[slicer persistence](https://github.com/genspark-ai/genoffice/pull/2226) and
+[slicer restoration and extension placement](https://github.com/genspark-ai/genoffice/pull/2520).
+The browser workbook and slicer round-trip tests cover the saved OOXML, retry of a cancelled save,
+in-place updates and removal. The pivot slicer and registry tests exercise shared UI, Agent and Undo behavior.
+
+CSV import preserves integer identifiers longer than Excel's 15-digit precision as text. The converter and the mounted Data ribbon use the same classification for signed decimals and scientific notation. [Upstream integer preservation](https://github.com/genspark-ai/genoffice/pull/322).
+
+The PivotTable value menu, `xlsx.pivot.add` and `xlsx.pivot.update` support sample and population standard deviation and variance. Creating, refreshing or editing a layout uses the same statistical calculation. Saving retains the native `dataField@subtotal` values `stdDev`, `stdDevp`, `var` and `varp`. Empty numeric groups remain blank, as do sample statistics for a single observation. [Upstream statistical PivotTable aggregations](https://github.com/genspark-ai/genoffice/pull/2194).
+
+The Data ribbon and existing typed range filter commands can edit a mounted Excel table filter. Saving writes criteria into the owning table part, rebases columns to the table’s left edge and records row visibility on the worksheet. Totals remain outside the filter. A cleared table retains its filter buttons. Reopening restores supported value lists and custom comparisons before the next edit. Filters that cross table boundaries are rejected, and replacing unsupported native conditions requires clearing them first. The mounted sheet still exposes one active filter, with the worksheet filter taking precedence over the first table with headers. [Upstream table filter persistence](https://github.com/genspark-ai/genoffice/pull/2221)
+
+Select Data and `xlsx.chart.set_series` can assign individual series to a column or line plot and to the primary or secondary axis. PivotTable creation and update share the value display modes, base fields and base items exposed by the pivot dialog. [December Excel compatibility checks](upstream-2026-12-xlsx.md)
+
+Small reads on large worksheets probe the indexed addresses in the requested window. Wide reads on
+sparse sheets visit the stored cells. Coverage includes the bottom-right cell `XFD1048576` and
+imported absolute addresses. [December 3 range reads](upstream-2026-12-xlsx.md#december-3-range-reads)
+
+The browser workbook stores an in-memory worksheet directory. Pages and shared-string values are decoded when read. In streamed mode static formulas on the visible sheet can recalculate across named tabs. Unrelated dynamic formulas use their own cached values. Undo, Redo, Save and reopen are covered on a three-sheet workbook. [December 4 workbook opening and cross-sheet formulas](upstream-2026-12-xlsx.md#december-4-workbook-opening-and-cross-sheet-formulas)
+
+Saved OLAP slicers appear in the worksheet and in bounded session context. The read-only `xlsx.pivot.read_olap_slicer` operation pages cached members and saved selections. [Offline OLAP evidence](upstream-2026-12-xlsx.md#离线读取-olap-切片器)
+
+The existing chart update operation can address individual series, including separate category and XY vectors in an imported combination chart. Select Data supports column, standard area and line groups. [Workbook verification](upstream-2026-12-xlsx.md#混合图表的系列与坐标轴)
+
+Current worksheet formulas are available by address through `xlsx.formula.list`. Within the live input budget the mounted workbook handles both fixed and cell-driven workbook-local INDIRECT and OFFSET targets. Large opens show a bounded first-sheet preview before package validation finishes. [Coverage and limits](upstream-2026-12-xlsx.md#大工作簿的动态引用与公式清单)
+
+Table creation, restyling before the first save, and restyling an imported table share the workbook’s style catalog. A saved table references the selected name in its native table part. [Table styles, differential colors and Undo](upstream-2026-12-xlsx.md#工作簿自定义表格样式)
+
+Review and F7 check up to 5,000 loaded text cells with the offline US English dictionary. Single corrections and workbook-wide replacements share the worksheet's undo path. MCP exposes checking, suggestions, replacement, ignoring, learning and the enabled setting. [Coverage and downloaded workbook verification](upstream-2026-12-xlsx.md#工作簿拼写检查)
+
+The worksheet and typed formula editor calculate GROUPBY and PIVOTBY with a bare aggregate, Excel’s REGEXTEST, REGEXEXTRACT and REGEXREPLACE, and PERCENTOF. [Argument coverage, output caches and compatibility limits](upstream-2026-12-xlsx.md#分组聚合正则与占比公式)

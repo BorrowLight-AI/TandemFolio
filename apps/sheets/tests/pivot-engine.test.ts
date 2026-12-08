@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for native statistical PivotTable aggregations.
 import { describe, expect, it } from 'vitest'
 
 import { parsePivotDefinition, setPivotRefreshOnLoad } from '../src/gateway/xlsx-pivot'
@@ -153,6 +154,37 @@ describe('recomputePivotData', () => {
     const result = recomputePivotData(definition, SOURCE)
     // Only Product=A rows count: East 15, West 30, grand 45.
     expect(result.data).toEqual([[15], [30], [45]])
+  })
+
+  it.each([
+    ['stdDev', Math.sqrt(12.5), null],
+    ['stdDevp', 2.5, 0],
+    ['var', 12.5, null],
+    ['varp', 6.25, 0],
+  ] as const)('refreshes the native %s field including singleton groups', (mode, combined, singleton) => {
+    const table = PIVOT_XML.replace('name="Sum of Sales" fld="2"', 'name="Stats" fld="2" subtotal="' + mode + '"')
+    const definition = parsePivotDefinition(table, CACHE_XML)
+    expect(definition.unsupported).toEqual([])
+    const { data } = recomputePivotData(definition, SOURCE)
+    expect(data[0]![0]).toBeCloseTo(combined)
+    expect(data[0]![1]).toBe(singleton)
+  })
+
+  it('ignores empty and nonnumeric cells when refreshing statistical values', () => {
+    const table = PIVOT_XML.replace('fld="2"/>', 'fld="2" subtotal="varp"/>')
+    const definition = parsePivotDefinition(table, CACHE_XML)
+    const source = [
+      SOURCE[0]!,
+      ['East', 'A', 1000000000001],
+      ['East', 'A', 1000000000003],
+      ['East', 'A', true],
+      ['East', 'A', '7'],
+      ['East', 'A', null],
+      ['West', 'B', 'n/a'],
+    ]
+    const { data } = recomputePivotData(definition, source)
+    expect(data[0]![0]).toBe(1)
+    expect(data[1]![1]).toBeNull()
   })
 
   it('supports average and count aggregations', () => {

@@ -1,19 +1,62 @@
+import { PIVOT_SHOW_DATA_AS } from '../../domain/pivot-value-modes'
+import { CATEGORY_COMBO_PLOTS } from '../../domain/chart-plots'
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
+import { PIVOT_AGGREGATIONS } from '../../domain/pivot-aggregation'
 import type { OperationCatalog } from '@tandemfolio/operation-contract'
 import { ADDABLE_SHAPE_TYPES } from '../../shared/shape-types'
 
-export const xlsxTableStyles = [
-  'TableStyleLight1',
-  'TableStyleLight9',
-  'TableStyleMedium2',
-  'TableStyleMedium4',
-  'TableStyleMedium7',
-  'TableStyleDark2',
-] as const
+export { xlsxTableStyles } from '../../shared/table-styles'
+const spellingWordSchema = { type: 'string', minLength: 2, maxLength: 64 } as const
+const spellingCorrectionSchema = { type: 'object', properties: {
+  sheet: { type: 'string', minLength: 1 }, address: { type: 'string', pattern: '^[A-Za-z]{1,3}[1-9][0-9]{0,6}$' },
+  word: spellingWordSchema, replacement: { type: 'string', minLength: 1, maxLength: 128 },
+}, required: ['sheet', 'address', 'word', 'replacement'], additionalProperties: false } as const
+const tableStyleNameSchema = { type: 'string', minLength: 1, maxLength: 255 } as const
+
+const xlsxTableStyleSchema = {
+  type: 'object',
+  properties: {
+    sheet: { type: 'string' },
+    table: { type: 'string' },
+    style: tableStyleNameSchema,
+  },
+  required: ['sheet', 'table', 'style'],
+  additionalProperties: false,
+} as const
 
 export const xlsxStructuralCountSchema = {
   type: 'integer',
   minimum: 1,
   maximum: 10_000,
+} as const
+
+const pivotSlicerSchema = {
+  type: 'object',
+  properties: {
+    pivotId: { type: 'string', minLength: 1, maxLength: 255 },
+    field: { type: 'string', minLength: 1, maxLength: 255 },
+    enabled: { type: 'boolean' },
+    connectedPivotIds: {
+      type: 'array', minItems: 1, maxItems: 100,
+      items: { type: 'string', maxLength: 255, pattern: '^xl/pivotTables/[A-Za-z0-9._-]+\\.xml$' },
+    },
+  },
+  required: ['pivotId', 'field', 'enabled'],
+  additionalProperties: false,
+} as const
+
+const timelineMonthSchema = { type: 'string', pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$' } as const
+const timelinePeriodSchema = { type: 'string', minLength: 4, maxLength: 10, pattern: '^[0-9]{4}(-Q[1-4]|-(0[1-9]|1[0-2])(-[0-9]{2})?)?$' } as const
+const pivotTimelineSchema = {
+  ...pivotSlicerSchema,
+  properties: {
+    ...pivotSlicerSchema.properties,
+    startMonth: timelineMonthSchema,
+    endMonth: timelineMonthSchema,
+    level: { type: 'string', enum: ['year', 'quarter', 'month', 'day'] },
+    startPeriod: timelinePeriodSchema,
+    endPeriod: timelinePeriodSchema,
+  },
 } as const
 
 const xlsxColumnMutationInputSchema = {
@@ -59,6 +102,42 @@ const xlsxRowMutationOutputSchema = {
   required: ['sheet', 'row', 'count'],
   additionalProperties: false,
 } as const
+
+const stagedImageFields = {
+  blobId: { type: 'string' },
+  name: { type: 'string' },
+  size: { type: 'integer', minimum: 1, maximum: 20_971_520 },
+  data: {
+    type: 'object',
+    description: 'Hydrated ArrayBuffer supplied by the live-session host bridge.',
+    properties: {},
+    required: [],
+    additionalProperties: false,
+  },
+} as const
+
+const commentCell = {
+  sheet: { type: 'string', minLength: 1, maxLength: 31 },
+  address: { type: 'string', pattern: '^[A-Za-z]{1,3}[1-9][0-9]{0,6}$' },
+} as const
+const commentText = { type: 'string', minLength: 1, maxLength: 32_767 } as const
+const commentAuthor = { type: 'string', minLength: 1, maxLength: 255 } as const
+const commentId = { type: 'string', minLength: 1, maxLength: 255 } as const
+const commentMessage = { id: { type: 'string' }, author: { type: 'string' }, date: { type: 'string' }, text: { type: 'string' } } as const
+
+function cellReviewMutation<Id extends `xlsx.comment.${string}` | `xlsx.note.${string}` | `xlsx.cell.${string}`>(
+  id: Id, summary: string, fields: Record<string, object>, required: string[], changesSelection = false, visibility: 'agent' | 'internal' = 'agent',
+) {
+  return {
+    id, format: 'xlsx', family: id.split('.')[1]!, summary, visibility,
+    inputSchema: { type: 'object', properties: { ...commentCell, ...fields },
+      required: ['sheet', 'address', ...required], additionalProperties: false },
+    outputSchema: { type: 'object', properties: { ...commentCell, changed: { type: 'integer', enum: [0, 1] } },
+      required: ['sheet', 'address', 'changed'], additionalProperties: false },
+    risk: 'medium', context: ['document'], effects: changesSelection ? ['document', 'selection'] as const : ['document'] as const,
+    mutates: true, undoable: true, atomic: true, compatibilityAliases: [],
+  } as const
+}
 
 export const xlsxOperationCatalog = {
   format: 'xlsx',
@@ -124,8 +203,19 @@ export const xlsxOperationCatalog = {
           scheme: {
             type: 'string',
             enum: [
-              'office', 'ember', 'indigo', 'forest', 'cream', 'rose', 'graphite', 'midnight',
-              'arial', 'georgia', 'candara', 'segoe', 'trebuchet',
+              'office',
+              'ember',
+              'indigo',
+              'forest',
+              'cream',
+              'rose',
+              'graphite',
+              'midnight',
+              'arial',
+              'georgia',
+              'candara',
+              'segoe',
+              'trebuchet',
             ],
           },
         },
@@ -325,13 +415,15 @@ export const xlsxOperationCatalog = {
                 field: { type: 'string' },
                 aggregation: {
                   type: 'string',
-                  enum: ['sum', 'count', 'average', 'max', 'min'],
+                  enum: [...PIVOT_AGGREGATIONS],
                 },
                 numberFormat: { type: ['string', 'null'] },
                 showAs: {
                   type: ['string', 'null'],
-                  enum: ['percentOfTotal', 'percentOfRow', 'percentOfCol', null],
+                  enum: [...PIVOT_SHOW_DATA_AS, null],
                 },
+                baseField: { type: 'string' },
+                baseItem: { type: 'string' },
               },
               required: ['field', 'aggregation', 'numberFormat', 'showAs'],
               additionalProperties: false,
@@ -414,6 +506,72 @@ export const xlsxOperationCatalog = {
       compatibilityAliases: [],
     },
     {
+      id: 'xlsx.pivot.read_olap_slicer',
+      format: 'xlsx',
+      family: 'pivot',
+      visibility: 'agent',
+      summary: 'Read one page of locally cached OLAP members or saved selections. Use the slicer name from selection.pivotControls. Offset counts cached entries. The source member index can be sparse.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          slicerName: { type: 'string', minLength: 1 },
+          list: { type: 'string', enum: ['members', 'selections'] },
+          offset: { type: 'integer', minimum: 0, maximum: 4294967295 },
+          limit: { type: 'integer', minimum: 1, maximum: 100 },
+        },
+        required: ['slicerName'], additionalProperties: false,
+      },
+      outputSchema: {
+        type: 'object',
+        properties: {
+          slicerName: { type: 'string' }, list: { type: 'string', enum: ['members', 'selections'] },
+          level: { type: 'integer', minimum: 0 }, levelName: { type: 'string' }, levelCaption: { type: 'string' },
+          totalMembers: { type: 'integer', minimum: 0 }, count: { type: 'integer', minimum: 0 },
+          nextOffset: { type: ['integer', 'null'], minimum: 0 },
+          items: { type: 'array', maxItems: 100, items: { type: 'object', properties: {
+            name: { type: 'string' }, parents: { type: 'array', items: { type: 'string' } },
+            index: { type: 'integer', minimum: 0 }, caption: { type: 'string' }, noData: { type: 'boolean' },
+          }, required: ['name', 'parents'], additionalProperties: false } },
+        },
+        required: ['slicerName', 'list', 'level', 'levelName', 'levelCaption', 'totalMembers', 'count', 'items', 'nextOffset'],
+        additionalProperties: false,
+      },
+      risk: 'low', context: ['document'], effects: [], mutates: false, undoable: false, atomic: true, compatibilityAliases: [],
+    },
+    {
+      id: 'xlsx.pivot.set_slicer',
+      format: 'xlsx',
+      family: 'pivot',
+      visibility: 'agent',
+      summary: 'Create or remove a native slicer for a named PivotTable dimension. connectedPivotIds replaces its report connections with reports sharing the same PivotCache.',
+      inputSchema: pivotSlicerSchema,
+      outputSchema: pivotSlicerSchema,
+      risk: 'medium',
+      context: ['document'],
+      effects: ['document'],
+      mutates: true,
+      undoable: true,
+      atomic: true,
+      compatibilityAliases: [],
+    },
+    {
+      id: 'xlsx.pivot.set_timeline',
+      format: 'xlsx',
+      family: 'pivot',
+      visibility: 'agent',
+      summary:
+        'Create, connect, zoom, filter, clear or remove a native PivotTable timeline. connectedPivotIds replaces its same-source reports. Select inclusive YYYY, YYYY-Qn, YYYY-MM or YYYY-MM-DD periods. Changing only connections or level keeps the selection. startMonth and endMonth select complete months.',
+      inputSchema: pivotTimelineSchema,
+      outputSchema: pivotTimelineSchema,
+      risk: 'medium',
+      context: ['document'],
+      effects: ['document'],
+      mutates: true,
+      undoable: true,
+      atomic: true,
+      compatibilityAliases: [],
+    },
+    {
       id: 'xlsx.pivot.refresh',
       format: 'xlsx',
       family: 'pivot',
@@ -479,13 +637,15 @@ export const xlsxOperationCatalog = {
                 field: { type: 'string' },
                 aggregation: {
                   type: 'string',
-                  enum: ['sum', 'count', 'average', 'max', 'min'],
+                  enum: [...PIVOT_AGGREGATIONS],
                 },
                 numberFormat: { type: ['string', 'null'] },
                 showAs: {
                   type: ['string', 'null'],
-                  enum: ['percentOfTotal', 'percentOfRow', 'percentOfCol', null],
+                  enum: [...PIVOT_SHOW_DATA_AS, null],
                 },
+                baseField: { type: 'string' },
+                baseItem: { type: 'string' },
               },
               required: ['field', 'aggregation', 'numberFormat', 'showAs'],
               additionalProperties: false,
@@ -564,6 +724,22 @@ export const xlsxOperationCatalog = {
         properties: {
           chartId: { type: 'string' },
           title: { type: 'string' },
+          series: {
+            type: 'array', minItems: 1, maxItems: 24,
+            items: {
+              type: 'object',
+              properties: {
+                index: { type: 'integer', minimum: 0, maximum: 255 },
+                name: { type: 'string', maxLength: 255 },
+                values: { type: 'array', maxItems: 1000, items: { type: 'number' } },
+                valuesRef: { type: 'string', minLength: 1, maxLength: 512 },
+                categories: { type: 'array', maxItems: 1000, items: { type: 'string', maxLength: 255 } },
+                categoriesRef: { type: 'string', minLength: 1, maxLength: 512 },
+              },
+              required: ['index'],
+              additionalProperties: false,
+            },
+          },
           type: {
             type: 'string',
             enum: ['column', 'bar', 'line', 'area', 'pie', 'doughnut'],
@@ -688,6 +864,8 @@ export const xlsxOperationCatalog = {
             items: {
               type: 'object',
               properties: {
+                plot: { type: 'string', enum: CATEGORY_COMBO_PLOTS },
+                secondaryAxis: { type: 'boolean' },
                 name: { type: 'string' },
                 values: { type: 'array', items: { type: 'number' } },
                 categories: { type: 'array', items: { type: 'string' } },
@@ -864,16 +1042,7 @@ export const xlsxOperationCatalog = {
       inputSchema: {
         type: 'object',
         properties: {
-          blobId: { type: 'string' },
-          name: { type: 'string' },
-          size: { type: 'integer', minimum: 1, maximum: 20_971_520 },
-          data: {
-            type: 'object',
-            description: 'Hydrated ArrayBuffer supplied by the live-session host bridge.',
-            properties: {},
-            required: [],
-            additionalProperties: false,
-          },
+          ...stagedImageFields,
           sheet: { type: 'string' },
           anchorCell: { type: 'string' },
         },
@@ -1064,6 +1233,48 @@ export const xlsxOperationCatalog = {
       atomic: false,
       compatibilityAliases: [],
     },
+    {
+      id: 'xlsx.comment.read', format: 'xlsx', family: 'comment',
+      summary: 'Read the addressed cell’s threaded discussion and a page of replies in document order.',
+      visibility: 'agent', inputSchema: { type: 'object', properties: { ...commentCell,
+        offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 50 } },
+        required: ['sheet', 'address'], additionalProperties: false },
+      outputSchema: { type: 'object', properties: { ...commentCell, nextOffset: { type: ['integer', 'null'] },
+        thread: { type: ['object', 'null'], properties: { ...commentMessage, resolved: { type: 'boolean' },
+          replies: { type: 'array', maxItems: 50, items: { type: 'object', properties: { ...commentMessage, parentId: { type: 'string' } },
+            required: ['id', 'author', 'date', 'text', 'parentId'], additionalProperties: false } } },
+          required: ['id', 'author', 'date', 'text', 'resolved', 'replies'], additionalProperties: false } },
+        required: ['sheet', 'address', 'thread', 'nextOffset'], additionalProperties: false },
+      risk: 'low', context: ['document'], effects: [], mutates: false, undoable: false, atomic: true, compatibilityAliases: [],
+    },
+    cellReviewMutation('xlsx.comment.add', 'Start a local Excel comment thread on an empty comment or note anchor.', { text: commentText, author: commentAuthor }, ['text']),
+    cellReviewMutation('xlsx.comment.reply', 'Append a reply to an open Excel comment thread.', { text: commentText, author: commentAuthor }, ['text']),
+    cellReviewMutation('xlsx.comment.edit', 'Edit one existing message by its ID, retaining reviewer and date.', { text: commentText, messageId: commentId }, ['messageId', 'text']),
+    cellReviewMutation('xlsx.comment.set_resolved', 'Resolve or reopen the addressed Excel comment thread.', { resolved: { type: 'boolean' } }, ['resolved']),
+    cellReviewMutation('xlsx.comment.remove', 'Remove the addressed Excel comment thread with its replies.', {}, [], true),
+    {
+      id: 'xlsx.note.read_picture', format: 'xlsx', family: 'note', summary: 'Read image metadata for the ordinary note at an XLSX cell.',
+      visibility: 'agent', inputSchema: { type: 'object', properties: commentCell, required: ['sheet', 'address'], additionalProperties: false },
+      outputSchema: { type: 'object', properties: { ...commentCell, picture: { type: ['object', 'null'], properties: {
+        name: { type: 'string' }, mediaType: { type: 'string' }, widthPx: { type: 'number' }, heightPx: { type: 'number' } },
+        required: ['name', 'mediaType', 'widthPx', 'heightPx'], additionalProperties: false } },
+        required: ['sheet', 'address', 'picture'], additionalProperties: false },
+      risk: 'low', context: ['document'], effects: [], mutates: false, undoable: false, atomic: true, compatibilityAliases: [],
+    },
+    {
+      id: 'xlsx.cell.read_picture', format: 'xlsx', family: 'cell', summary: 'Read the native picture stored as an Excel cell value.',
+      visibility: 'agent', inputSchema: { type: 'object', properties: commentCell, required: ['sheet', 'address'], additionalProperties: false },
+      outputSchema: { type: 'object', properties: { ...commentCell, picture: { type: ['object', 'null'], properties: {
+        name: { type: 'string' }, mediaType: { type: 'string' } }, required: ['mediaType'], additionalProperties: false } },
+        required: ['sheet', 'address', 'picture'], additionalProperties: false },
+      risk: 'low', context: ['document'], effects: [], mutates: false, undoable: false, atomic: true, compatibilityAliases: [],
+    },
+    cellReviewMutation('xlsx.cell.set_picture', 'Place a local PNG, JPEG or GIF in the cell, replacing its current value.', { path: { type: 'string', minLength: 1, maxLength: 1024 } }, ['path']),
+    cellReviewMutation('xlsx.cell.set_picture_staged', 'Place a hydrated staged picture in the addressed Excel cell.', stagedImageFields, ['blobId', 'name', 'size', 'data'], false, 'internal'),
+    cellReviewMutation('xlsx.cell.remove_picture', 'Clear the picture value of an Excel cell while retaining its formatting.', {}, []),
+    cellReviewMutation('xlsx.note.set_picture', 'Attach a local PNG, JPEG or GIF to the addressed ordinary note.', { path: { type: 'string', minLength: 1, maxLength: 1024 } }, ['path']),
+    cellReviewMutation('xlsx.note.set_picture_staged', 'Attach a hydrated staged picture to the addressed ordinary note.', stagedImageFields, ['blobId', 'name', 'size', 'data'], false, 'internal'),
+    cellReviewMutation('xlsx.note.remove_picture', 'Remove the picture fill from an ordinary note and retain its text.', {}, []),
     {
       id: 'xlsx.note.set',
       format: 'xlsx',
@@ -1324,6 +1535,102 @@ export const xlsxOperationCatalog = {
       undoable: false,
       atomic: true,
       compatibilityAliases: [],
+    },
+    {
+      id: 'xlsx.spelling.set_enabled', format: 'xlsx', family: 'spelling', visibility: 'agent',
+      summary: 'Turn worksheet proofing and spelling in comment fields on or off for this browser.',
+      inputSchema: { type: 'object', properties: { enabled: { type: 'boolean' } }, required: ['enabled'], additionalProperties: false },
+      outputSchema: { type: 'object', properties: { enabled: { type: 'boolean' }, persisted: { type: 'boolean' } },
+        required: ['enabled', 'persisted'], additionalProperties: false },
+      risk: 'low', context: ['document'], effects: ['view', 'persistence'], mutates: false, undoable: false, atomic: true, compatibilityAliases: [],
+    },
+    {
+      id: 'xlsx.spelling.learn', format: 'xlsx', family: 'spelling', visibility: 'agent',
+      summary: 'Add a word to the browser’s local spelling dictionary for future workbooks.',
+      inputSchema: { type: 'object', properties: { word: spellingWordSchema }, required: ['word'], additionalProperties: false },
+      outputSchema: { type: 'object', properties: { word: spellingWordSchema, persisted: { type: 'boolean' } },
+        required: ['word', 'persisted'], additionalProperties: false },
+      risk: 'low', context: ['document'], effects: ['view', 'persistence'], mutates: false, undoable: false, atomic: true, compatibilityAliases: [],
+    },
+    {
+      id: 'xlsx.spelling.ignore', format: 'xlsx', family: 'spelling', visibility: 'agent',
+      summary: 'Dismiss a word in one cell until rechecking, or throughout the currently open workbook.',
+      inputSchema: { type: 'object', properties: { word: spellingWordSchema, scope: { type: 'string', enum: ['cell', 'workbook'] },
+        sheet: spellingCorrectionSchema.properties.sheet, address: spellingCorrectionSchema.properties.address,
+      }, required: ['word', 'scope'], additionalProperties: false },
+      outputSchema: { type: 'object', properties: { word: spellingWordSchema, scope: { type: 'string', enum: ['cell', 'workbook'] } },
+        required: ['word', 'scope'], additionalProperties: false },
+      risk: 'low', context: ['document'], effects: ['view'], mutates: false, undoable: false, atomic: true, compatibilityAliases: [],
+    },
+    {
+      id: 'xlsx.spelling.suggest', format: 'xlsx', family: 'spelling', visibility: 'agent',
+      summary: 'Suggest up to five offline US English corrections for one spelling.',
+      inputSchema: { type: 'object', properties: { word: spellingWordSchema }, required: ['word'], additionalProperties: false },
+      outputSchema: { type: 'object', properties: { suggestions: { type: 'array', maxItems: 5, items: { type: 'string' } } },
+        required: ['suggestions'], additionalProperties: false },
+      risk: 'low', context: ['document'], effects: [], mutates: false, undoable: false, atomic: true, compatibilityAliases: [],
+    },
+    {
+      id: 'xlsx.spelling.replace_all', format: 'xlsx', family: 'spelling', visibility: 'agent',
+      summary: 'Correct every occurrence of a word in the checked workbook text, optionally within one sheet, as one native Undo.',
+      inputSchema: { type: 'object', properties: { word: spellingWordSchema,
+        replacement: spellingCorrectionSchema.properties.replacement, sheet: spellingCorrectionSchema.properties.sheet,
+      }, required: ['word', 'replacement'], additionalProperties: false },
+      outputSchema: { type: 'object', properties: {
+        changedCells: { type: 'integer' }, occurrences: { type: 'integer' }, checkedCells: { type: 'integer' },
+        loadedOnly: { type: 'boolean' }, truncated: { type: 'boolean' },
+      }, required: ['changedCells', 'occurrences', 'checkedCells', 'loadedOnly', 'truncated'], additionalProperties: false },
+      risk: 'high', context: ['document'], effects: ['document'], mutates: true, undoable: true, atomic: true, compatibilityAliases: [],
+    },
+    {
+      id: 'xlsx.spelling.replace', format: 'xlsx', family: 'spelling', visibility: 'agent',
+      summary: 'Correct the first matching word in a text cell, preserving its formatting and native Undo.',
+      inputSchema: spellingCorrectionSchema, outputSchema: spellingCorrectionSchema,
+      risk: 'medium', context: ['document'], effects: ['document'], mutates: true, undoable: true, atomic: true, compatibilityAliases: [],
+    },
+    {
+      id: 'xlsx.spelling.check', format: 'xlsx', family: 'spelling', visibility: 'agent',
+      summary: 'Check current workbook text with the offline US English dictionary. Set restart to clear individual cell dismissals.',
+      inputSchema: { type: 'object', properties: {
+        sheet: { type: 'string', minLength: 1 }, offset: { type: 'integer', minimum: 0 },
+        limit: { type: 'integer', minimum: 1, maximum: 100 }, restart: { type: 'boolean' },
+      }, additionalProperties: false },
+      outputSchema: { type: 'object', properties: {
+        findings: { type: 'array', maxItems: 100, items: { type: 'object', properties: {
+          sheet: { type: 'string' }, address: { type: 'string' }, word: { type: 'string' },
+        }, required: ['sheet', 'address', 'word'], additionalProperties: false } },
+        enabled: { type: 'boolean' }, total: { type: 'integer' }, checkedCells: { type: 'integer' }, loadedOnly: { type: 'boolean' },
+        truncated: { type: 'boolean' }, language: { type: 'string' }, nextOffset: { type: ['integer', 'null'] },
+      }, required: ['enabled', 'findings', 'total', 'checkedCells', 'loadedOnly', 'truncated', 'language', 'nextOffset'], additionalProperties: false },
+      risk: 'low', context: ['document'], effects: ['view'], mutates: false, undoable: false, atomic: true, compatibilityAliases: [],
+    },
+    {
+      id: 'xlsx.formula.list',
+      format: 'xlsx',
+      family: 'formula',
+      summary: 'Read a page of current worksheet formulas in row and column order. Pass nextAfter as after to continue.',
+      visibility: 'agent',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          sheet: { type: 'string', minLength: 1 },
+          after: { type: 'string', pattern: '^[A-Z]{1,3}[1-9][0-9]{0,6}$' },
+          limit: { type: 'integer', minimum: 1, maximum: 100 },
+        },
+        required: ['sheet'], additionalProperties: false,
+      },
+      outputSchema: {
+        type: 'object',
+        properties: {
+          sheet: { type: 'string' },
+          items: { type: 'array', maxItems: 100, items: { type: 'object',
+            properties: { address: { type: 'string' }, formula: { type: 'string' } },
+            required: ['address', 'formula'], additionalProperties: false } },
+          nextAfter: { type: ['string', 'null'] },
+        },
+        required: ['sheet', 'items', 'nextAfter'], additionalProperties: false,
+      },
+      risk: 'low', context: ['document'], effects: [], mutates: false, undoable: false, atomic: true, compatibilityAliases: [],
     },
     {
       id: 'xlsx.formula.insert_aggregate',
@@ -3477,6 +3784,47 @@ export const xlsxOperationCatalog = {
       compatibilityAliases: [],
     },
     {
+      id: 'xlsx.table.list_styles', format: 'xlsx', family: 'table', visibility: 'agent',
+      summary: 'List built-in Excel table styles and the styles defined in the open workbook.',
+      inputSchema: { type: 'object', properties: {
+        source: { type: 'string', enum: ['builtin', 'workbook'] },
+        offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 100 },
+      }, additionalProperties: false },
+      outputSchema: { type: 'object', properties: { styles: { type: 'array', maxItems: 100,
+        items: { type: 'object', properties: { name: { type: 'string' }, source: { type: 'string', enum: ['builtin', 'workbook'] } },
+          required: ['name', 'source'], additionalProperties: false } }, nextOffset: { type: ['integer', 'null'] } },
+        required: ['styles', 'nextOffset'], additionalProperties: false },
+      risk: 'low', context: ['document'], effects: [], mutates: false, undoable: false, atomic: true, compatibilityAliases: [],
+    },
+    {
+      id: 'xlsx.table.set_design', format: 'xlsx', family: 'table', visibility: 'agent',
+      summary: 'Rename or resize an imported Excel table and set its header, totals, filter and style options.',
+      inputSchema: { type: 'object', properties: { sheet: { type: 'string', minLength: 1 }, table: tableStyleNameSchema,
+        name: tableStyleNameSchema, range: { type: 'string', maxLength: 25, pattern: '^[A-Za-z]{1,3}[1-9][0-9]{0,6}:[A-Za-z]{1,3}[1-9][0-9]{0,6}$' },
+        headerRow: { type: 'boolean' }, totalsRow: { type: 'boolean' }, filterButton: { type: 'boolean' },
+        bandedRows: { type: 'boolean' }, bandedColumns: { type: 'boolean' }, firstColumn: { type: 'boolean' }, lastColumn: { type: 'boolean' },
+      }, required: ['sheet','table'], additionalProperties: false },
+      outputSchema: { type: 'object', properties: { table: { type: 'string' }, range: { type: 'string' }, changed: { type: 'boolean' } },
+        required: ['table','range','changed'], additionalProperties: false },
+      risk: 'medium', context: ['document'], effects: ['document'], mutates: true, undoable: true, atomic: true, compatibilityAliases: [],
+    },
+    {
+      id: 'xlsx.table.set_style',
+      format: 'xlsx',
+      family: 'table',
+      summary: 'Apply a built-in or workbook-defined style to an existing named Excel table.',
+      visibility: 'agent',
+      inputSchema: xlsxTableStyleSchema,
+      outputSchema: xlsxTableStyleSchema,
+      risk: 'medium',
+      context: ['document'],
+      effects: ['document'],
+      mutates: true,
+      undoable: true,
+      atomic: true,
+      compatibilityAliases: [],
+    },
+    {
       id: 'xlsx.table.add',
       format: 'xlsx',
       family: 'table',
@@ -3487,7 +3835,7 @@ export const xlsxOperationCatalog = {
         properties: {
           sheet: { type: 'string' },
           range: { type: 'string' },
-          style: { type: 'string', enum: xlsxTableStyles },
+          style: tableStyleNameSchema,
         },
         required: ['sheet', 'range', 'style'],
         additionalProperties: false,
@@ -3498,7 +3846,7 @@ export const xlsxOperationCatalog = {
           sheet: { type: 'string' },
           range: { type: 'string' },
           name: { type: 'string' },
-          style: { type: 'string', enum: xlsxTableStyles },
+          style: tableStyleNameSchema,
         },
         required: ['sheet', 'range', 'name', 'style'],
         additionalProperties: false,
@@ -3507,8 +3855,8 @@ export const xlsxOperationCatalog = {
       context: ['document'],
       effects: ['document', 'selection'],
       mutates: true,
-      undoable: false,
-      atomic: false,
+      undoable: true,
+      atomic: true,
       compatibilityAliases: [],
     },
     {

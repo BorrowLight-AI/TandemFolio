@@ -1,13 +1,20 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 /**
  * Cell navigation (Name Box / Go To / formula / symbol) and data tools
  * (advanced filter, subtotal, consolidate, outline, format-as-table).
  * Extracted from App.tsx; the App component passes a DataToolsContext built
  * fresh per call so refs and state never go stale.
  */
+import { readTableStyleMetadata } from '../host/xlsx-pivot-style'
+import { resolveTableStyle } from '../shared/table-styles'
 import { ILayoutService } from '@univerjs/preset-sheets-core'
+import { SetSheetTableMutation } from '@univerjs/sheets-table'
 import type { IRange } from '@univerjs/core'
 
-import { columnLabel } from '../domain/cell-address'
+import { tableOptions, validTableName, renameTableReferences, type TableDesign } from '../gateway/xlsx-table-design'
+import { areasOverlap, areaToRef } from '../gateway/xlsx-table-add'
+import { IUndoRedoService } from '@univerjs/core'
+import { columnLabel, parseRange } from '../domain/cell-address'
 import { decodeCsvBuffer, isNumericCell, parseCsv } from '../gateway/csv-import'
 import type { AdvancedFilterColumn, AdvancedFilterCriteria } from './AdvancedFilterDialog'
 import { setWorkbookCustomFilter } from './filter-actions'
@@ -20,7 +27,7 @@ import {
   type ConsolidateConfig,
   type OutputCell,
 } from './consolidate'
-import { isSheetRemoved, journalSize } from './edit-journal'
+import { isSheetRemoved, journalSize, updateTableAdd } from './edit-journal'
 import { resolveGoToRef, type GoToNameEntry } from './goto'
 import { getLang, t } from './i18n/locale'
 import {
@@ -36,12 +43,15 @@ import {
   applyWorkbookCellValue,
   applyWorkbookCellMatrix,
   columnLetter,
+  ensureLazyRangeLoaded,
+  fileTableFilterHistory,
   loadVisibleRange,
+  pushWorkbookUndo,
   sheetOutline,
   univerDefinedNames,
 } from './univer-sync'
 import type { LazyWorkbookState, UniverRuntime, UniverWorksheet } from './univer-state'
-import { applyWorkbookTableAdd } from './workbook-ops'
+import { applyWorkbookTableAdd, nativeTableTheme } from './workbook-ops'
 
 /** The App refs/state the data-tool actions need; built fresh per call. */
 export interface DataToolsContext {
@@ -680,9 +690,225 @@ export function handleOutline(
   )
 }
 
-/// Home → Format as Table: the manual entry over the same engine as the
-/// AI add_table op (Univer table rendering + journal + native table part).
-export function handleFormatAsTable(ctx: DataToolsContext, style: string): void {
+const TABLE_PALETTE_KEYS = [
+  'headerFill',
+  'headerFontColor',
+  'stripeFill',
+  'secondRowStripeFill',
+  'columnStripeFill',
+  'secondColumnStripeFill',
+  'wholeTableFill',
+  'firstColumnFill',
+  'lastColumnFill',
+  'totalRowFill',
+  'totalRowFontColor',
+  'totalRowBorderColor',
+  'totalRowBorderStyle',
+  'bodyFontColor',
+  'firstHeaderCellFontColor',
+  'borderColor',
+  'wholeTableBorderColor',
+  'wholeTableBorderStyle',
+  'innerHorizontalBorderColor',
+  'innerHorizontalBorderStyle',
+  'innerVerticalBorderColor',
+  'innerVerticalBorderStyle',
+  'headerBottomBorderColor',
+  'headerBottomBorderStyle',
+] as const
+
+/** Keep the displayed Excel table metadata and the package edit on one history step.
+ * A reload of the visible tiles replays all journaled cell edits, exactly as scrolling does. */
+export function setWorkbookTableStyle(
+  ctx: DataToolsContext,
+  sheetName: string,
+  name: string,
+  style: string,
+): void {
+  const state = ctx.lazyWorkbookRef.current
+  style = resolveTableStyle(style, state?.file.customTableStyles)
+  const runtime = ctx.univerRef.current
+  const workbook = runtime?.univerAPI.getActiveWorkbook()
+  const ws = workbook?.getSheets()
+    .find((item) => item.getSheetName().toLowerCase() === sheetName.toLowerCase())
+  if (!state || !runtime || !workbook || !ws || isSheetRemoved(state.editJournal, ws.getSheetId()))
+    throw new Error(`Unknown worksheet "${sheetName}".`)
+  const sheetId = ws.getSheetId()
+  const added = state.editJournal.tableAdds.find(table =>
+    table.sheetId === sheetId && table.name.toLowerCase() === name.toLowerCase())
+  if (added) {
+    if (added.style === style) return
+    const native = workbook.getTableInfoByName(added.name)
+    if (!native || native.subUnitId !== sheetId) throw new Error(`Unknown table "${name}" on "${sheetName}".`)
+    const apply = (next: string | undefined) => {
+      if (ctx.lazyWorkbookRef.current !== state) return
+      const theme = nativeTableTheme(runtime, workbook.getId(), state.file, next, added.bandedRows)
+      runtime.univerAPI.syncExecuteCommand(SetSheetTableMutation.id, {
+        unitId: workbook.getId(), tableId: native.id, config: { theme },
+      })
+      updateTableAdd(state.editJournal, sheetId, added.name, { style: next })
+      ctx.setPendingEdits(journalSize(state.editJournal))
+    }
+    apply(style)
+    pushWorkbookUndo(runtime, { undo: () => apply(added.style), redo: () => apply(style) })
+    return
+  }
+  const sheet = state.file.sheets.find(item => item.id === sheetId)
+  if (!sheet) throw new Error(`Unknown existing table "${name}" on "${sheetName}".`)
+  const index = sheet.tables.findIndex((table) => table.name?.toLowerCase() === name.toLowerCase())
+  const original = sheet.tables[index]
+  if (!original?.name) throw new Error(`Unknown existing table "${name}" on "${sheetName}".`)
+  if (original.styleName === style) return
+  const updated = { ...original }
+  for (const field of TABLE_PALETTE_KEYS) delete updated[field]
+  Object.assign(updated, readTableStyleMetadata(style, state.file.themeColors, state.file.customTableStyles), {
+    styleName: style,
+  })
+  installFileTableDesign(ctx, state, runtime, ws, sheet, index, updated, { style })
+}
+
+type FileSheet = LazyWorkbookState['file']['sheets'][number]
+export type FileTableDesignInput = Omit<TableDesign, 'area' | 'columnNames'> & { range?: string }
+
+function installFileTableDesign(ctx: DataToolsContext, state: LazyWorkbookState, runtime: UniverRuntime,
+  ws: UniverWorksheet, sheet: FileSheet, index: number, updated: FileSheet['tables'][number], patch: TableDesign & {style?: string}) {
+  const original = sheet.tables[index]!
+  const previous = [...state.editJournal.tableStyles.values()].find(item => item.sheetId === sheet.id &&
+    (item.name ?? item.table).toLowerCase() === original.name!.toLowerCase())
+  const table = previous?.table ?? original.name!
+  const key = JSON.stringify([sheet.id, table])
+  const edit = { ...previous, sheetId: sheet.id, table, ...patch }
+  const refreshFilter = patch.area || patch.headerRow !== undefined || patch.totalsRow !== undefined || patch.filterButton !== undefined
+    ? fileTableFilterHistory(runtime,ws,state,sheet.id) : undefined
+  const install = (redo: boolean) => {
+    if (ctx.lazyWorkbookRef.current !== state) return
+    sheet.tables[index] = redo ? updated : original
+    refreshFilter?.(!redo)
+    const next = redo ? edit : previous
+    if (next) state.editJournal.tableStyles.set(key, next)
+    else state.editJournal.tableStyles.delete(key)
+    state.loadedRanges.delete(sheet.id)
+    state.frozenStripKeys.delete(sheet.id)
+    void loadVisibleRange(runtime, ctx.lazyWorkbookRef, ws, ctx.setMessage)
+    ctx.setPendingEdits(journalSize(state.editJournal))
+  }
+  install(true)
+  pushWorkbookUndo(runtime, { undo: () => install(false), redo: () => install(true) })
+}
+
+export function fileTableOptions(table: FileSheet['tables'][number]) {
+  return { headerRow: table.headerRowCount > 0, totalsRow: Boolean(table.totalsRowCount),
+    bandedRows: table.showRowStripes, bandedColumns: table.showColumnStripes,
+    firstColumn: Boolean(table.showFirstColumn), lastColumn: Boolean(table.showLastColumn),
+    filterButton: table.filterButton ?? table.headerRowCount > 0 }
+}
+
+export function selectedFileTableDesign(ctx: DataToolsContext) {
+  const book = ctx.univerRef.current?.univerAPI.getActiveWorkbook()
+  const ws = book?.getActiveSheet(), range = book?.getActiveRange()
+  const sheet = ctx.lazyWorkbookRef.current?.file.sheets.find(s => s.id === ws?.getSheetId())
+  if (!ws || !range || !sheet) return null
+  const row = range.getRow(), col = range.getColumn()
+  const table = sheet.tables.find(t => t.name && row >= t.range.startRow && row <= t.range.endRow &&
+    col >= t.range.startColumn && col <= t.range.endColumn)
+  return table?.name ? { sheet: ws.getSheetName(), table: table.name, range: areaToRef(table.range), ...fileTableOptions(table) } : null
+}
+
+export async function setWorkbookTableDesign(ctx: DataToolsContext, sheetName: string, name: string, input: FileTableDesignInput) {
+  const state = ctx.lazyWorkbookRef.current, runtime = ctx.univerRef.current
+  const book = runtime?.univerAPI.getActiveWorkbook()
+  const ws = book?.getSheets().find(w => w.getSheetName().toLowerCase() === sheetName.toLowerCase())
+  const sheet = state?.file.sheets.find(s => s.id === ws?.getSheetId())
+  const index = sheet?.tables.findIndex(t => t.name?.toLowerCase() === name.toLowerCase()) ?? -1
+  const table = sheet?.tables[index]
+  if (!ws || !sheet || !table?.name || !runtime || !book || !state || isSheetRemoved(state.editJournal, sheet.id))
+    throw new Error('Unknown imported table: ' + name)
+  const before = fileTableOptions(table)
+  const flags = Object.fromEntries(tableOptions.filter(k => input[k] !== undefined && input[k] !== before[k]).map(k => [k,input[k]])) as TableDesign
+  const edit: TableDesign = { ...flags }
+  if (input.name !== undefined && input.name !== table.name) {
+    const name = input.name.trim(), matches = (value?: string) => value?.toLowerCase() === name.toLowerCase()
+    if (!validTableName(name) || state.file.sheets.some(s => s.tables.some(t => t !== table && matches(t.name))) ||
+      state.editJournal.tableAdds.some(t => matches(t.name)) || state.file.definedNames?.some(n => matches(n.name))) throw new Error('Invalid or duplicate table name: ' + name)
+    edit.name = name
+  }
+  const area = { ...(input.range ? parseRange(input.range.toUpperCase()) : table.range) }
+  if (input.range && (area.startRow !== table.range.startRow || !areasOverlap(area, table.range))) throw new Error('A resized table must overlap its original range and retain its header row.')
+  if (flags.headerRow !== undefined) area.startRow += flags.headerRow ? -1 : 1
+  if (flags.totalsRow !== undefined) area.endRow += flags.totalsRow ? 1 : -1
+  const options = { ...before, ...flags }
+  if (flags.headerRow !== undefined && input.filterButton === undefined) options.filterButton = flags.headerRow
+  const resized = areaToRef(area) !== areaToRef(table.range)
+  if (area.startRow < 0 || area.endRow >= 1048576 || area.endColumn >= 16384 ||
+    area.endRow - area.startRow + 1 <= Number(options.headerRow) + Number(options.totalsRow) ||
+    (resized && (sheet.tables.some(t => t !== table && areasOverlap(area, t.range)) ||
+      state.editJournal.tableAdds.some(t => t.sheetId === sheet.id && areasOverlap(area,t.area)) ||
+      ws.getMergedRanges?.().some(m => areasOverlap(area, m.getRange()))))) throw new Error('Invalid or overlapping table range.')
+  const writes: (() => void)[] = []
+  const band = async (row: number) => {
+    const strip = { ...area, startRow: row, endRow: row }
+    if (row < sheet.rowCount && area.startColumn < sheet.columnCount) {
+      const loaded = await ensureLazyRangeLoaded(runtime, ctx.lazyWorkbookRef, ws, { ...strip, endColumn: Math.min(area.endColumn, sheet.columnCount - 1) }, ctx.setMessage)
+      if (!loaded) throw new Error(t('appTableRowsNotLoaded'))
+    }
+    if (ctx.lazyWorkbookRef.current !== state || sheet.tables[index] !== table) throw new Error('The selected table has changed.')
+    return ws.getRange(row,area.startColumn,1,area.endColumn-area.startColumn+1)
+  }
+  if (resized) edit.area = area
+  if (area.startColumn !== table.range.startColumn || area.endColumn !== table.range.endColumn) {
+    const values = (await band(area.startRow)).getValues()[0] ?? []
+    const used = new Set<string>()
+    edit.columnNames = values.map((value,i) => {
+      const old = table.columns?.[i + area.startColumn - table.range.startColumn]
+      const base = old ?? (String(value ?? '').trim() || 'Column' + (i + 1))
+      let candidate = base, n = 1
+      while (used.has(candidate.toLowerCase())) candidate = base + (++n)
+      used.add(candidate.toLowerCase())
+      return candidate
+    })
+  }
+  for (const key of ['headerRow','totalsRow'] as const) {
+    const enabled = flags[key]
+    if (enabled === undefined) continue
+    const range = await band(key === 'headerRow' ? (enabled ? area.startRow : table.range.startRow) : (enabled ? area.endRow : table.range.endRow))
+    if (enabled && (range.getValues()[0]?.some(v => v !== null && v !== '' && v !== undefined) || range.getFormulas()[0]?.some(Boolean)))
+      throw new Error(t(key === 'headerRow' ? 'appTableHeaderRowBlocked' : 'appTableTotalsRowBlocked'))
+    if (!enabled) writes.push(() => range.clearContent())
+    else if (key === 'headerRow') writes.push(() => range.setValues([edit.columnNames ?? table.columns ?? []]))
+    else {
+      const width = area.endColumn - area.startColumn + 1
+      const values = Array.from({length:width}, () => ({v:null}) as {v?: string | null; f?: string})
+      values[0] = { v: t('appTableTotalLabel') }
+      if (width > 1) {
+        const col = columnLabel(area.endColumn)
+        values[width-1] = { f: '=SUBTOTAL(109,' + col + (area.startRow + Number(options.headerRow) + 1) + ':' + col + area.endRow + ')' }
+      }
+      writes.push(() => range.setValues([values]))
+    }
+  }
+  if (edit.name) for (const worksheet of book.getSheets()) {
+    worksheet.getSheet?.().getCellMatrix().forValue((r,c,cell) => {
+      if (!cell?.f) return
+      const formula = renameTableReferences(cell.f, table.name!, edit.name!)
+      if (formula !== cell.f) writes.push(() => worksheet.getRange(r,c,1,1).setFormula(formula))
+    })
+  }
+  if (Object.keys(edit).length) {
+    const updated = { ...table, name: edit.name ?? table.name, range: area, columns: edit.columnNames ?? table.columns,
+      headerRowCount: Number(options.headerRow), totalsRowCount: Number(options.totalsRow), showRowStripes: options.bandedRows!,
+      showColumnStripes: options.bandedColumns!, showFirstColumn: options.firstColumn, showLastColumn: options.lastColumn,
+      filterButton: options.headerRow && options.filterButton }
+    if (!updated.filterButton) { updated.filterActive = false; updated.filterColumns = [] }
+    const batch = writes.length ? runtime.univer.__getInjector().get(IUndoRedoService).__tempBatchingUndoRedo(book.getId()) : null
+    try {
+      for (const write of writes) write()
+      installFileTableDesign(ctx,state,runtime,ws,sheet,index,updated,edit)
+    } finally { batch?.dispose() }
+  }
+  return { table: edit.name ?? table.name, range: areaToRef(area), changed: Object.keys(edit).length > 0 }
+}
+
+export async function handleFormatAsTable(ctx: DataToolsContext, style: string): Promise<void> {
   const runtime = ctx.univerRef.current
   if (!runtime) return
   const state = ctx.lazyWorkbookRef.current
@@ -704,7 +930,17 @@ export function handleFormatAsTable(ctx: DataToolsContext, style: string): void 
   const endRow = startRow + range.getHeight() - 1
   const endColumn = startColumn + range.getWidth() - 1
   try {
-    applyWorkbookTableAdd(runtime, state, {
+    const owner = state.file.sheets.find((item) => item.id === sheetId)
+    const containsSelection = (area: IRange) =>
+      startRow >= area.startRow && endRow <= area.endRow &&
+      startColumn >= area.startColumn && endColumn <= area.endColumn
+    const existingName = owner?.tables.find(table => table.name && containsSelection(table.range))?.name ??
+      state.editJournal.tableAdds.find(table => table.sheetId === sheetId && containsSelection(table.area))?.name
+    if (existingName) {
+      setWorkbookTableStyle(ctx, worksheet.getSheetName(), existingName, style)
+      return
+    }
+    await applyWorkbookTableAdd(runtime, state, {
       op: 'add_table',
       sheetId,
       range: `${columnLabel(startColumn)}${startRow + 1}:${columnLabel(endColumn)}${endRow + 1}`,

@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import JSZip from 'jszip'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { blankXlsxBuffer } from '../src/gateway/csv-import'
@@ -132,7 +133,381 @@ function cellSaveRequest(
 }
 
 describe('browser XLSX workbook', () => {
+  it('writes a picture as the Excel rich value of the cell and keeps its style and neighbouring formula', async () => {
+    const api = new BrowserWorkbookDesktopApi(async () => null)
+    const file = await api.openBuffer(Uint8Array.from(await fixture()).buffer, 'pictures.xlsx')
+    const request = cellSaveRequest(file, 45)
+    const base64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'
+    const saved = await api.writeWorkbookRecovery({ ...request, edits: [{
+      sheetId: file.sheets[0]!.id, row: 0, column: 0, value: '#VALUE!', writeValue: true,
+      picture: { kind: 'inline', mediaType: 'image/png', base64, name: 'Receipt' },
+    }] })
+    if (!saved.ok) throw new Error('The recovery was cancelled')
+    const reopened = await api.openBuffer(saved.data, 'pictures.xlsx')
+    const { cells } = await api.readWorkbookRange({ sessionId: reopened.sessionId, sheetId: reopened.sheets[0]!.id,
+      range: { startRow: 0, startColumn: 0, endRow: 0, endColumn: 1 } })
+    expect(cells).toMatchObject([
+      { row: 0, column: 0, styleIndex: 3, picture: { kind: 'part', vm: 1, name: 'Receipt' } },
+      { row: 0, column: 1, formula: '=SUM(B2:B3)', value: 30 },
+    ])
+    const media = await api.readWorkbookMedia({ sessionId: reopened.sessionId, visualId: 'cell-picture:1' })
+    expect(media.base64).toBe(base64)
+    const zip = await JSZip.loadAsync(saved.data)
+    expect(await zip.file('xl/worksheets/sheet1.xml')!.async('text')).toMatch(/<c r="A1"[^>]*t="e"[^>]*vm="1"><v>#VALUE!<\/v>/)
+    expect(Object.keys(zip.files).some(path => path.startsWith('xl/drawings/'))).toBe(false)
+  })
+  it('previews the first worksheet while opening a large archive and keeps a failed open separate from the active file', async () => {
+    const api = new BrowserWorkbookDesktopApi(async () => null)
+    const working = await api.openBuffer(await (await JSZip.loadAsync(await fixture())).generateAsync({ type: 'arraybuffer' }), 'working.xlsx')
+    const zip = await JSZip.loadAsync(await fixture())
+    const marker = 'TandemFolio workbook preview fixture'
+    zip.file('xl/media/data.bin', marker + 'x'.repeat(2 * 1024 * 1024))
+    const damaged = await zip.generateAsync({ type: 'arraybuffer', compression: 'STORE' })
+    const content = Buffer.from(damaged)
+    const at = content.indexOf(marker)
+    expect(at).toBeGreaterThan(0)
+    content[at] = content[at]! ^ 1
+    const previews: unknown[] = []
+    await expect(api.openBuffer(damaged, 'unreadable.xlsx', null, preview => previews.push(preview))).rejects.toThrow(/CRC32/)
+    expect(previews).toMatchObject([{ name: 'unreadable.xlsx', sheet: 'Budget', rows: [
+      { row: 1, values: ['Revenue', '30'] }, { row: 2, values: ['', '10'] },
+    ] }])
+    const previous = await api.readWorkbookRange({ sessionId: working.sessionId, sheetId: working.sheets[0]!.id,
+      range: { startRow: 0, startColumn: 0, endRow: 0, endColumn: 0 } })
+    expect(previous.cells[0]?.value).toBe('Revenue')
+  })
+
+  it('previews rich shared text on the first visible sheet when a workbook contains an empty package part', async () => {
+    const zip = await JSZip.loadAsync(await fixture())
+    zip.file('xl/workbook.xml', '<workbook><sheets><sheet name="Hidden" state="hidden" sheetId="1" r:id="rId1"/><sheet name="Sales" sheetId="2" r:id="visible"/></sheets></workbook>')
+    zip.file('xl/_rels/workbook.xml.rels', '<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="visible" Target="worksheets/sales.xml"/></Relationships>')
+    zip.file('xl/sharedStrings.xml', '<sst><si><r><t>Net </t></r><r><t>sales</t></r></si></sst>')
+    zip.file('xl/worksheets/sales.xml', '<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData></worksheet>')
+    zip.file('empty.txt', '')
+    zip.file('xl/media/data.bin', 'x'.repeat(1024 * 1024))
+    const api = new BrowserWorkbookDesktopApi(async () => null)
+    const shown: unknown[] = []
+    await api.openBuffer(await zip.generateAsync({ type: 'arraybuffer', compression: 'DEFLATE' }), 'large.xlsx', null, preview => shown.push(preview))
+    expect(shown).toEqual([{ name: 'large.xlsx', sheet: 'Sales', rows: [{ row: 1, values: ['Net sales'] }] }])
+  })
+
+  it('reads small windows on a distant row of a sparse workbook without repeated full-sheet scans', async () => {
+    const zip = await JSZip.loadAsync(await fixture())
+    const rows = Array.from(
+      { length: 16_000 },
+      (_, i) => `<row r="${i + 1}"><c r="A${i + 1}"><v>${i}</v></c></row>`,
+    )
+    zip.file(
+      'xl/worksheets/sheet1.xml',
+      '<worksheet><sheetData>' +
+        rows.join('') +
+        '<row r="1048576"><c r="XFD1048576"><v>42</v></c></row></sheetData></worksheet>',
+    )
+    const api = new BrowserWorkbookDesktopApi(async () => null)
+    const file = await api.openBuffer(
+      await zip.generateAsync({ type: 'arraybuffer' }),
+      'sparse.xlsx',
+    )
+    const read = (startRow: number, endRow: number, column: number) =>
+      api.readWorkbookRange({
+        sessionId: file.sessionId,
+        sheetId: file.sheets[0]!.id,
+        range: { startRow, endRow, startColumn: column, endColumn: column },
+      })
+    const fullStart = performance.now()
+    expect((await read(0, 15_999, 0)).cells).toHaveLength(16_000)
+    const fullMs = performance.now() - fullStart
+    const samples = []
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const start = performance.now()
+      for (let i = 0; i < 40; i++) {
+        const window = await read(1_048_575 - i, 1_048_575, 16_383)
+        expect(window.cells).toEqual([{ row: 1_048_575, column: 16_383, value: 42 }])
+        expect(window.indexedThroughRow).toBe(1_048_575)
+      }
+      samples.push(performance.now() - start)
+    }
+    expect(Math.min(...samples)).toBeLessThan(4 * fullMs + 40)
+  })
+
+  it('opens the first tab before hydrating rich cells on a different tab and reads the distant formula on demand', async () => {
+    const zip = await JSZip.loadAsync(await fixture())
+    const book = 'xl/workbook.xml',
+      rels = 'xl/_rels/workbook.xml.rels'
+    zip.file(
+      book,
+      (await zip.file(book)!.async('string')).replace(
+        '</sheets>',
+        '<sheet name="Archive" sheetId="2" r:id="archive"/></sheets>',
+      ),
+    )
+    zip.file(
+      rels,
+      (await zip.file(rels)!.async('string')).replace(
+        '</Relationships>',
+        '<Relationship Id="archive" Target="worksheets/archive.xml"/></Relationships>',
+      ),
+    )
+    const size = 16_000
+    const rich =
+      '<r><rPr><b/><color rgb="FF123456"/></rPr><t>Revenue</t></r><r><rPr><i/></rPr><t> total</t></r>'
+    const rows = Array.from(
+      { length: size },
+      (_, i) => `<row r="${i + 1}"><c r="A${i + 1}" t="inlineStr"><is>${rich}</is></c></row>`,
+    ).join('')
+    zip.file(
+      'xl/worksheets/archive.xml',
+      '<worksheet><sheetData>' +
+        rows +
+        '<row r="1048576"><c r="XFD1048576"><f>1+2</f><v>3</v></c></row></sheetData></worksheet>',
+    )
+    const bytes = await zip.generateAsync({ type: 'arraybuffer' })
+    const api = new BrowserWorkbookDesktopApi(async () => null)
+    const start = performance.now()
+    const file = await api.openBuffer(bytes, 'archive.xlsx')
+    const top = await api.readWorkbookRange({
+      sessionId: file.sessionId,
+      sheetId: file.sheets[0]!.id,
+      range: { startRow: 0, endRow: 0, startColumn: 0, endColumn: 1 },
+    })
+    expect(top.cells[0]?.value).toBe('Revenue')
+    const archive = { sessionId: file.sessionId, sheetId: file.sheets[1]!.id }
+    expect((await api.readWorkbookFormulas(archive)).cells).toEqual([
+      { row: 1_048_575, column: 16_383, formula: '1+2', value: 3 },
+    ])
+    const firstWindowMs = performance.now() - start
+    const startRead = performance.now()
+    const all = await api.readWorkbookRange({
+      ...archive,
+      range: { startRow: 0, endRow: size - 1, startColumn: 0, endColumn: 0 },
+    })
+    const richReadMs = performance.now() - startRead
+    expect(all.cells).toHaveLength(size)
+    expect(all.cells[size - 1]).toMatchObject({
+      value: 'Revenue total',
+      rich: [{ bold: true }, { italic: true }],
+    })
+    expect(firstWindowMs).toBeLessThan(4 * richReadMs + 100)
+  })
+
+  it('returns the same imported absolute cell address in a single-cell lookup and a larger range', async () => {
+    const zip = await JSZip.loadAsync(await fixture())
+    const path = 'xl/worksheets/sheet1.xml'
+    zip.file(path, (await zip.file(path)!.async('string')).replace('r="B2"', 'r="$B$2"'))
+    const api = new BrowserWorkbookDesktopApi(async () => null)
+    const file = await api.openBuffer(
+      await zip.generateAsync({ type: 'arraybuffer' }),
+      'absolute.xlsx',
+    )
+    for (const start of [0, 1]) {
+      const result = await api.readWorkbookRange({
+        sessionId: file.sessionId,
+        sheetId: file.sheets[0]!.id,
+        range: { startRow: start, endRow: 1, startColumn: start, endColumn: 1 },
+      })
+      expect(result.cells).toContainEqual({ row: 1, column: 1, value: 10 })
+    }
+  })
+
+  it('pages through every formula in a large worksheet, including the last address after the default limit', async () => {
+    const zip = await JSZip.loadAsync(await fixture())
+    const count = 100_001
+    const rows = Array.from(
+      { length: count },
+      (_, i) => `<row r="${i + 1}"><c r="A${i + 1}"><f>1+1</f><v>2</v></c></row>`,
+    )
+    zip.file(
+      'xl/worksheets/sheet1.xml',
+      '<worksheet><sheetData>' + rows.join('') + '</sheetData></worksheet>',
+    )
+    const api = new BrowserWorkbookDesktopApi(async () => null)
+    const file = await api.openBuffer(
+      await zip.generateAsync({ type: 'arraybuffer' }),
+      'formulas.xlsx',
+    )
+    const sheet = { sessionId: file.sessionId, sheetId: file.sheets[0]!.id }
+    const result = await api.readWorkbookFormulas(sheet)
+    expect(result.truncated).toBe(true)
+    expect(result.cells).toHaveLength(100_000)
+    expect(result.nextOffset).toBe(100_000)
+    const page = await api.readWorkbookFormulas({ ...sheet, offset: result.nextOffset, limit: 2 })
+    expect(page.truncated).toBe(false)
+    expect(page.nextOffset).toBeUndefined()
+    expect(page.cells).toEqual([{ row: count - 1, column: 0, formula: '1+1', value: 2 }])
+    const nearEnd = await api.readWorkbookFormulas({ ...sheet, offset: count - 3, limit: 2 })
+    expect(nearEnd.cells.map(cell => cell.row)).toEqual([count - 3, count - 2])
+    expect(nearEnd.nextOffset).toBe(count - 1)
+    const last = await api.readWorkbookRange({
+      ...sheet,
+      range: { startRow: count - 1, endRow: count - 1, startColumn: 0, endColumn: 0 },
+    })
+    expect(last.cells).toMatchObject([{ row: count - 1, formula: '=1+1', value: 2 }])
+  })
+
+  it('updates the original imported cell when its address uses absolute coordinates and single quotes', async () => {
+    vi.stubGlobal('window', {})
+    const zip = await JSZip.loadAsync(await fixture())
+    const path = 'xl/worksheets/sheet1.xml'
+    zip.file(path, (await zip.file(path)!.async('string')).replace('r="B2"', "r = '$b$2'"))
+    const memory = inMemoryFileHandle('quoted.xlsx')
+    const api = new BrowserWorkbookDesktopApi(async () => null)
+    const file = await api.openBuffer(
+      await zip.generateAsync({ type: 'arraybuffer' }),
+      'quoted.xlsx',
+      memory.handle,
+    )
+    const read = (sessionId: string) =>
+      api.readWorkbookRange({
+        sessionId,
+        sheetId: file.sheets[0]!.id,
+        range: { startRow: 1, endRow: 1, startColumn: 1, endColumn: 1 },
+      })
+    expect((await read(file.sessionId)).cells).toMatchObject([{ value: 10 }])
+    const result = await api.saveWorkbookEdits(cellSaveRequest(file, 45))
+    if (result.canceled || !result.file) throw new Error('Expected saved workbook')
+    expect((await read(result.file.sessionId)).cells).toMatchObject([{ value: 45 }])
+    const xml = await (await JSZip.loadAsync(memory.bytes())).file(path)!.async('string')
+    expect(xml.match(/\br\s*=\s*['"]\$?b\$?2['"]/gi)).toHaveLength(1)
+  })
+
+  it('saves computed caches without changing formula markup, manual calculation mode or a neighboring literal', async () => {
+    vi.stubGlobal('window', {})
+    const zip = await JSZip.loadAsync(await fixture())
+    const book = 'xl/workbook.xml',
+      sheet = 'xl/worksheets/sheet1.xml'
+    const formula = '<f ca="1">SUM(B2:B3)</f>'
+    const extension = '<extLst><ext uri="sample"/></extLst>'
+    zip.file(
+      book,
+      (await zip.file(book)!.async('string')).replace(
+        '</workbook>',
+        "<calcPr calcMode='manual' fullCalcOnLoad = '0'/></workbook>",
+      ),
+    )
+    zip.file(
+      sheet,
+      (await zip.file(sheet)!.async('string')).replace(
+        '<c r="B1"><f>SUM(B2:B3)</f><v>30</v>',
+        "<c r = '$b$1' s='3'>" + formula + '<v>30</v>' + extension,
+      ),
+    )
+    const memory = inMemoryFileHandle('caches.xlsx')
+    const api = new BrowserWorkbookDesktopApi(async () => null)
+    const file = await api.openBuffer(
+      await zip.generateAsync({ type: 'arraybuffer' }),
+      'caches.xlsx',
+      memory.handle,
+    )
+    const sheetId = file.sheets[0]!.id
+    const request = cellSaveRequest(file, 45)
+    request.formulaValues = [
+      { sheetId, row: 0, column: 1, value: 45 },
+      { sheetId, row: 0, column: 0, value: 99 },
+    ]
+    await api.saveWorkbookEdits(request)
+    const result = await JSZip.loadAsync(memory.bytes())
+    const xml = await result.file(sheet)!.async('string')
+    expect(xml).toContain("<c r = '$b$1' s='3'>" + formula + '<v>45</v>' + extension)
+    expect(xml).toContain('<t>Revenue</t>')
+    const properties = await result.file(book)!.async('string')
+    expect(properties).toContain("calcMode='manual'")
+    expect(properties.match(/fullCalcOnLoad\s*=/g)).toHaveLength(1)
+    expect(properties).toMatch(/fullCalcOnLoad\s*=\s*['"]1['"]/)
+  })
+
+  it('reopens an empty formula result as text after saving its cached value', async () => {
+    vi.stubGlobal('window', {})
+    const memory = inMemoryFileHandle('empty.xlsx')
+    const api = new BrowserWorkbookDesktopApi(async () => null)
+    const zip = await JSZip.loadAsync(await fixture())
+    const path = 'xl/worksheets/sheet1.xml'
+    zip.file(path, (await zip.file(path)!.async('string')).replace('SUM(B2:B3)', 'IF(B2=0,"",B2)'))
+    const file = await api.openBuffer(
+      await zip.generateAsync({ type: 'arraybuffer' }),
+      'empty.xlsx',
+      memory.handle,
+    )
+    const request = cellSaveRequest(file, 0)
+    request.formulaValues = [{ sheetId: file.sheets[0]!.id, row: 0, column: 1, value: '' }]
+    const saved = await api.saveWorkbookEdits(request)
+    if (saved.canceled || !saved.file) throw new Error('Expected saved workbook')
+    const cells = await api.readWorkbookRange({
+      sessionId: saved.file.sessionId,
+      sheetId: saved.file.sheets[0]!.id,
+      range: { startRow: 0, endRow: 0, startColumn: 1, endColumn: 1 },
+    })
+    expect(cells.cells[0]).toMatchObject({ value: '', formula: '=IF(B2=0,"",B2)' })
+  })
+
   afterEach(() => vi.unstubAllGlobals())
+
+  it('saves a pivot-bound chart with its native PivotChart identity', async () => {
+    const book = await openBrowserWorkbook(await fixture(), 'budget.xlsx')
+    await book.applyVisuals([
+      {
+        sheetName: 'Budget',
+        anchor: {
+          fromRow: 0,
+          fromColumn: 3,
+          fromRowOffset: 0,
+          fromColumnOffset: 0,
+          toRow: 10,
+          toColumn: 10,
+          toRowOffset: 0,
+          toColumnOffset: 0,
+        },
+        chart: {
+          chartType: 'column',
+          title: 'Totals',
+          pivotTablePath: 'xl/pivotTables/pivotTable1.xml',
+          series: [{ name: 'Amount', categories: ['Sales'], values: [10] }],
+        },
+      },
+    ])
+    const reopened = await JSZip.loadAsync(await book.save())
+    const xml = await reopened.file('xl/charts/chart2.xml')!.async('string')
+    expect(xml).toContain(
+      '<c:pivotSource><c:name>[]Budget!KeepPivot</c:name><c:fmtId val="0"/></c:pivotSource>',
+    )
+    expect(xml).toContain('<c:pivotFmts>')
+  })
+
+  it('can retry a cancelled PivotChart save without appending a second chart', async () => {
+    const memory = inMemoryFileHandle('budget.xlsx')
+    vi.stubGlobal('window', {
+      showSaveFilePicker: vi
+        .fn()
+        .mockRejectedValueOnce(new DOMException('cancel', 'AbortError'))
+        .mockResolvedValueOnce(memory.handle),
+    })
+    const api = new BrowserWorkbookDesktopApi(async () => null)
+    const source = await fixture()
+    const file = await api.openBuffer(source.slice().buffer, 'budget.xlsx')
+    const request = cellSaveRequest(file, 10)
+    request.visualAdditions.push({
+      sheetId: file.sheets[0]!.id,
+      anchor: {
+        fromRow: 1,
+        fromColumn: 1,
+        fromRowOffset: 0,
+        fromColumnOffset: 0,
+        toRow: 10,
+        toColumn: 5,
+        toRowOffset: 0,
+        toColumnOffset: 0,
+      },
+      chart: {
+        pivotTablePath: 'xl/pivotTables/pivotTable1.xml',
+        chartType: 'line',
+        title: 'Sales',
+        series: [{ name: 'Total', categories: ['East'], values: [12] }],
+      },
+    })
+    expect((await api.saveWorkbookEdits(request)).canceled).toBe(true)
+    expect((await api.saveWorkbookEdits(request)).canceled).toBe(false)
+    const saved = await JSZip.loadAsync(memory.bytes())
+    expect(saved.file(/^xl\/charts\/chart[0-9]+\.xml$/)).toHaveLength(2)
+  })
 
   it('repairs legacy blank workbooks before saving native styles and themes', async () => {
     const legacy = await JSZip.loadAsync(await blankXlsxBuffer())
@@ -175,18 +550,56 @@ describe('browser XLSX workbook', () => {
     )
   })
 
+  it('looks up a distant shared string after an empty entry and preserves the original string table on Save', async () => {
+    const zip = await JSZip.loadAsync(await fixture())
+    vi.stubGlobal('window', {})
+    const fillers = Array.from(
+      { length: 4096 },
+      (_, i) => `<si><r><rPr><i/></rPr><t>label ${i}</t></r></si>`,
+    )
+    const sst =
+      '<sst><si/>' +
+      fillers.join('') +
+      '<si><t>東京</t><rPh sb="0" eb="2"><t>とうきょう</t></rPh></si></sst>'
+    zip.file('xl/sharedStrings.xml', sst)
+    zip.file(
+      'xl/worksheets/sheet1.xml',
+      '<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>4097</v></c><c r="C1" t="s"><v>1</v></c></row></sheetData></worksheet>',
+    )
+    const handle = inMemoryFileHandle('labels.xlsx')
+    const api = new BrowserWorkbookDesktopApi(async () => null)
+    const opened = await api.openBuffer(
+      await zip.generateAsync({ type: 'arraybuffer' }),
+      'labels.xlsx',
+      handle.handle,
+    )
+    const cells = await api.readWorkbookRange({
+      sessionId: opened.sessionId,
+      sheetId: opened.sheets[0]!.id,
+      range: { startRow: 0, endRow: 0, startColumn: 0, endColumn: 2 },
+    })
+    expect(cells.cells.map((c) => c.value)).toEqual(['', '東京', 'label 0'])
+    expect(cells.cells[2]?.rich?.[0]?.italic).toBe(true)
+    const saved = await api.saveWorkbookEdits(cellSaveRequest(opened, 9))
+    expect(saved.canceled).toBe(false)
+    expect(
+      await (await JSZip.loadAsync(handle.bytes())).file('xl/sharedStrings.xml')!.async('string'),
+    ).toBe(sst)
+  })
+
   it('hydrates rich shared strings including subscript and superscript', async () => {
     vi.stubGlobal('window', {})
     const zip = await JSZip.loadAsync(await buildEditFixture())
     zip.file(
       'xl/sharedStrings.xml',
-      '<sst><si><r><rPr><rFont val="Aptos"/><sz val="12"/><b/></rPr><t>H</t></r>' +
+      '<sst><si><r><rPr><rFont val="Aptos"/><sz val="12"/><b/><u val="double"/></rPr><t>H</t></r>' +
         '<r><rPr><vertAlign val="subscript"/></rPr><t>2</t></r>' +
         '<r><rPr><color rgb="FF123456"/><vertAlign val="superscript"/></rPr><t>O</t></r>' +
         '</si></sst>',
     )
     const api = new BrowserWorkbookDesktopApi(async () => null)
-    const file = await api.openBuffer(await zip.generateAsync({ type: 'arraybuffer' }), 'rich.xlsx')
+    const memory = inMemoryFileHandle('rich.xlsx')
+    const file = await api.openBuffer(await zip.generateAsync({ type: 'arraybuffer' }), 'rich.xlsx', memory.handle)
     const range = await api.readWorkbookRange({
       sessionId: file.sessionId,
       sheetId: file.sheets[0]!.id,
@@ -196,11 +609,38 @@ describe('browser XLSX workbook', () => {
     expect(range.cells[0]).toMatchObject({
       value: 'H2O',
       rich: [
-        expect.objectContaining({ text: 'H', family: 'Aptos', size: 12, bold: true }),
+        expect.objectContaining({ text: 'H', family: 'Aptos', size: 12, bold: true, underlineStyle: 'double' }),
         expect.objectContaining({ text: '2', vertAlign: 'subscript' }),
         expect.objectContaining({ text: 'O', color: '#123456', vertAlign: 'superscript' }),
       ],
     })
+    const runs = range.cells[0]!.rich!.map(run => ({...run}))
+    runs[2] = { ...runs[2]!, text: 'N', italic: true }
+    const edit = cellSaveRequest(file,0)
+    edit.edits[0] = {...edit.edits[0]!, row:0, column:0, value:'H2N', rich:runs}
+    expect((await api.saveWorkbookEdits(edit)).canceled).toBe(false)
+    const saved = await JSZip.loadAsync(memory.bytes())
+    expect(await saved.file('xl/sharedStrings.xml')!.async('string')).toBe(await zip.file('xl/sharedStrings.xml')!.async('string'))
+    const reopened = await api.openBuffer(Uint8Array.from(memory.bytes()).buffer, 'rich.xlsx')
+    const result = await api.readWorkbookRange({
+      sessionId:reopened.sessionId,sheetId:reopened.sheets[0]!.id,
+      range:{startRow:0,endRow:0,startColumn:0,endColumn:0},
+    })
+    expect(result.cells[0]?.rich).toEqual(runs)
+  })
+
+  it('loads shared followers as row-relative formulas and saves followers outside an edited master range', async () => {
+    const zip = await JSZip.loadAsync(await fixture())
+    const body = '<row r="1"><c r="B1"><f t="shared" si="0" ref="B1:B3">A1+1</f><v>2</v></c></row>' +
+      '<row r="2"><c r="B2"><f t="shared" si="0"/><v>3</v></c></row>' +
+      '<row r="3"><c r="B3"><f t="shared" si="0"/><v>4</v></c></row>'
+    zip.file('xl/worksheets/sheet1.xml', '<worksheet><sheetData>' + body + '</sheetData></worksheet>')
+    const workbook = await openBrowserWorkbook(await zip.generateAsync({ type: 'uint8array' }), 'shared.xlsx')
+    expect(workbook.cell('Budget', 'B3')?.formula).toBe('A3+1')
+    const untouched = await JSZip.loadAsync(await workbook.save())
+    expect(await untouched.file('xl/worksheets/sheet1.xml')!.async('string')).toContain(body)
+    workbook.setCellFormula('Budget', 'B1', 'A1-1', 0)
+    expect((await openBrowserWorkbook(await workbook.save(), 'shared.xlsx')).cell('Budget','B3')?.formula).toBe('A3+1')
   })
 
   it('exposes native shrink-to-fit styles from the workbook stylesheet', async () => {
@@ -433,6 +873,7 @@ describe('browser XLSX workbook', () => {
     expect(reopened.sheets[0]?.pivotTables).toEqual([
       {
         path: 'xl/pivotTables/pivotTable1.xml',
+        name: 'Pivot1',
         cachePath: 'xl/pivotCache/pivotCacheDefinition1.xml',
         outputRef: 'F1:G5',
         styled: true,
@@ -854,6 +1295,36 @@ describe('browser XLSX workbook', () => {
     })
   })
 
+  it('saves a cross-sheet validation, reopens its native x14 range and formula, then clears it', async () => {
+    const file = await openBrowserWorkbook(await fixture(), 'budget.xlsx')
+    const ranges = [{ startRow: 1, endRow: 3, startColumn: 1, endColumn: 1 }]
+    file.applyDataValidations('Budget', [{ ranges, rule: { type: 'list', formula1: "='Source Data'!$A$1:$A$3", allowBlank: true } }])
+    const saved = await file.save()
+    const zip = await JSZip.loadAsync(saved)
+    expect(await zip.file('xl/worksheets/sheet1.xml')!.async('string')).toContain('<x14:dataValidations')
+    const reopened = await openBrowserWorkbook(saved, 'budget.xlsx')
+    expect(reopened.sheets[0]?.dataValidations).toMatchObject([{ ranges, ruleType: 'list', formulas: ["'Source Data'!$A$1:$A$3"], allowBlank: true }])
+    reopened.applyDataValidations('Budget', [])
+    const cleared = await openBrowserWorkbook(await reopened.save(), 'budget.xlsx')
+    expect(cleared.sheets[0]?.dataValidations).toEqual([])
+  })
+
+  it('reads a validation with alternate namespace prefixes and writes an editable Unicode sheet reference', async () => {
+    const zip = await JSZip.loadAsync(await fixture())
+    const sheet = 'xl/worksheets/sheet1.xml'
+    const xml = await zip.file(sheet)!.async('string')
+    const ext = '<extLst><ext uri="{CCE6A557-97BC-4b89-ADB6-D9C93CAAB3DF}" xmlns:v14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" xmlns:m="http://schemas.microsoft.com/office/excel/2006/main"><v14:dataValidations count="1"><v14:dataValidation type="list"><v14:formula1><m:f>库存!$A$1:$A$3</m:f></v14:formula1><m:sqref>B2:B4</m:sqref></v14:dataValidation></v14:dataValidations></ext><ext uri="foreign"><other/></ext></extLst>'
+    zip.file(sheet, xml.replace('</worksheet>', ext + '</worksheet>'))
+    const imported = await openBrowserWorkbook(await zip.generateAsync({ type: 'uint8array' }), 'budget.xlsx')
+    const ranges = [{ startRow: 1, endRow: 3, startColumn: 1, endColumn: 1 }]
+    expect(imported.sheets[0]?.dataValidations).toMatchObject([{ ranges, formulas: ['库存!$A$1:$A$3'] }])
+    imported.applyDataValidations('Budget', [{ ranges, rule: { type: 'list', formula1: '=库存!$A$1:$A$5' } }])
+    const saved = await JSZip.loadAsync(await imported.save())
+    const updated = await saved.file(sheet)!.async('string')
+    expect(updated).toContain('<xm:f>库存!$A$1:$A$5</xm:f>')
+    expect(updated).toContain('<ext uri="foreign"><other/></ext>')
+  })
+
   it('writes and reopens checkbox data validation through the browser boundary', async () => {
     const workbook = await openBrowserWorkbook(await fixture(), 'budget.xlsx')
     ;(
@@ -979,6 +1450,126 @@ describe('browser XLSX workbook', () => {
     ])
   })
 
+  it('saves a filter in the owning Excel table with rebased columns and reopens its hidden rows', async () => {
+    const workbook = await openBrowserWorkbook(await fixture(), 'budget.xlsx')
+    await workbook.applyTables([
+      {
+        sheetName: 'Budget',
+        area: { startRow: 0, startColumn: 2, endRow: 3, endColumn: 4 },
+        name: 'Sales',
+        columnNames: ['Country', 'Year', 'Revenue'],
+      },
+    ])
+    const range = { startRow: 0, startColumn: 3, endRow: 3, endColumn: 4 }
+    await workbook.applyFilterState('Budget', {
+      filter: { range, columns: [{ colId: 0, values: ['2024'] }] },
+      hiddenRows: [2],
+      visibilityRange: range,
+    })
+    const saved = await workbook.save()
+    const zip = await JSZip.loadAsync(saved)
+    expect(await zip.file('xl/tables/table1.xml')!.async('text')).toContain(
+      '<autoFilter ref="C1:E4"><filterColumn colId="1"><filters><filter val="2024"/>',
+    )
+    const xml = await zip.file('xl/worksheets/sheet1.xml')!.async('text')
+    expect(xml).not.toContain('<autoFilter')
+    expect(xml).toMatch(/<row[^>]*r="3"[^>]*hidden="1"/)
+    const reopened = await openBrowserWorkbook(saved, 'budget.xlsx')
+    expect(reopened.sheets[0]?.tables[0]).toMatchObject({
+      name: 'Sales',
+      filterActive: true,
+      filterColumns: [{ colId: 1, values: ['2024'] }],
+    })
+  })
+
+  it('reopens a renamed and resized imported table with its formulas, design flags and custom XML', async () => {
+    const base = await openBrowserWorkbook(await fixture(), 'design.xlsx')
+    await base.applyTables([{ sheetName: 'Budget', name: 'Sales', columnNames: ['Market', 'Amount'], bandedRows: true,
+      area: { startRow: 1, startColumn: 2, endRow: 4, endColumn: 3 } }])
+    const original = await JSZip.loadAsync(await base.save())
+    const pivot = 'xl/pivotCache/pivotCacheDefinition1.xml'
+    original.file(pivot,'<p:pivotCacheDefinition xmlns:p="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><p:cacheSource type="worksheet"><p:worksheetSource name="Sales" sheet="Budget"/></p:cacheSource></p:pivotCacheDefinition>')
+    const table = 'xl/tables/table1.xml', sheet = 'xl/worksheets/sheet1.xml'
+    original.file(table, (await original.file(table)!.async('text')).replace('name="Amount"', 'name="Amount" xmlns:v="urn:test" v:keep="yes"'))
+    const sheetXml = await original.file(sheet)!.async('text')
+    original.file(sheet, sheetXml.replace('</sheetData>', '<row r="8"><c r="A8"><f>SUM(Sales[Amount])+LEN("Sales[Amount]")</f></c></row></sheetData>'))
+    const wb = await openBrowserWorkbook(await original.generateAsync({type:'arraybuffer'}), 'design.xlsx')
+    await wb.setTableDesign('Budget', 'Sales', { name: 'Revenue', area: { startRow: 1, startColumn: 2, endRow: 6, endColumn: 4 },
+      columnNames: ['Market', 'Amount', 'Tax'], totalsRow: true, bandedRows: false, bandedColumns: true, firstColumn: true, lastColumn: true })
+    const saved = await wb.save(), zip = await JSZip.loadAsync(saved)
+    const native = await zip.file(table)!.async('text')
+    expect(await zip.file(pivot)!.async('text')).toContain('<p:worksheetSource name="Revenue" sheet="Budget"/>')
+    expect(native).toContain('v:keep="yes"')
+    expect(native).toMatch(/autoFilter[^>]+ref="C2:E6"/)
+    expect(await zip.file(sheet)!.async('text')).toContain('SUM(Revenue[Amount])+LEN("Sales[Amount]")')
+    const reopened = await openBrowserWorkbook(saved, 'design.xlsx')
+    expect(reopened.sheets[0]!.tables[0]).toMatchObject({ name: 'Revenue', columns: ['Market','Amount','Tax'],
+      totalsRowCount: 1, showRowStripes: false, showColumnStripes: true, showFirstColumn: true, showLastColumn: true,
+      range: { startRow: 1, startColumn: 2, endRow: 6, endColumn: 4 } })
+  })
+
+  it('restyles just the named table part while preserving custom styles and extension attributes', async () => {
+    vi.stubGlobal('window', {})
+    const base = await openBrowserWorkbook(await fixture(), 'tables.xlsx')
+    await base.applyTables(['Alpha','Beta'].map((name, i) => ({ sheetName:'Budget', area: {startRow:0,endRow:2,startColumn:2+i*3,endColumn:3+i*3}, name, columnNames:['A','B'],style:'TableStyleMedium4',bandedRows:true })))
+    const source = await JSZip.loadAsync(await base.save())
+    const editPath = 'xl/tables/table1.xml'
+    const unknown = (await source.file(editPath)!.async('string')).replace('TableStyleMedium4','VendorCustom').replace('showFirstColumn="0"', 'showFirstColumn="1" xmlns:vendor="urn:test" vendor:flag="yes"')
+    source.file(editPath, unknown)
+    const memory = inMemoryFileHandle('tables.xlsx')
+    const api = new BrowserWorkbookDesktopApi(async () => null)
+    const file = await api.openBuffer(await source.generateAsync({type:'arraybuffer'}), 'tables.xlsx',memory.handle)
+    const result = await api.saveWorkbookEdits({...cellSaveRequest(file,0), edits:[],tableStyles:[{sheetId:file.sheets[0]!.id,table:'Alpha',style:'TableStyleDark2'}]})
+    expect(result.canceled).toBe(false)
+    const saved = await JSZip.loadAsync(memory.bytes())
+    expect(await saved.file(editPath)!.async('string')).toBe(unknown.replace('VendorCustom','TableStyleDark2'))
+    for (const path of Object.keys(source.files).filter(path => !source.files[path]!.dir && path!==editPath)) {
+      expect(await saved.file(path)!.async('uint8array'), path).toEqual(await source.file(path)!.async('uint8array'))
+    }
+    expect((await openBrowserWorkbook(memory.bytes(),'tables.xlsx')).sheets[0]!.tables.map(entry=>entry.styleName)).toEqual(['TableStyleDark2','TableStyleMedium4'])
+  })
+
+  it('applies a style to a prefixed table while preserving style-like markup inside its extension', async () => {
+    const base = await openBrowserWorkbook(await fixture(), 'prefixed-table.xlsx')
+    await base.applyTables([{ sheetName: 'Budget', area: { startRow: 0, startColumn: 2, endRow: 2, endColumn: 3 },
+      name: 'Sales', columnNames: ['Region', 'Amount'], style: 'TableStyleMedium4', bandedRows: true }])
+    const zip = await JSZip.loadAsync(await base.save())
+    const path = 'xl/tables/table1.xml'
+    const source = (await zip.file(path)!.async('text')).replace(/<tableStyleInfo\b[^>]*\/>/, '')
+      .replace(/<(\/?)(table|autoFilter|tableColumns|tableColumn)\b/g, '<$1s:$2')
+      .replace('xmlns=', 'xmlns:s=')
+      .replace('</s:table>', '<s:extLst><s:ext uri="urn:retained"><v:tableStyleInfo xmlns:v="urn:vendor" name="keep"/></s:ext></s:extLst></s:table>')
+    zip.file(path, source)
+    const wb = await openBrowserWorkbook(await zip.generateAsync({ type: 'arraybuffer' }), 'prefixed-table.xlsx')
+    expect(wb.sheets[0]!.tables[0]).toMatchObject({ name: 'Sales', columns: ['Region', 'Amount'] })
+    wb.setTableStyle('Budget', 'Sales', 'TableStyleDark11')
+    const saved = await wb.save()
+    const result = await JSZip.loadAsync(saved)
+    expect(await result.file(path)!.async('text')).toBe(source.replace('<s:extLst>', '<s:tableStyleInfo name="TableStyleDark11"/><s:extLst>'))
+    expect((await openBrowserWorkbook(saved, 'reopened.xlsx')).sheets[0]!.tables[0]?.styleName).toBe('TableStyleDark11')
+  })
+
+  it('opens a workbook-defined table style with its own differential formats and band colours', async () => {
+    const base = await openBrowserWorkbook(await fixture(), 'custom-styles.xlsx')
+    await base.applyTables([{ sheetName: 'Budget', area: { startRow: 1, endRow: 4, startColumn: 2, endColumn: 3 },
+      name: 'Sales', columnNames: ['Region', 'Revenue'], style: 'Regional & Sales', bandedRows: true }])
+    const zip = await JSZip.loadAsync(await base.save())
+    const path = 'xl/styles.xml'
+    const xml = await zip.file(path)!.async('text')
+    zip.file(path, xml.replace('</styleSheet>', '<dxfs count="3">' +
+      '<dxf><font><color rgb="FFF0F0F0"/></font><fill><patternFill patternType="solid"><fgColor rgb="FF112244"/></patternFill></fill></dxf>' +
+      '<dxf><fill><patternFill><bgColor rgb="FF778899"/></patternFill></fill></dxf>' +
+      '<dxf><border><horizontal style="dashed"><color rgb="FF890123"/></horizontal></border></dxf></dxfs>' +
+      '<tableStyles count="2"><tableStyle name="Regional &amp; Sales" count="3"><tableStyleElement type="headerRow" dxfId="0"/>' +
+      '<tableStyleElement type="firstRowStripe" dxfId="1"/><tableStyleElement type="wholeTable" dxfId="2"/></tableStyle>' +
+      '<tableStyle name="Pivot Only" table="0" pivot="1" count="0"/></tableStyles></styleSheet>'))
+    const api = new BrowserWorkbookDesktopApi(async () => null)
+    const file = await api.openBuffer(await zip.generateAsync({ type: 'arraybuffer' }), 'custom-styles.xlsx')
+    expect(file.sheets[0]!.tables[0]).toMatchObject({ styleName: 'Regional & Sales', headerFill: '#112244',
+      headerFontColor: '#F0F0F0', stripeFill: '#778899', innerHorizontalBorderColor: '#890123', innerHorizontalBorderStyle: 'dashed' })
+    expect(file.customTableStyles?.map(style => style.name)).toEqual(['Regional & Sales'])
+  })
+
   it('writes a table through the transactional browser package boundary', async () => {
     const workbook = await openBrowserWorkbook(await fixture(), 'budget.xlsx')
 
@@ -1011,6 +1602,7 @@ describe('browser XLSX workbook', () => {
         showRowStripes: true,
         showColumnStripes: false,
         name: 'Table1',
+        filterButton: true,
         columns: ['Region', 'Amount'],
         styleName: 'TableStyleMedium4',
         headerFill: '#A5A5A5',
@@ -1368,6 +1960,48 @@ describe('browser XLSX workbook', () => {
     ])
     expect(reopened.cell('Budget Copy', 'A1')?.value).toBe('Revenue')
     expect(reopened.cell('Budget Copy', 'B1')?.formula).toBe('SUM(B2:B3)')
+  })
+
+  it('saves and reopens double underline in both a cell font and its rich-text runs', async () => {
+    vi.stubGlobal('window', {})
+    const api = new BrowserWorkbookDesktopApi(async () => null)
+    const memory = inMemoryFileHandle('underlined.xlsx')
+    const source = await fixture()
+    const file = await api.openBuffer(Uint8Array.from(source).buffer, 'underlined.xlsx', memory.handle)
+    const edit = cellSaveRequest(file, 0)
+    const runs = [
+      { text: 'double', bold: false, italic: false, underline: true, underlineStyle: 'double' as const, strikethrough: false },
+      { text: ' plain', bold: false, italic: false, underline: false, strikethrough: false },
+    ]
+    edit.edits[0] = { ...edit.edits[0]!, value: 'double plain', rich: runs, style: { underline: true, underlineStyle: 'double' } }
+    const result = await api.saveWorkbookEdits(edit)
+    expect(result.canceled).toBe(false)
+    if (result.canceled) return
+    const original = await JSZip.loadAsync(memory.bytes())
+    expect(await original.file('xl/worksheets/sheet1.xml')!.async('text')).toContain('<rPr><u val="double"/></rPr>')
+    const reopened = await api.openBuffer(Uint8Array.from(memory.bytes()).buffer, 'underlined.xlsx')
+    const cells = await api.readWorkbookRange({
+      sessionId: reopened.sessionId, sheetId: reopened.sheets[0]!.id, range: { startRow: 1, endRow: 1, startColumn: 1, endColumn: 1 },
+    })
+    expect(cells.cells[0]?.rich).toEqual(runs)
+    expect(reopened.styles[cells.cells[0]!.styleIndex!]).toMatchObject({ underline: true, underlineStyle: 'double' })
+  })
+
+  it('retains original rich XML when undo and redo replay an unchanged value alongside a style edit', async () => {
+    vi.stubGlobal('window', {})
+    const zip = await JSZip.loadAsync(await fixture())
+    const sheet = 'xl/worksheets/sheet1.xml'
+    const rich = '<r><rPr><u val="double"/><family val="2"/></rPr><t>Invoice</t></r><r><t xml:space="preserve"> 24</t></r>'
+    zip.file(sheet, (await zip.file(sheet)!.async('string')).replace('<t>Revenue</t>',rich))
+    const api = new BrowserWorkbookDesktopApi(async () => null)
+    const memory = inMemoryFileHandle('replay.xlsx')
+    const file = await api.openBuffer(await zip.generateAsync({type:'arraybuffer'}), 'replay.xlsx',memory.handle)
+    const [cell] = (await api.readWorkbookRange({sessionId:file.sessionId,sheetId:file.sheets[0]!.id,
+      range:{startRow:0,endRow:0,startColumn:0,endColumn:0}})).cells
+    const edit = cellSaveRequest(file,0)
+    edit.edits[0] = {...edit.edits[0]!,row:0,column:0,value:cell!.value,rich:cell!.rich!,style:{italic:true}}
+    expect((await api.saveWorkbookEdits(edit)).canceled).toBe(false)
+    expect(await (await JSZip.loadAsync(memory.bytes())).file(sheet)!.async('string')).toContain(rich)
   })
 
   it('writes the first browser save to the selected local XLSX file before reporting success', async () => {

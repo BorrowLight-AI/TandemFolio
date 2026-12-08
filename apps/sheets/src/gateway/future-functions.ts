@@ -1,3 +1,6 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
+import { formulaFunctionCalls } from '../shared/formula-functions'
+
 /// Excel stores post-2007 function names in file formulas behind an
 /// `_xlfn.` marker (worksheet-scope dynamic-array functions behind
 /// `_xlfn._xlws.`) and shows the plain name in the UI. The sidecar strips
@@ -140,6 +143,7 @@ const XLFN_FUNCTIONS = new Set([
   'CHOOSEROWS',
   'DROP',
   'EXPAND',
+  'GROUPBY',
   'HSTACK',
   'IMAGE',
   'ISOMITTED',
@@ -147,6 +151,11 @@ const XLFN_FUNCTIONS = new Set([
   'LET',
   'MAKEARRAY',
   'MAP',
+  'PIVOTBY',
+  'PERCENTOF',
+  'REGEXEXTRACT',
+  'REGEXREPLACE',
+  'REGEXTEST',
   'RANDARRAY',
   'REDUCE',
   'SCAN',
@@ -170,25 +179,25 @@ const XLFN_FUNCTIONS = new Set([
   'ANCHORARRAY',
 ])
 
-// Lookahead keeps the "(" unconsumed so back-to-back calls (SORT(FILTER(…)
-// both match; the lead guard rejects already-marked calls (the "." before
-// the name) and sheet-qualified identifiers. Case-insensitive: Excel
-// accepts lowercase input, and the marker must still be written.
-const FUNCTION_CALL_PATTERN = /(^|[^A-Za-z0-9_."'!])([A-Za-z][A-Za-z0-9.]*)(?=\s*\()/g
-
-/// Prefixes future-function calls with their storage markers, outside
-/// string literals. Marked calls store the canonical uppercase name.
-export function withFutureFunctionMarkers(formula: string): string {
-  const segments = formula.split('"')
-  for (let index = 0; index < segments.length; index += 2) {
-    const segment = segments[index]
-    if (segment === undefined) continue
-    segments[index] = segment.replace(FUNCTION_CALL_PATTERN, (full, lead: string, name: string) => {
-      const canonical = name.toUpperCase()
-      if (XLWS_FUNCTIONS.has(canonical)) return `${lead}_xlfn._xlws.${canonical}`
-      if (XLFN_FUNCTIONS.has(canonical)) return `${lead}_xlfn.${canonical}`
-      return full
-    })
+function translateFunctionMarkers(formula: string, reading: boolean): string {
+  if (!formula.includes('(') || (reading && !/_xlfn\./i.test(formula))) return formula
+  let result = ''
+  let cursor = 0
+  for (const { name, start, end } of formulaFunctionCalls(formula)) {
+    if (formula[start - 1] === '!' || (!XLWS_FUNCTIONS.has(name) && !XLFN_FUNCTIONS.has(name))) continue
+    const marked = /^_xlfn\./i.test(formula.slice(start, end))
+    if (marked !== reading) continue
+    const prefix = XLWS_FUNCTIONS.has(name) ? '_xlfn._xlws.' : '_xlfn.'
+    result += formula.slice(cursor, start) + (reading ? name : prefix + name)
+    cursor = end
   }
-  return segments.join('"')
+  return cursor ? result + formula.slice(cursor) : formula
+}
+
+export function withFutureFunctionMarkers(formula: string): string {
+  return translateFunctionMarkers(formula, false)
+}
+
+export function withoutFutureFunctionMarkers(formula: string): string {
+  return translateFunctionMarkers(formula, true)
 }
