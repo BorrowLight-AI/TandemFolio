@@ -2,7 +2,7 @@
 
 ## December 8 source-current verification
 
-All five formats passed with 21 cold starts, 21 opens per fixture size and 21 interactions per format. Visual differences from the pinned images ranged from 0.8% to 2.0% under the 3% ceiling. XLSX bootstrap p95 was 433.8 ms against 500 ms and its total cold start was 776.382 ms against 1,400 ms. Markdown small-file open p95 was 14.5 ms against 20 ms. [Release verification](../release/validation.md) · [Raw measurements](../release/release-evidence.json)
+All five formats passed with 21 cold starts, 21 opens per fixture size and 21 interactions per format. Visual differences from the pinned images ranged from 0.8% to 2.0% under the 3% ceiling. XLSX bootstrap p95 was 422.3 ms against 500 ms and its total cold start was 744.809 ms against 1,400 ms. Markdown small-file open p95 was 14.4 ms against 20 ms. [Release verification](../release/validation.md) · [Raw measurements](../release/release-evidence.json)
 
 ## Historical R6 measurements (not current release authorization)
 
