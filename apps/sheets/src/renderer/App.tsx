@@ -414,6 +414,7 @@ export function App(): React.JSX.Element {
   const lazyWorkbookRef = useRef<LazyWorkbookState | null>(null)
   const initialWorkbookLoadRef = useRef<Promise<void>>(Promise.resolve())
   const workbookReadyRef = useRef<Promise<void>>(Promise.resolve())
+  const pendingFileOpenRef = useRef<Promise<void> | null>(null)
   const workbookOpenId = useRef(0)
   const [openingPreview, setOpeningPreview] = useState<WorkbookOpeningPreview | null>(null)
   const openingDialog = useRef<HTMLDialogElement>(null)
@@ -651,6 +652,8 @@ export function App(): React.JSX.Element {
             command.operation !== 'open_local_file' &&
             command.operation !== 'xlsx.document.load_staged'
           ) {
+            // The startup workbook may finish mounting while the selected file is still being read.
+            if (pendingFileOpenRef.current) await pendingFileOpenRef.current
             await workbookReadyRef.current
           }
           const { executeXlsxOperation } = await import('./operations/registry')
@@ -3068,10 +3071,10 @@ export function App(): React.JSX.Element {
     }).finally(() => {
       if (id === workbookOpenId.current) {
         setOpeningPreview(null)
-        workbookReadyRef.current = initialWorkbookLoadRef.current
+        pendingFileOpenRef.current = null
       }
     })
-    workbookReadyRef.current = opening
+    pendingFileOpenRef.current = opening
     return opening
   }
 

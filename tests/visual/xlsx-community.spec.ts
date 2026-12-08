@@ -3967,6 +3967,68 @@ test('the XLSX gridline registry operation shares user undo and saved output', a
   expect(reopenedSheetXml).toContain('showGridLines="0"')
 })
 
+test('a command during the first file open edits the selected workbook after cold start', async ({ page }) => {
+  await page.addInitScript(() => {
+    if (window === window.parent) return
+    const waitFor = (event: string) => new Promise<void>((resolve) =>
+      window.addEventListener(event, () => resolve(), { once: true }),
+    )
+    const blank = waitFor('allow-blank-workbook')
+    const file = waitFor('allow-file-read')
+    const observer = new MutationObserver(() => {
+      if (!window.desktopApi) return
+      observer.disconnect()
+      const create = window.desktopApi.createBlankWorkbook.bind(window.desktopApi)
+      window.desktopApi.createBlankWorkbook = async (...args) => {
+        await blank
+        return create(...args)
+      }
+    })
+    observer.observe(document, { childList: true, subtree: true })
+    const read = File.prototype.arrayBuffer
+    File.prototype.arrayBuffer = async function () {
+      if (this.name === 'cold-open.xlsx') await file
+      return read.call(this)
+    }
+  })
+  await page.goto('/?format=xlsx&width=720&height=900')
+  await page.waitForFunction(() => window.__codexVisualHost?.polls > 0)
+  const editor = page.frameLocator('#editor-frame')
+  const body = editor.locator('body')
+  await expect(editor.locator('.xlsx-blank-backing-guard')).toBeAttached()
+  await editor.locator('input[type="file"]:not([multiple])[accept*=".xlsx"]').setInputFiles({
+    name: 'cold-open.xlsx',
+    mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    buffer: await xlsxWithA1('Selected workbook'),
+  })
+  await body.evaluate(() => window.dispatchEvent(new Event('allow-blank-workbook')))
+  await expect(editor.locator('.xlsx-blank-backing-guard')).toHaveCount(0)
+  await page.evaluate(() => window.__codexVisualHost.commands.push({
+    commandId: 'edit-first-file', baseRevision: 0,
+    operation: 'xlsx.cell.set_value', arguments: { sheet: 'Sheet1', address: 'B2', value: 731 },
+  }))
+  await page.waitForFunction(() => window.__codexVisualHost.commands.length === 0)
+  await body.evaluate(() => new Promise<void>(resolve =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+  ))
+  const acknowledgement = () => page.evaluate(() => window.__codexVisualHost.acknowledgements
+    .find(entry => entry.commandId === 'edit-first-file'))
+  expect(await acknowledgement()).toBeUndefined()
+  await body.evaluate(() => window.dispatchEvent(new Event('allow-file-read')))
+  await expect.poll(acknowledgement).toMatchObject({ ok: true, revision: 1, fileName: 'cold-open.xlsx' })
+  await expect(editor.locator('.workbook-status')).toContainText('cold-open.xlsx')
+  await workbookUndoButton(editor).click()
+  await workbookRedoButton(editor).click()
+  const [download] = await Promise.all([page.waitForEvent('download'), workbookSaveButton(editor).click()])
+  const savedPath = await download.path()
+  expect(savedPath).not.toBeNull()
+  const saved = await import('node:fs/promises').then(fs => fs.readFile(savedPath!))
+  const zip = await JSZip.loadAsync(saved)
+  const xml = await zip.file('xl/worksheets/sheet1.xml')!.async('text')
+  expect(xml).toContain('Selected workbook')
+  expect(xml).toMatch(/<c\b[^>]*r="B2"[^>]*>\s*<v>731<\/v>/)
+})
+
 test('a command after Save waits for the reopened workbook history to settle', async ({ page }) => {
   await page.goto('/?format=xlsx&width=720&height=900')
   await page.waitForFunction(() => window.__codexVisualHost?.initialized)

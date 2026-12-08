@@ -123,7 +123,9 @@ When the MCP App handshake completes, every format keeps the ext-apps automatic 
 
 The first poll uses `waitMs: 0`. DOCX opens its initial document or creates its blank document before
 attaching the command bridge. A queued file then replaces that initialized document. XLSX first awaits its format-owned cold-start commit Promise and
-attaches the one-shot R6-05 trace described below. After bootstrap, the shared DOCX/Markdown/XLSX/
+attaches the one-shot R6-05 trace described below. If a user opens a workbook during startup, subsequent
+XLSX edits wait for the selected file to finish opening. Their acknowledgements identify that file,
+and its native undo stack and Save command include the edits. After bootstrap, the shared DOCX/Markdown/XLSX/
 PPTX/PDF Host Bridge keeps one `waitMs: 10000` request pending. Broker enqueue
 resolves that waiter immediately;
 an empty timeout re-arms it without delay. Transport and structured transient failures use a 500 ms
