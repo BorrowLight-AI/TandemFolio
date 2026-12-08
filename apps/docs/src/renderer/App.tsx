@@ -32,7 +32,7 @@ import {
 } from '@genoffice/docx-engine'
 import { readSections } from '@genoffice/docx-engine'
 import type { OpenFileResult } from '../shared/lite-api'
-import { asianCharCount, countWords, nonAsianWordCount } from './word-count'
+import { asianCharCount, countWords, documentTextForWordCount, nonAsianWordCount } from './word-count'
 import { CommentsPanel } from './components/CommentsPanel'
 import { EquationModal } from './components/EquationModal'
 import { HeaderFooterArea } from './components/HeaderFooterArea'
@@ -306,7 +306,7 @@ function commitDocumentDesignState(
 
 // O(doc) derivations cached by PM doc reference: caret moves and unrelated
 // state updates reuse the last result instead of re-walking the whole document
-const wordCountOfDoc = cachedByDoc((d) => countWords(d.textContent))
+const wordCountOfDoc = cachedByDoc((d) => countWords(documentTextForWordCount(d)))
 const revisionCountOfDoc = cachedByDoc((d) => collectRevisions(d).length)
 
 /**
@@ -2615,7 +2615,8 @@ export function App() {
   /** Word word-count dialog: pages/lines estimated from the current layout */
   const openStats = useCallback(() => {
     if (!editor) return
-    const text = editor.state.doc.textContent
+    const text = documentTextForWordCount(editor.state.doc, '')
+    const wordText = documentTextForWordCount(editor.state.doc)
     const pm = document.querySelector('.ProseMirror')
     const zoomFactor = zoom / 100
     let lines = 0
@@ -2636,9 +2637,9 @@ export function App() {
     })
     setStats({
       pages: pageInfo.total,
-      words: countWords(text),
+      words: countWords(wordText),
       asianChars: asianCharCount(text),
-      nonAsianWords: nonAsianWordCount(text),
+      nonAsianWords: nonAsianWordCount(wordText),
       charsNoSpace: text.replace(/\s/g, '').length,
       charsWithSpace: text.replace(/\n/g, '').length,
       paragraphs,

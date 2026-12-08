@@ -1,29 +1,25 @@
-/**
- * Word-parity text statistics.
- *
- * Word's CJK rule: Words = Asian characters (counted one by one, punctuation
- * included) + non-Asian words (whitespace/punct-delimited). The dialog also
- * reports the two addends separately — Chinese users care about the
- * Asian-character figure.
- */
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
+export { asianCharCount, countWords, nonAsianWordCount } from '@genoffice/i18n/word-count'
 
-// Han (incl. radicals/compat/ext-B+), kana, hangul, bopomofo, CJK symbols
-// and punctuation (U+3001 up: the ideographic space stays whitespace),
-// fullwidth forms
-const ASIAN_RE =
-  /[ᄀ-ᇿ⺀-⿟、-〿぀-ヿ㄀-ㄯ㄰-㆏㇀-ㇿ㐀-䶿一-鿿가-힯豈-﫿！-｠￠-￦]|[\uD840-\uD87F][\uDC00-\uDFFF]/g
+import type { TableModel } from '@genoffice/docx-engine'
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 
-const NON_ASIAN_WORD_RE = /[A-Za-z0-9À-ɏ]+(?:['-][A-Za-z0-9À-ɏ]+)*/g
-
-export function asianCharCount(text: string): number {
-  return (text.match(ASIAN_RE) ?? []).length
-}
-
-export function nonAsianWordCount(text: string): number {
-  return (text.match(NON_ASIAN_WORD_RE) ?? []).length
-}
-
-/** Word's Words figure: asian chars + non-asian words */
-export function countWords(text: string): number {
-  return asianCharCount(text) + nonAsianWordCount(text)
+/** ProseMirror's default textBetween skips the editor's atomic cells and inline objects. */
+export function documentTextForWordCount(doc: ProseMirrorNode, separator = ' '): string {
+  const tableText = (table?: TableModel): string => {
+    const parts: string[] = []
+    for (const row of table?.rows ?? []) {
+      for (const cell of row) {
+        for (const para of cell.paras) parts.push(para)
+        for (const nested of cell.nestedTables ?? []) parts.push(tableText(nested))
+      }
+    }
+    return parts.join(separator)
+  }
+  return doc.textBetween(0, doc.content.size, separator, leaf => {
+    if (leaf.type.name === 'docInlineMath') return String(leaf.attrs.text ?? '')
+    if (leaf.type.name === 'docRuby') return String(leaf.attrs.base ?? '')
+    if (leaf.type.name === 'docNestedTable') return tableText(leaf.attrs.model as TableModel | undefined)
+    return leaf.type.spec.leafText?.(leaf) ?? ''
+  })
 }

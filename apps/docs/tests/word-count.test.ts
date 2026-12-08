@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import { describe, expect, it } from 'vitest'
 import { asianCharCount, countWords, nonAsianWordCount } from '../src/renderer/word-count'
 
@@ -29,4 +30,37 @@ describe('word count CJK rule', () => {
     expect(countWords('第1章：GenOffice 使用指南')).toBe(9)
     // 7 asian chars (incl. the fullwidth colon) + "1" and "GenOffice" as 2 words
   })
+})
+
+it('counts multilingual words and separates Latin words joined by a CJK character', () => {
+  expect(countWords('три слова الآن')).toBe(3)
+  expect(countWords('one中two')).toBe(3)
+  expect(asianCharCount('中…文')).toBe(3)
+})
+
+it('includes inline equations, ruby base text and nested table cells in the mounted document count', async () => {
+  const { Editor } = await import('@tiptap/core')
+  const { editorExtensions } = await import('../src/renderer/editor/extensions')
+  const { documentTextForWordCount } = await import('../src/renderer/word-count')
+  const editor = new Editor({ element: document.createElement('div'), extensions: editorExtensions, content: {
+    type: 'doc', content: [
+      { type: 'docParagraph', content: [
+        { type: 'docInlineMath', attrs: { text: 'equation' } },
+        { type: 'text', text: ' ' },
+        { type: 'docRuby', attrs: { base: '漢字', rt: 'かんじ' } },
+      ] },
+      { type: 'docTable', content: [{type: 'docTableRow', content: [{type: 'docTableCell', content: [
+        {type: 'docParagraph', content: [{ type: 'text', text: 'outer' }]},
+        {type: 'docNestedTable', attrs: { model: {rows: [[{ paras: ['inner text'], nestedTables: [{rows: [[{paras: ['deep text']}]]}]}]]}}},
+      ]}]}]},
+    ],
+  } })
+  try {
+    const visible = documentTextForWordCount(editor.state.doc)
+    expect(visible).toContain('equation')
+    expect(visible).toContain('漢字')
+    expect(visible).not.toContain('かんじ')
+    expect(visible).toContain('deep text')
+    expect(countWords(visible)).toBe(8)
+  } finally { editor.destroy() }
 })

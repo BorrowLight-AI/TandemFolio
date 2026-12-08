@@ -6,7 +6,8 @@
   "type": "module",
   "description": "Minimal typed i18n core shared by every browser editor.",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./word-count": "./src/word-count.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

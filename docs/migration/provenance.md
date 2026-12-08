@@ -452,6 +452,13 @@ documentation remains intact; the file carries its modification notice.
 | `packages/ui/src/{index,popover-dismiss,dropdown}.ts*`, `packages/ui/package.json`, `packages/ui/src/tokens.css` | Removes AI composer/typing/markdown exports, drops the legacy desktop IPC popover relay, and keeps browser-native shared dropdown dismissal.                                                                    |
 | `.github/workflows/ci.yml`                                                                                  | Replaces the upstream Electron/Rust/E2E matrix with the TandemFolio workspace, license, build, and MCP smoke gates.                                                                                                |
 
+### 2026-12-03 community source and local adapters
+
+Candidate `genspark-ai/genoffice@91a9ae18403d4763a5da0053018743962d55ba61`, with the extraction baseline unchanged. Apache-2.0 and existing upstream notices apply. The table identifies the affected source, adapter and regression files; all paths are relative to the repository root.
+
+| Directory | Changed or newly retained files |
+| --- | --- |
+| `packages/i18n/src` | `word-count.ts` |
 ## Source admitted to the current product graph
 
 The following roots are currently admitted through the explicit root workspace list. All parallel replacement renderer roots have been removed; browser package adapters are format-owned host or domain code behind the pinned community applications.
