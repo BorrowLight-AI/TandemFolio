@@ -7532,6 +7532,7 @@ test('combo Select Data and typed series edits share undo and preserve native pl
   })
   const initial = await save()
   await input.setInputFiles({ name: 'working-combo.xlsx', mimeType, buffer: initial })
+  await expect(editor.locator('.workbook-status')).toContainText('working-combo.xlsx')
   const figure = editor.locator('.xlsx-chart')
   await expect(figure.locator('polyline[data-series-index]')).toHaveCount(1)
   await figure.click({ button: 'right' })
