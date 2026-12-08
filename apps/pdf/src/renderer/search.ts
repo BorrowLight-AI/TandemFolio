@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for mounted PDF search options.
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 
 /** One hit: original page + PDF user-space rects (multiple when spanning several text items) */
@@ -20,7 +21,7 @@ interface IndexedItem {
 }
 
 export interface PageEntry {
-  /** Original text (same length as lower; used for context excerpts) */
+  /** Original text and its cached case-insensitive search representation. */
   text: string
   lower: string
   items: IndexedItem[]
@@ -43,28 +44,39 @@ interface RawTextItem {
 export async function buildSearchIndex(doc: PDFDocumentProxy): Promise<SearchIndex> {
   const entries: PageEntry[] = []
   for (let n = 1; n <= doc.numPages; n++) {
-    const page = await doc.getPage(n)
-    const content = await page.getTextContent()
+    let rawItems: RawTextItem[]
+    try {
+      const page = await doc.getPage(n)
+      rawItems = (await page.getTextContent()).items as RawTextItem[]
+    } catch {
+      // Keep the original index so later search hits still select the correct page.
+      entries.push({ text: '', lower: '', items: [] })
+      continue
+    }
     let text = ''
     const items: IndexedItem[] = []
-    for (const it of content.items as RawTextItem[]) {
+    for (const it of rawItems) {
       if (typeof it.str !== 'string') continue
-      if (it.str.length > 0 && it.transform) {
-        const h = it.height || Math.hypot(it.transform[2] ?? 0, it.transform[3] ?? 0)
-        // Rotation tilts the baseline (b ≠ 0). A non-zero c alone is horizontal
-        // shear — synthetic italics — which stays horizontally set and must keep
-        // participating in block grouping.
-        const rot = Math.abs(it.transform[1] ?? 0) > h * 1e-3
-        items.push({
-          start: text.length,
-          end: text.length + it.str.length,
-          x: it.transform[4] ?? 0,
-          y: it.transform[5] ?? 0,
-          w: it.width ?? 0,
-          h,
-          ...(rot ? { rot: true } : {}),
-          ...(typeof it.fontName === 'string' ? { font: it.fontName } : {}),
-        })
+      if (it.str.length > 0) {
+        // Geometry is optional; without a transform the item still contributes its
+        // characters, or it is unfindable while its hasEOL newline still lands.
+        if (it.transform) {
+          const h = it.height || Math.hypot(it.transform[2] ?? 0, it.transform[3] ?? 0)
+          // Rotation tilts the baseline (b ≠ 0). A non-zero c alone is horizontal
+          // shear — synthetic italics — which stays horizontally set and must keep
+          // participating in block grouping.
+          const rot = Math.abs(it.transform[1] ?? 0) > h * 1e-3
+          items.push({
+            start: text.length,
+            end: text.length + it.str.length,
+            x: it.transform[4] ?? 0,
+            y: it.transform[5] ?? 0,
+            w: it.width ?? 0,
+            h,
+            ...(rot ? { rot: true } : {}),
+            ...(typeof it.fontName === 'string' ? { font: it.fontName } : {}),
+          })
+        }
         text += it.str
       }
       if (it.hasEOL) text += '\n'
@@ -74,19 +86,48 @@ export async function buildSearchIndex(doc: PDFDocumentProxy): Promise<SearchInd
   return entries
 }
 
-/** Case-insensitive full-text search; rects linearly interpolated within items by char ratio (approximate; bounding box for rotated glyphs) */
-export function searchInIndex(index: SearchIndex, query: string): SearchMatch[] {
-  const q = query.toLowerCase()
+interface SearchOptions {
+  matchCase?: boolean
+  wholeWord?: boolean
+}
+
+/** Lowercasing can expand one source character, e.g. İ becomes i plus a combining dot. */
+function lowercaseSourceRanges(text: string): [number, number][] {
+  const ranges: [number, number][] = []
+  let offset = 0
+  for (const character of text) {
+    const end = offset + character.length
+    for (let unit = 0; unit < character.toLowerCase().length; unit++) ranges.push([offset, end])
+    offset = end
+  }
+  return ranges
+}
+
+/** Literal full-text search; interpolate glyph boxes from PDF text item ranges. */
+export function searchInIndex(
+  index: SearchIndex,
+  query: string,
+  options: SearchOptions = {},
+): SearchMatch[] {
+  const q = options.matchCase ? query : query.toLowerCase()
   if (!q) return []
+  const literal = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  // Include combining marks and supplementary-plane letters in word boundaries.
+  const word = '[\\p{L}\\p{M}\\p{N}_]'
+  const pattern = new RegExp(
+    options.wholeWord ? `(?<!${word})${literal}(?!${word})` : literal,
+    'gu',
+  )
   const matches: SearchMatch[] = []
   for (let pageIndex = 0; pageIndex < index.length; pageIndex++) {
-    const { lower, items } = index[pageIndex]!
-    let from = 0
-    while (matches.length < MAX_MATCHES) {
-      const s = lower.indexOf(q, from)
-      if (s < 0) break
-      const e = s + q.length
-      from = e
+    const { text, lower, items } = index[pageIndex]!
+    const haystack = options.matchCase ? text : lower
+    const ranges = haystack.length === text.length ? undefined : lowercaseSourceRanges(text)
+    for (const occurrence of haystack.matchAll(pattern)) {
+      const start = occurrence.index!
+      const end = start + q.length
+      const s = ranges?.[start]?.[0] ?? start
+      const e = ranges?.[end - 1]?.[1] ?? end
       const rects: [number, number, number, number][] = []
       for (const it of items) {
         if (it.end <= s || it.start >= e) continue
@@ -99,8 +140,8 @@ export function searchInIndex(index: SearchIndex, query: string): SearchMatch[] 
         rects.push([x1, it.y, x2, it.y + it.h])
       }
       if (rects.length > 0) matches.push({ pageIndex, rects })
+      if (matches.length >= MAX_MATCHES) return matches
     }
-    if (matches.length >= MAX_MATCHES) break
   }
   return matches
 }

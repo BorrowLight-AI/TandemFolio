@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors. See docs/migration/provenance.md.
 import { readSafeStorageItem } from '@tandemfolio/host-bridge'
 
 // cmaps/standard fonts/wasm are statically copied by the build into pdfjs/ of the renderer output (same path on the dev server)
@@ -11,7 +12,10 @@ function resolveAssetBase(): string {
 
 export const ASSET_BASE = resolveAssetBase()
 
-export const ZOOM_STEPS = [0.1, 0.25, 0.5, 0.67, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4]
+export const ZOOM_STEPS = [0.1, 0.25, 0.5, 0.67, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5, 6, 8]
+export const MAX_PAGE_RENDER_PIXELS = 48_000_000
+// PDF.js viewer default for the maximum length of either bitmap edge.
+export const MAX_PAGE_CANVAS_DIMENSION = 32_767
 export const MIN_SCALE = ZOOM_STEPS[0]
 export const MAX_SCALE = ZOOM_STEPS[ZOOM_STEPS.length - 1]
 export const PAGE_GAP = 16
@@ -34,6 +38,9 @@ export const loadSidebarW = (): number => {
 export interface PageSize {
   width: number
   height: number
+  x0?: number
+  y0?: number
+  userUnit?: number
 }
 
 export type FitMode = 'width' | 'page' | null

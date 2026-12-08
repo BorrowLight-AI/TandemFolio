@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import { describe, expect, it } from 'vitest'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { buildSearchIndex, searchInIndex, type SearchIndex } from '../src/renderer/search'
@@ -52,6 +53,22 @@ describe('buildSearchIndex', () => {
     expect(index[0]!.text).toBe('line1\n\nline2')
   })
 
+  it('keeps text from an item that carries no transform', async () => {
+    // Geometry is missing but the glyphs are real: dropping the text made the
+    // item unsearchable while its hasEOL newline still shifted the line breaks.
+    const doc = fakeDoc([
+      [{ str: 'invisible', width: 40, height: 12, hasEOL: true }, item('Visible', 10, 700, 60, 12)],
+    ])
+    const index = await buildSearchIndex(doc)
+
+    expect(index[0]!.text).toBe('invisible\nVisible')
+    expect(index[0]!.lower).toBe('invisible\nvisible')
+    // No box to highlight for the geometry-less item, but the following item's
+    // char range still accounts for the text that was kept.
+    expect(index[0]!.items).toEqual([{ start: 10, end: 17, x: 10, y: 700, w: 60, h: 12 }])
+    expect(searchInIndex(index, 'Visible')).toHaveLength(1)
+  })
+
   it('derives height from the transform when height is missing', async () => {
     const doc = fakeDoc([[{ str: 'x', transform: [1, 0, 3, 4, 0, 0], width: 5 }]])
     const index = await buildSearchIndex(doc)
@@ -104,6 +121,35 @@ describe('searchInIndex', () => {
     expect(y1).toBe(700)
     expect(x2).toBeCloseTo(110)
     expect(y2).toBe(712)
+  })
+
+  it('requires the original letter case when matchCase is selected', async () => {
+    const index = await buildSearchIndex(fakeDoc([[item('Pdf PDF pdf', 0, 0, 110, 10)]]))
+    expect(searchInIndex(index, 'PDF', { matchCase: true })).toEqual([
+      { pageIndex: 0, rects: [[40, 0, 70, 10]] },
+    ])
+  })
+
+  it('finds whole words across text items and excludes adjacent Unicode word characters', async () => {
+    const index = await buildSearchIndex(
+      fakeDoc([
+        [
+          item('CAT, c', 0, 0, 60, 10),
+          item('at! scatter cat_1 猫cat aéCat cat𐐀 cat\u0301 cat2', 60, 0, 440, 10),
+        ],
+      ]),
+    )
+    expect(searchInIndex(index, 'cat', { wholeWord: true })).toHaveLength(2)
+    const [lowercase] = searchInIndex(index, 'cat', { wholeWord: true, matchCase: true })
+    expect(lowercase?.rects).toHaveLength(2)
+    expect(searchInIndex(index, 'cat', { wholeWord: true, matchCase: true })).toHaveLength(1)
+  })
+
+  it('keeps literal punctuation and correct PDF coordinates after expanded lowercase letters', async () => {
+    const index = await buildSearchIndex(fakeDoc([[item('İ C++', 0, 0, 50, 10)]]))
+    expect(searchInIndex(index, 'c++', { wholeWord: true })).toEqual([
+      { pageIndex: 0, rects: [[20, 0, 50, 10]] },
+    ])
   })
 
   it('spans multiple items with one rect per item', () => {

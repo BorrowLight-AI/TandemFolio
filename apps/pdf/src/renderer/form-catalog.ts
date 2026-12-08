@@ -1,3 +1,5 @@
+/* Modified by TandemFolio contributors for single-document PDF editing. */
+import { dateFormatFromActions } from './date-format'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { VISUAL_SIGNATURE_CONTENT_PREFIX } from '../shared/ipc'
 
@@ -6,6 +8,7 @@ export type FormWidgetKind = 'text' | 'checkbox' | 'radio' | 'choice' | 'signatu
 export interface FormWidget {
   id: string
   fieldName: string
+  dateFormat?: string | null
   kind: FormWidgetKind
   pageIndex: number
   rect: [number, number, number, number]
@@ -61,6 +64,7 @@ export function visibleFormWidgets(
 }
 
 export interface RawFormAnnotation {
+  actions?: unknown
   id?: string
   subtype?: string
   fieldType?: string
@@ -131,6 +135,7 @@ export function widgetsFromAnnotations(annots: RawFormAnnotation[], pageIndex = 
       out.push({
         ...base,
         kind: 'text',
+        dateFormat: dateFormatFromActions(annotation.actions),
         value: fieldValueStr(annotation.fieldValue),
         multiLine: !!annotation.multiLine,
       })
@@ -194,13 +199,17 @@ export function widgetsFromAnnotations(annots: RawFormAnnotation[], pageIndex = 
 
 /** Build the whole-document catalog once so Ribbon and FormLayer share field semantics. */
 export async function buildFormCatalog(doc: PDFDocumentProxy): Promise<FormCatalog> {
-  const widgets: FormWidget[] = []
-  const fields = new Map<string, FormField>()
   const byPage = new Map<number, FormWidget[]>()
 
   for (let pageIndex = 0; pageIndex < doc.numPages; pageIndex++) {
-    const page = await doc.getPage(pageIndex + 1)
-    const annotations = (await page.getAnnotations()) as RawFormAnnotation[]
+    let annotations: RawFormAnnotation[]
+    try {
+      const page = await doc.getPage(pageIndex + 1)
+      annotations = (await page.getAnnotations()) as RawFormAnnotation[]
+    } catch {
+      byPage.set(pageIndex, [])
+      continue
+    }
     const pageWidgets = widgetsFromAnnotations(annotations, pageIndex)
     const visualSignatures = annotations.filter(
       (annotation) =>
@@ -220,8 +229,15 @@ export async function buildFormCatalog(doc: PDFDocumentProxy): Promise<FormCatal
       widget.signed = explicitlyAssociated || legacyOverlap
     }
     byPage.set(pageIndex, pageWidgets)
-    widgets.push(...pageWidgets)
+  }
+  return catalogForFormPages(byPage)
+}
 
+export function catalogForFormPages(byPage: Map<number, FormWidget[]>): FormCatalog {
+  const fields = new Map<string, FormField>()
+  const widgets: FormWidget[] = []
+  for (const [pageIndex, pageWidgets] of byPage) {
+    widgets.push(...pageWidgets)
     for (const widget of pageWidgets) {
       const existing = fields.get(widget.fieldName)
       if (existing) {

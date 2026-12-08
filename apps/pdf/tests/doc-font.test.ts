@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import { describe, expect, it } from 'vitest'
 import { mapDocFont } from '../src/renderer/doc-font'
 
@@ -8,3 +9,12 @@ describe('PDF document font mapping', () => {
     })
   })
 })
+
+it('does not read sc/tc/gb out of ITC/RGB-classified names', () => {
+    for (const name of ['ZapfinoITC', 'BookmanITC', 'GaramondITC', 'ColorRGB']) {
+      expect(mapDocFont(name).css).not.toMatch(/PingFang|Songti|SimHei|YaHei|Kaiti|FangSong/)
+      expect(mapDocFont(name).css).toMatch(/serif/)
+    }
+    expect(mapDocFont('Noto Sans SC').css).toContain('PingFang SC')
+    expect(mapDocFont('HiraginoSansGB').css).toContain('PingFang SC')
+  })
