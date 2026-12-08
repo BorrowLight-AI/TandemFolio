@@ -4475,3 +4475,5 @@ export function setGroupChildShapePresetGeometry(
   slide.structureDirty = true
   return true
 }
+
+export { inspectNativeDiagram, editNativeDiagram, type NativeDiagramEdit } from './native-smartart'

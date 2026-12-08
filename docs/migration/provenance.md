@@ -629,6 +629,7 @@ Reviewed community tree `genspark-ai/genoffice@91a9ae18403d4763a5da0053018743962
 | --- | --- | --- |
 | Word | `packages/docx-engine/src/{compare,revision-xml}.ts`, Docs review and comparison controls | Independent review-copy options, paired DrawingML/VML stories and selective review through the mounted ProseMirror transaction |
 | Excel | Sheets renderer `data-table.ts`, `DataTableDialog.tsx`, table design and locale controls | Univer live recalculation and one history step. File-table XML, structural references and table design share the existing save journal |
+| PowerPoint | `packages/pptx-engine/src/dgm-*.ts`, `smartart-layout.ts`, SmartArt ribbon/locales | Selected DiagramML model, geometry and palettes; preserve foreign drawings, isolate shared parts and use presentation Undo. Browser-owned `native-smartart.ts` handles local frames |
 | Markdown | `apps/markdown/src/renderer/editor/{blockId,wikilink}.ts`, `markdown-themes.css`, `shared/markdown-theme.ts`, localized labels | Current-document block identity and fragment lookup, scoped paper palettes and local view preference |
 
 Markdown palette reference attributions are included in the source of `apps/markdown/src/shared/markdown-theme.ts` and in NOTICE. No vault, desktop transport, external service or product model pipeline is required by these routes.
