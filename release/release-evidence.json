@@ -2,8 +2,8 @@
   "schemaVersion": 4,
   "approved": true,
   "ready": true,
-  "capturedAt": "2026-12-08T08:05:20.002Z",
-  "sourceFingerprint": "2142bea8a83de01c06e557b7e101d3d71a1dcf07c07ec4f6ef9abaf7fb883498",
+  "capturedAt": "2026-12-08T09:18:30.560Z",
+  "sourceFingerprint": "235bc4e1b317820bc0018143262a839614d63981b68a2cd5da37eee1ff3e0f5d",
   "upstream": {
     "repository": "https://github.com/genspark-ai/genoffice.git",
     "commit": "dc4d7e5927864498913b7ba42d0da06cc7cf628e"
@@ -59,116 +59,116 @@
       },
       "coldStartMs": {
         "measured": {
-          "min": 319.543,
-          "median": 323.504,
-          "p95": 338.747,
-          "max": 342.046,
+          "min": 321.025,
+          "median": 341.232,
+          "p95": 364.992,
+          "max": 368.982,
           "samples": 21
         },
-        "ceiling": 406.496
+        "ceiling": 437.99
       },
       "openDocumentMs": {
         "small": {
           "measured": {
-            "min": 68.2,
-            "median": 71.2,
-            "p95": 84.5,
-            "max": 86.5,
+            "min": 72.3,
+            "median": 77.8,
+            "p95": 85.5,
+            "max": 96.2,
             "samples": 21
           },
-          "ceiling": 101.4
+          "ceiling": 102.6
         },
         "medium": {
           "measured": {
-            "min": 132.8,
-            "median": 137.5,
-            "p95": 140,
-            "max": 151.9,
+            "min": 137.9,
+            "median": 151.2,
+            "p95": 160,
+            "max": 184.9,
             "samples": 21
           },
-          "ceiling": 168
+          "ceiling": 192
         },
         "large": {
           "measured": {
-            "min": 310.6,
-            "median": 323.1,
-            "p95": 326.9,
-            "max": 330.6,
+            "min": 308.5,
+            "median": 322.4,
+            "p95": 329.3,
+            "max": 338.2,
             "samples": 21
           },
-          "ceiling": 392.28
+          "ceiling": 395.16
         }
       },
       "interactionMs": {
         "measured": {
-          "min": 4.3,
-          "median": 4.8,
-          "p95": 5.4,
-          "max": 9.5,
+          "min": 4.5,
+          "median": 4.9,
+          "p95": 5.9,
+          "max": 9.4,
           "samples": 21
         },
-        "ceiling": 6.48
+        "ceiling": 7.08
       },
       "acknowledgement": {
         "pollWaitMs": {
           "measured": {
             "min": 0,
             "median": 0,
-            "p95": 0,
+            "p95": 0.1,
             "max": 0.1,
             "samples": 85
           },
-          "ceiling": 0
+          "ceiling": 0.12
         },
         "hydrateMs": {
           "measured": {
             "min": 0,
             "median": 0.8,
-            "p95": 1.2,
-            "max": 1.3,
+            "p95": 1.3,
+            "max": 1.4,
             "samples": 85
           },
-          "ceiling": 1.44
+          "ceiling": 1.56
         },
         "executeMs": {
           "measured": {
-            "min": 3.5,
-            "median": 81.8,
-            "p95": 320.3,
-            "max": 323.3,
+            "min": 3.8,
+            "median": 91,
+            "p95": 319.5,
+            "max": 325,
             "samples": 85
           },
-          "ceiling": 384.36
+          "ceiling": 383.4
         },
         "ackTransportMs": {
           "measured": {
             "min": 0.6,
-            "median": 3.5,
-            "p95": 11.5,
-            "max": 11.8,
+            "median": 1.7,
+            "p95": 11.3,
+            "max": 12.8,
             "samples": 85
           },
-          "ceiling": 13.8
+          "ceiling": 13.56
         },
         "totalMs": {
           "measured": {
-            "min": 4.3,
-            "median": 86.5,
-            "p95": 325.4,
-            "max": 330.6,
+            "min": 4.5,
+            "median": 96.2,
+            "p95": 324.9,
+            "max": 338.2,
             "samples": 85
           },
-          "ceiling": 390.48
+          "ceiling": 389.88
         }
       },
       "memory": {
         "peakJsHeapBytes": {
-          "measured": 84657272,
-          "ceiling": 101588727
+          "measured": 78541064,
+          "ceiling": 94249277
         },
         "peakRendererMemoryBytes": {
-          "measured": 372293632,
-          "ceiling": 446752359
+          "measured": 372867072,
+          "ceiling": 447440487
         }
       }
     },
@@ -201,41 +201,41 @@
       },
       "coldStartMs": {
         "measured": {
-          "min": 256.161,
-          "median": 264.67,
-          "p95": 275.324,
-          "max": 276.171,
+          "min": 265.044,
+          "median": 270.779,
+          "p95": 282.31,
+          "max": 287.062,
           "samples": 21
         },
-        "ceiling": 330.389
+        "ceiling": 338.772
       },
       "openDocumentMs": {
         "small": {
           "measured": {
-            "min": 13.1,
-            "median": 13.5,
-            "p95": 14.2,
-            "max": 15.8,
+            "min": 13,
+            "median": 13.9,
+            "p95": 14.7,
+            "max": 15.4,
             "samples": 21
           },
           "ceiling": 20
         },
         "medium": {
           "measured": {
-            "min": 67.5,
-            "median": 68.1,
-            "p95": 69.1,
-            "max": 70.1,
+            "min": 67.1,
+            "median": 68.3,
+            "p95": 71.1,
+            "max": 74.2,
             "samples": 21
           },
           "ceiling": 835.68
         },
         "large": {
           "measured": {
-            "min": 478.6,
-            "median": 483.9,
-            "p95": 488.2,
-            "max": 488.3,
+            "min": 477.9,
+            "median": 485.8,
+            "p95": 498,
+            "max": 513.3,
             "samples": 21
           },
           "ceiling": 5000
@@ -243,13 +243,13 @@
       },
       "interactionMs": {
         "measured": {
-          "min": 1.4,
+          "min": 1.6,
           "median": 1.8,
-          "p95": 2.8,
-          "max": 5.7,
+          "p95": 2.7,
+          "max": 5.6,
           "samples": 21
         },
-        "ceiling": 3.36
+        "ceiling": 3.24
       },
       "acknowledgement": {
         "pollWaitMs": {
@@ -266,41 +266,41 @@
           "measured": {
             "min": 0,
             "median": 0.7,
-            "p95": 85.9,
-            "max": 87.4,
+            "p95": 87.5,
+            "max": 89.5,
             "samples": 85
           },
-          "ceiling": 103.08
+          "ceiling": 105
         },
         "executeMs": {
           "measured": {
-            "min": 0.6,
-            "median": 12,
-            "p95": 289.4,
-            "max": 293.1,
+            "min": 0.7,
+            "median": 11.2,
+            "p95": 293.5,
+            "max": 305.5,
             "samples": 85
           },
-          "ceiling": 347.28
+          "ceiling": 352.2
         },
         "ackTransportMs": {
           "measured": {
-            "min": 0.6,
-            "median": 3.6,
-            "p95": 112.1,
-            "max": 113.8,
+            "min": 0.7,
+            "median": 3.9,
+            "p95": 113.7,
+            "max": 120.7,
             "samples": 85
           },
-          "ceiling": 134.52
+          "ceiling": 136.44
         },
         "totalMs": {
           "measured": {
-            "min": 1.4,
-            "median": 15.8,
-            "p95": 486.3,
-            "max": 488.3,
+            "min": 1.6,
+            "median": 15.4,
+            "p95": 491.8,
+            "max": 513.3,
             "samples": 85
           },
-          "ceiling": 583.56
+          "ceiling": 590.16
         }
       },
       "stagedLoadPhases": {
@@ -310,17 +310,17 @@
               "min": 0,
               "median": 0,
               "p95": 0.1,
-              "max": 1.5,
+              "max": 1,
               "samples": 21
             },
             "ceiling": 0.12
           },
           "parseMs": {
             "measured": {
-              "min": 4.5,
-              "median": 4.6,
+              "min": 4.6,
+              "median": 4.7,
               "p95": 4.8,
-              "max": 4.9,
+              "max": 5.1,
               "samples": 21
             },
             "ceiling": 5.76
@@ -328,12 +328,12 @@
           "tiptapStateInstallMs": {
             "measured": {
               "min": 3.5,
-              "median": 3.6,
-              "p95": 4,
-              "max": 4.2,
+              "median": 3.7,
+              "p95": 4.1,
+              "max": 4.1,
               "samples": 21
             },
-            "ceiling": 4.8
+            "ceiling": 4.92
           },
           "reactCommitMs": {
             "measured": {
@@ -359,86 +359,86 @@
           },
           "parseMs": {
             "measured": {
-              "min": 20.9,
-              "median": 21.2,
-              "p95": 21.7,
-              "max": 21.9,
+              "min": 21,
+              "median": 21.5,
+              "p95": 22.7,
+              "max": 24.9,
               "samples": 21
             },
-            "ceiling": 26.04
+            "ceiling": 27.24
           },
           "tiptapStateInstallMs": {
             "measured": {
-              "min": 11.8,
-              "median": 12.2,
-              "p95": 12.5,
-              "max": 12.5,
+              "min": 11.9,
+              "median": 12.1,
+              "p95": 12.9,
+              "max": 14.4,
               "samples": 21
             },
-            "ceiling": 15
+            "ceiling": 15.48
           },
           "reactCommitMs": {
             "measured": {
-              "min": 5.9,
-              "median": 6.1,
-              "p95": 6.3,
-              "max": 6.6,
+              "min": 6,
+              "median": 6.2,
+              "p95": 6.6,
+              "max": 6.8,
               "samples": 21
             },
-            "ceiling": 7.56
+            "ceiling": 7.92
           }
         },
         "large": {
           "decodeMs": {
             "measured": {
-              "min": 0,
+              "min": 0.1,
               "median": 0.2,
               "p95": 0.2,
-              "max": 0.6,
+              "max": 0.2,
               "samples": 21
             },
             "ceiling": 0.24
           },
           "parseMs": {
             "measured": {
-              "min": 209.9,
-              "median": 211.1,
-              "p95": 212.5,
-              "max": 212.7,
+              "min": 209.6,
+              "median": 210.8,
+              "p95": 216.7,
+              "max": 218.3,
               "samples": 21
             },
-            "ceiling": 255
+            "ceiling": 260.04
           },
           "tiptapStateInstallMs": {
             "measured": {
-              "min": 51.4,
-              "median": 52.8,
-              "p95": 53.8,
-              "max": 54.2,
+              "min": 52.2,
+              "median": 53.7,
+              "p95": 56.3,
+              "max": 56.9,
               "samples": 21
             },
-            "ceiling": 64.56
+            "ceiling": 67.56
           },
           "reactCommitMs": {
             "measured": {
-              "min": 22.5,
-              "median": 23.2,
-              "p95": 23.7,
-              "max": 28.4,
+              "min": 22.7,
+              "median": 23.3,
+              "p95": 24.1,
+              "max": 29.2,
               "samples": 21
             },
-            "ceiling": 28.44
+            "ceiling": 28.92
           }
         }
       },
       "memory": {
         "peakJsHeapBytes": {
-          "measured": 80136822,
-          "ceiling": 96164187
+          "measured": 80736062,
+          "ceiling": 96883275
         },
         "peakRendererMemoryBytes": {
-          "measured": 416088064,
-          "ceiling": 499305677
+          "measured": 416055296,
+          "ceiling": 499266356
         }
       }
     },
@@ -471,10 +471,10 @@
       },
       "coldStartMs": {
         "measured": {
-          "min": 698.101,
-          "median": 725.164,
-          "p95": 742.389,
-          "max": 799.853,
+          "min": 693.353,
+          "median": 730.238,
+          "p95": 758.748,
+          "max": 790.207,
           "samples": 21
         },
         "ceiling": 1400
@@ -482,44 +482,44 @@
       "openDocumentMs": {
         "small": {
           "measured": {
-            "min": 29.8,
-            "median": 37.7,
-            "p95": 72,
-            "max": 73.2,
+            "min": 30,
+            "median": 38.6,
+            "p95": 66.7,
+            "max": 70.1,
             "samples": 21
           },
-          "ceiling": 86.4
+          "ceiling": 80.04
         },
         "medium": {
           "measured": {
-            "min": 89,
-            "median": 97.2,
-            "p95": 103.5,
-            "max": 124.7,
+            "min": 89.8,
+            "median": 93.8,
+            "p95": 104.3,
+            "max": 123.9,
             "samples": 21
           },
-          "ceiling": 124.2
+          "ceiling": 125.16
         },
         "large": {
           "measured": {
-            "min": 171.8,
-            "median": 175.5,
-            "p95": 182,
-            "max": 261.6,
+            "min": 172.6,
+            "median": 177.5,
+            "p95": 271.6,
+            "max": 281.8,
             "samples": 21
           },
-          "ceiling": 218.4
+          "ceiling": 325.92
         }
       },
       "interactionMs": {
         "measured": {
-          "min": 15.5,
-          "median": 30.7,
-          "p95": 32.4,
-          "max": 48.1,
+          "min": 15.6,
+          "median": 30.4,
+          "p95": 31.6,
+          "max": 48.2,
           "samples": 21
         },
-        "ceiling": 38.88
+        "ceiling": 37.92
       },
       "acknowledgement": {
         "pollWaitMs": {
@@ -535,51 +535,51 @@
         "hydrateMs": {
           "measured": {
             "min": 0,
-            "median": 2.9,
-            "p95": 13.3,
-            "max": 14.6,
+            "median": 2.8,
+            "p95": 14,
+            "max": 15.2,
             "samples": 85
           },
-          "ceiling": 15.96
+          "ceiling": 16.8
         },
         "executeMs": {
           "measured": {
-            "min": 14.7,
-            "median": 69.6,
-            "p95": 139.9,
-            "max": 243.6,
+            "min": 14.8,
+            "median": 67.3,
+            "p95": 144.3,
+            "max": 263.5,
             "samples": 85
           },
-          "ceiling": 167.88
+          "ceiling": 173.16
         },
         "ackTransportMs": {
           "measured": {
-            "min": 0.8,
-            "median": 1.6,
-            "p95": 29.4,
-            "max": 31.6,
+            "min": 0.7,
+            "median": 1.7,
+            "p95": 29.3,
+            "max": 37.1,
             "samples": 85
           },
-          "ceiling": 35.28
+          "ceiling": 35.16
         },
         "totalMs": {
           "measured": {
-            "min": 15.5,
-            "median": 73.2,
-            "p95": 177.9,
-            "max": 261.6,
+            "min": 15.6,
+            "median": 70.1,
+            "p95": 187.6,
+            "max": 281.8,
             "samples": 85
           },
-          "ceiling": 213.48
+          "ceiling": 225.12
         }
       },
       "coldStartPhases": {
         "bootstrapMs": {
           "measured": {
-            "min": 409.6,
-            "median": 414.2,
-            "p95": 417.7,
-            "max": 418.1,
+            "min": 406.3,
+            "median": 416.4,
+            "p95": 421,
+            "max": 439,
             "samples": 21
           },
           "ceiling": 500
@@ -587,74 +587,74 @@
         "univerCreateMs": {
           "measured": {
             "min": 6.7,
-            "median": 6.8,
-            "p95": 7,
-            "max": 7.1,
+            "median": 6.9,
+            "p95": 7.2,
+            "max": 7.2,
             "samples": 21
           },
-          "ceiling": 8.4
+          "ceiling": 8.64
         },
         "worksheetInstallMs": {
           "measured": {
-            "min": 12.9,
-            "median": 13.2,
-            "p95": 13.4,
-            "max": 13.5,
+            "min": 13,
+            "median": 13.4,
+            "p95": 13.7,
+            "max": 14.6,
             "samples": 21
           },
-          "ceiling": 16.08
+          "ceiling": 16.44
         },
         "firstCommitMs": {
           "measured": {
-            "min": 71.1,
-            "median": 71.9,
-            "p95": 74.1,
-            "max": 75.2,
+            "min": 71.5,
+            "median": 72.1,
+            "p95": 74.9,
+            "max": 80.4,
             "samples": 21
           },
-          "ceiling": 88.92
+          "ceiling": 89.88
         }
       },
       "bootstrapPhases": {
         "resourceReceiveMs": {
           "measured": {
-            "min": 24.7,
-            "median": 25.2,
-            "p95": 26.2,
-            "max": 26.4,
+            "min": 25,
+            "median": 26,
+            "p95": 26.9,
+            "max": 27.2,
             "samples": 21
           },
-          "ceiling": 31.44
+          "ceiling": 32.28
         },
         "moduleGraphReadyMs": {
           "measured": {
-            "min": 376,
-            "median": 380.7,
-            "p95": 383.6,
-            "max": 384.7,
+            "min": 372.2,
+            "median": 381.4,
+            "p95": 385.2,
+            "max": 403,
             "samples": 21
           },
-          "ceiling": 460.32
+          "ceiling": 462.24
         },
         "reactMountMs": {
           "measured": {
-            "min": 8.2,
-            "median": 8.4,
-            "p95": 8.7,
-            "max": 8.8,
+            "min": 8.3,
+            "median": 8.6,
+            "p95": 9.1,
+            "max": 9.6,
             "samples": 21
           },
-          "ceiling": 10.44
+          "ceiling": 10.92
         }
       },
       "memory": {
         "peakJsHeapBytes": {
-          "measured": 178381577,
-          "ceiling": 214057893
+          "measured": 191879296,
+          "ceiling": 230255156
         },
         "peakRendererMemoryBytes": {
-          "measured": 541409280,
-          "ceiling": 649691136
+          "measured": 545800192,
+          "ceiling": 654960231
         }
       }
     },
@@ -687,55 +687,55 @@
       },
       "coldStartMs": {
         "measured": {
-          "min": 279.025,
-          "median": 291.65,
-          "p95": 296.324,
-          "max": 299.177,
+          "min": 280.727,
+          "median": 291.511,
+          "p95": 302.572,
+          "max": 305.719,
           "samples": 21
         },
-        "ceiling": 355.589
+        "ceiling": 363.086
       },
       "openDocumentMs": {
         "small": {
           "measured": {
-            "min": 91.6,
-            "median": 101.8,
-            "p95": 113.6,
-            "max": 132,
+            "min": 97.1,
+            "median": 105.7,
+            "p95": 129.4,
+            "max": 180.9,
             "samples": 21
           },
-          "ceiling": 136.32
+          "ceiling": 155.28
         },
         "medium": {
           "measured": {
-            "min": 117.6,
-            "median": 122.9,
-            "p95": 127.5,
-            "max": 127.6,
+            "min": 121.4,
+            "median": 133.8,
+            "p95": 160,
+            "max": 163.3,
             "samples": 21
           },
-          "ceiling": 153
+          "ceiling": 192
         },
         "large": {
           "measured": {
-            "min": 198.3,
-            "median": 207.8,
-            "p95": 213.9,
-            "max": 217.3,
+            "min": 205,
+            "median": 213.5,
+            "p95": 229.1,
+            "max": 233.6,
             "samples": 21
           },
-          "ceiling": 256.68
+          "ceiling": 274.92
         }
       },
       "interactionMs": {
         "measured": {
-          "min": 10,
-          "median": 16.4,
-          "p95": 22.9,
-          "max": 24.1,
+          "min": 10.1,
+          "median": 16.5,
+          "p95": 24.5,
+          "max": 25.2,
           "samples": 21
         },
-        "ceiling": 27.48
+        "ceiling": 29.4
       },
       "acknowledgement": {
         "pollWaitMs": {
@@ -752,51 +752,51 @@
           "measured": {
             "min": 0,
             "median": 1.5,
-            "p95": 6.8,
-            "max": 7.1,
+            "p95": 7.1,
+            "max": 7.7,
             "samples": 85
           },
-          "ceiling": 8.16
+          "ceiling": 8.52
         },
         "executeMs": {
           "measured": {
-            "min": 9,
-            "median": 107.5,
-            "p95": 189.2,
-            "max": 193.5,
+            "min": 9.1,
+            "median": 117,
+            "p95": 199.6,
+            "max": 210.1,
             "samples": 85
           },
-          "ceiling": 227.04
+          "ceiling": 239.52
         },
         "ackTransportMs": {
           "measured": {
-            "min": 0.8,
-            "median": 7.9,
-            "p95": 18.1,
-            "max": 19.7,
+            "min": 0.9,
+            "median": 6.5,
+            "p95": 18.9,
+            "max": 19.2,
             "samples": 85
           },
-          "ceiling": 21.72
+          "ceiling": 22.68
         },
         "totalMs": {
           "measured": {
-            "min": 10,
-            "median": 117.6,
-            "p95": 210.8,
-            "max": 217.3,
+            "min": 10.1,
+            "median": 128,
+            "p95": 221.7,
+            "max": 233.6,
             "samples": 85
           },
-          "ceiling": 252.96
+          "ceiling": 266.04
         }
       },
       "memory": {
         "peakJsHeapBytes": {
-          "measured": 140229981,
-          "ceiling": 168275978
+          "measured": 137550012,
+          "ceiling": 165060015
         },
         "peakRendererMemoryBytes": {
-          "measured": 509788160,
-          "ceiling": 611745792
+          "measured": 514686976,
+          "ceiling": 617624372
         }
       }
     },
@@ -829,55 +829,55 @@
       },
       "coldStartMs": {
         "measured": {
-          "min": 383.31,
-          "median": 393.611,
-          "p95": 405.292,
-          "max": 413.074,
+          "min": 387.158,
+          "median": 403.099,
+          "p95": 426.562,
+          "max": 468.995,
           "samples": 21
         },
-        "ceiling": 486.35
+        "ceiling": 511.874
       },
       "openDocumentMs": {
         "small": {
           "measured": {
-            "min": 15,
-            "median": 15.6,
-            "p95": 15.9,
-            "max": 16.1,
+            "min": 15.3,
+            "median": 16,
+            "p95": 23.8,
+            "max": 24.1,
             "samples": 21
           },
-          "ceiling": 19.08
+          "ceiling": 28.56
         },
         "medium": {
           "measured": {
-            "min": 21.1,
-            "median": 21.4,
-            "p95": 22,
-            "max": 23.2,
+            "min": 21.6,
+            "median": 22.5,
+            "p95": 24.3,
+            "max": 26.2,
             "samples": 21
           },
-          "ceiling": 26.4
+          "ceiling": 29.16
         },
         "large": {
           "measured": {
-            "min": 48.7,
-            "median": 72.4,
-            "p95": 73.6,
-            "max": 73.6,
+            "min": 50.3,
+            "median": 73.7,
+            "p95": 76,
+            "max": 79.5,
             "samples": 21
           },
-          "ceiling": 88.32
+          "ceiling": 91.2
         }
       },
       "interactionMs": {
         "measured": {
-          "min": 21.4,
-          "median": 32.3,
-          "p95": 33.1,
-          "max": 33.1,
+          "min": 21,
+          "median": 32.1,
+          "p95": 32.7,
+          "max": 32.8,
           "samples": 21
         },
-        "ceiling": 39.72
+        "ceiling": 39.24
       },
       "acknowledgement": {
         "pollWaitMs": {
@@ -893,52 +893,52 @@
         "hydrateMs": {
           "measured": {
             "min": 0,
-            "median": 0.8,
-            "p95": 9.1,
-            "max": 9.3,
+            "median": 1,
+            "p95": 9.4,
+            "max": 9.9,
             "samples": 85
           },
-          "ceiling": 10.92
+          "ceiling": 11.28
         },
         "executeMs": {
           "measured": {
-            "min": 11.8,
-            "median": 17.2,
-            "p95": 47.1,
-            "max": 47.8,
+            "min": 12.1,
+            "median": 21.9,
+            "p95": 47.2,
+            "max": 49.1,
             "samples": 85
           },
-          "ceiling": 56.52
+          "ceiling": 56.64
         },
         "ackTransportMs": {
           "measured": {
-            "min": 0.3,
-            "median": 1.9,
-            "p95": 17.1,
-            "max": 17.6,
+            "min": 0.5,
+            "median": 2.1,
+            "p95": 18.7,
+            "max": 20.5,
             "samples": 85
           },
-          "ceiling": 20.52
+          "ceiling": 22.44
         },
         "totalMs": {
           "measured": {
-            "min": 15,
-            "median": 22,
-            "p95": 72.9,
-            "max": 73.6,
+            "min": 15.1,
+            "median": 24.3,
+            "p95": 74.4,
+            "max": 79.5,
             "samples": 85
           },
-          "ceiling": 87.48
+          "ceiling": 89.28
         }
       },
       "memory": {
         "peakJsHeapBytes": {
-          "measured": 84530904,
-          "ceiling": 101437085
+          "measured": 84530588,
+          "ceiling": 101436706
         },
         "peakRendererMemoryBytes": {
-          "measured": 403734528,
-          "ceiling": 484481434
+          "measured": 392855552,
+          "ceiling": 471426663
         }
       }
     }

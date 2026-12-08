@@ -2,25 +2,25 @@
 
 ## December 8 migration-start feature batch, v0.1.0-beta.6
 
-The source-current capture ran at `2026-12-08T08:05:20.002Z` against fingerprint `2142bea8a83de01c06e557b7e101d3d71a1dcf07c07ec4f6ef9abaf7fb883498`. Both `approved` and `ready` are true. The gate independently recomputed the fingerprint. Each format supplied 21 cold mounts, 21 opens for each of the three fixture sizes and 21 interactions. The previous `v0.1.0-beta.5` tag resolves to `c6a58331`, so the root, lockfile, Codex manifest and Antigravity manifest use `0.1.0-beta.6` for this candidate.
+The source-current capture ran at `2026-12-08T09:18:30.560Z` against fingerprint `235bc4e1b317820bc0018143262a839614d63981b68a2cd5da37eee1ff3e0f5d`. Both `approved` and `ready` are true. The gate independently recomputed the fingerprint. Each format supplied 21 cold mounts, 21 opens for each of the three fixture sizes and 21 interactions. The previous `v0.1.0-beta.5` tag resolves to `c6a58331`, so the root, lockfile, Codex manifest and Antigravity manifest use `0.1.0-beta.6` for this candidate.
 
 | Format | Cold start p95 (ms) | Open small / medium / large p95 (ms) | Interaction p95 (ms) | Split-view difference |
 | --- | ---: | ---: | ---: | ---: |
-| DOCX | 338.747 | 84.5 / 140 / 326.9 | 5.4 | 0.8% |
-| Markdown | 275.324 | 14.2 / 69.1 / 488.2 | 2.8 | 1.1% |
-| XLSX | 742.389 | 72 / 103.5 / 182 | 32.4 | 1.3% |
-| PPTX | 296.324 | 113.6 / 127.5 / 213.9 | 22.9 | 2.0% |
-| PDF | 405.292 | 15.9 / 22 / 73.6 | 33.1 | 1.5% |
+| DOCX | 364.992 | 85.5 / 160 / 329.3 | 5.9 | 0.8% |
+| Markdown | 282.31 | 14.7 / 71.1 / 498 | 2.7 | 1.1% |
+| XLSX | 758.748 | 66.7 / 104.3 / 271.6 | 31.6 | 1.3% |
+| PPTX | 302.572 | 129.4 / 160 / 229.1 | 24.5 | 2.0% |
+| PDF | 426.562 | 23.8 / 24.3 / 76 | 32.7 | 1.5% |
 
-The 21-sample capture measured a Markdown small-file open median of 13.5 ms and a p95 of 14.2 ms against the 20 ms ceiling. XLSX bootstrap p95 was 417.7 ms against the 500 ms ceiling. [Raw measurements](release-evidence.json)
+The 21-sample capture measured a Markdown small-file open median of 13.9 ms and a p95 of 14.7 ms against the 20 ms ceiling. XLSX bootstrap p95 was 421 ms against the 500 ms ceiling. [Raw measurements](release-evidence.json)
 
 Verification covers native Word review copies, Excel table design and What-If samples, PowerPoint DiagramML, Markdown block references and paper palettes, and PDF AcroForm batches. Full per-format behavior and exclusions are in the [December migration record](../docs/migration/upstream-review-2026-12-03.md#12-月-8-日按迁移开始快照补齐五格式缺口).
 
 `npm run check` passed the pinned-source check, operation manifest, types, 5,743 workspace tests, evidence gate, five resource budgets, stdio MCP smoke and production licenses. The standalone DOCX and PPTX engines and PPTX renderer added 2,409 passing tests. One DOCX round-trip test requires a private sample absent from this checkout. Nine macOS distribution tests and both Antigravity strict-CSP checks passed, including mounting the five packaged editors.
 
-The packaged product passed all 278 Chromium scenarios locally with one worker and zero retries in 22.6 minutes. The Word startup and Excel workbook-selection regressions passed 20/20 over five runs. Linux CI then reproduced two failure modes in the PowerPoint clipboard test. A moving slide could put the backdrop under the recorded click, and a pending clipboard write could leave earlier text in place. The revised test waits for the green object to paint, clicks relative to the slide and waits for the editor to confirm its write. Each controlled timing case passed three times, and the three clipboard scenarios passed 15/15 with retries disabled. [Main CI](../.github/workflows/ci.yml)
+The previous candidate passed 278/278 packaged Chromium scenarios locally in 23.1 minutes with zero retries. Its Linux CI run retried three XLSX save-and-reopen scenarios. A controlled cold start reproduced the cause: a queued edit was acknowledged against Untitled.xlsx while the file selected in the editor was still being read. The fix waits for that selected workbook. The new regression checks the acknowledged file name, native Undo and Redo, and the saved worksheet XML. All three affected scenarios, the new regression and the save-reopen ordering regression passed five runs each with retries disabled (25/25). The complete packaged suite now contains 279 scenarios. The Word startup and chart-selection regressions also passed 20/20, and the PowerPoint clipboard regressions passed 15/15. [Main CI](../.github/workflows/ci.yml)
 
-The macOS archive checks extracted both formats into paths containing spaces, verified all 118 manifest entries and exercised the check-only installer for both targets. Each extracted host exposed 26 MCP tools and returned `ready: true` along with the expected migrated operation for each format. Both local archives contain the same 119 files, including `checksums.json`. A byte-for-byte comparison found zero AppleDouble entries. The local ZIP SHA-256 is `729832381465e0d8f0fe39fe968ab4c9b9e22ff868871d1934ad555754057547`. The local tar.gz SHA-256 is `d88deaf64c09dc56c72269d2a62ba18b2f72ec95939649b2a5cc3196eeacec40`. The GitHub tag workflow performs the Windows and macOS release jobs before publication. [Distribution workflow](../docs/distribution.md)
+The macOS archive checks extracted both formats into paths containing spaces, verified all 118 manifest entries and exercised the check-only installer for both targets. Each extracted host exposed 26 MCP tools and returned `ready: true` along with the expected migrated operation for each format. Both local archives contain the same 119 files, including `checksums.json`. A byte-for-byte comparison found zero AppleDouble entries. The local ZIP SHA-256 is `1fc8c751a443a1ccd495b7eadf71a881bbba7e663859911e4244faf422aaa03c`. The local tar.gz SHA-256 is `b6ced02d55f8810d1cf737e3ff684c157432617191e525b70abb289f75ec6829`. The GitHub tag workflow performs the Windows and macOS release jobs before publication. [Distribution workflow](../docs/distribution.md)
 
 ## December 2 evidence for v0.1.0-beta.5
 

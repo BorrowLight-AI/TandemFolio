@@ -2,7 +2,7 @@
 
 ## December 8 migration-start feature batch
 
-Compared the five current 720 × 900 split views against the pinned community reference images. DOCX and Markdown retain their paper and editing surface. Markdown exposes the paper selector in its ribbon. XLSX displays the sheet grid, active A1 cell and formula bar. PPTX displays the filmstrip and slide, and PDF displays the page and its thumbnail. The capture after the clipboard regression update reproduced all five previously reviewed beta.6 images byte for byte. Differences from the pinned references were DOCX 0.8%, Markdown 1.1%, XLSX 1.3%, PPTX 2.0% and PDF 1.5%. The existing 3% ceiling was used for all formats. [Formal evidence](release-evidence.json)
+Compared the five current 720 × 900 split views against the pinned community reference images. DOCX and Markdown retain their paper and editing surface. Markdown exposes the paper selector in its ribbon. XLSX displays the sheet grid, active A1 cell and formula bar. PPTX displays the filmstrip and slide, and PDF displays the page and its thumbnail. The capture after the XLSX cold-start fix reproduced all five previously reviewed beta.6 images byte for byte. Differences from the pinned references were DOCX 0.8%, Markdown 1.1%, XLSX 1.3%, PPTX 2.0% and PDF 1.5%. The existing 3% ceiling was used for all formats. [Formal evidence](release-evidence.json)
 
 ## 2026-10-24 PPTX repair recapture
 

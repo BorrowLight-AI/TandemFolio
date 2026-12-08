@@ -74440,7 +74440,7 @@ var release_readiness_default = {
     pdf: true
   },
   upstreamCommit: "dc4d7e5927864498913b7ba42d0da06cc7cf628e",
-  sourceFingerprint: "2142bea8a83de01c06e557b7e101d3d71a1dcf07c07ec4f6ef9abaf7fb883498"
+  sourceFingerprint: "235bc4e1b317820bc0018143262a839614d63981b68a2cd5da37eee1ff3e0f5d"
 };
 
 // src/capabilities.ts

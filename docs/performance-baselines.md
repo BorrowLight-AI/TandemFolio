@@ -2,7 +2,7 @@
 
 ## December 8 source-current verification
 
-All five formats passed with 21 cold starts, 21 opens per fixture size and 21 interactions per format. Visual differences from the pinned images ranged from 0.8% to 2.0% under the 3% ceiling. XLSX bootstrap p95 was 417.7 ms against 500 ms and its total cold start was 742.389 ms against 1,400 ms. Markdown small-file open p95 was 14.2 ms against 20 ms. [Release verification](../release/validation.md) · [Raw measurements](../release/release-evidence.json)
+All five formats passed with 21 cold starts, 21 opens per fixture size and 21 interactions per format. Visual differences from the pinned images ranged from 0.8% to 2.0% under the 3% ceiling. XLSX bootstrap p95 was 421 ms against 500 ms and its total cold start was 758.748 ms against 1,400 ms. Markdown small-file open p95 was 14.7 ms against 20 ms. [Release verification](../release/validation.md) · [Raw measurements](../release/release-evidence.json)
 
 ## Historical R6 measurements (not current release authorization)
 
@@ -23,7 +23,7 @@ Run `npm run measure:assets` after `npm run build`. The command fails when a raw
 | -------- | --------: | ---------: | ---------: |
 | DOCX     |  3,489,898 |  1,008,885 |  3,650,000 |
 | Markdown |  2,749,374 |    991,110 |  2,750,000 |
-| XLSX     |  9,222,190 |  6,839,925 | 10,000,000 |
+| XLSX     |  9,222,358 |  6,840,065 | 10,000,000 |
 | PPTX     |  2,069,243 |  1,513,016 |  4,000,000 |
 | PDF      |  6,519,328 |  3,287,536 |  7,000,000 |
 
@@ -33,7 +33,7 @@ The DOCX ceiling was rebaselined on 2026-09-05 for the audited upstream-native p
 font and dialog port; it keeps about 4% raw headroom without treating capability removal as an
 optimization. XLSX keeps the full permitted pinned community App in one HTML resource. Codex
 rejects MCP App HTML above 10,000,000 UTF-8 Blob bytes, so every Vite module, including the initial
-entry, is gzip/base64 embedded. The entry inflates to 8,106,511 bytes under the unchanged
+entry, is gzip/base64 embedded. The entry inflates to 8,106,561 bytes under the unchanged
 11,000,000-byte gate; the shared Office font fallback, locale, package-I/O, operation-registry, and
 hyphenation modules inflate only on demand. Both
 raw and entry budgets are regression ceilings, not permission to remove renderer capabilities.
