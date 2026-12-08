@@ -3212,9 +3212,10 @@ export function App() {
     }
   }, [editor, openRecent, save, status, exportPdf])
 
-  // In an MCP App iframe, route agent mutations into this exact editor instance.
+  // Start polling after the initial file or blank has become the mounted document.
+  const hasDocument = doc !== null
   useEffect(() => {
-    if (!editor) return
+    if (!editor || !hasDocument) return
     const recovery = async () => {
       return createDocxRecoverySnapshot(fileCtxRef.current.doc?.fileName ?? 'document.docx', () =>
         buildDocBytes(fileCtxRef.current),
@@ -3398,7 +3399,7 @@ export function App() {
         selection: { ...buildDocxSelectionContext(editor) },
       }),
     })
-  }, [editor, loadFile, save, allocateListNumId, continueList, createCustomListDef, restartList])
+  }, [editor, hasDocument, loadFile, save, allocateListNumId, continueList, createCustomListDef, restartList])
 
   // shallow-stable snapshot of every editor read the ribbon displays: caret moves
   // that change none of it keep the reference, so the memoized Ribbon skips

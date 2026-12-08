@@ -121,7 +121,8 @@ first successful lease-bearing `office_editor_poll` remains the connection gate.
 
 When the MCP App handshake completes, every format keeps the ext-apps automatic size lifecycle enabled. The SDK reports the iframe's initial width and content height to the host and continues reporting document/body changes through `ResizeObserver`. The renderer yields the initial animation frame so that size notification is sent before its first `office_editor_poll`; after that poll succeeds, it yields one stable layout frame before making the one-time fullscreen request. The host therefore has a mounted size and an active editor session before changing display mode.
 
-The first poll uses `waitMs: 0`. XLSX first awaits its format-owned cold-start commit Promise and
+The first poll uses `waitMs: 0`. DOCX opens its initial document or creates its blank document before
+attaching the command bridge. A queued file then replaces that initialized document. XLSX first awaits its format-owned cold-start commit Promise and
 attaches the one-shot R6-05 trace described below. After bootstrap, the shared DOCX/Markdown/XLSX/
 PPTX/PDF Host Bridge keeps one `waitMs: 10000` request pending. Broker enqueue
 resolves that waiter immediately;

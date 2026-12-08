@@ -546,3 +546,5 @@ The annotation ribbon and typed PDF operations share calibrated line creation an
 ## December 8 five-format migration-start completion slice
 
 The accepted December 3 snapshot and the five per-format entries are indexed in [the dated review](upstream-review-2026-12-03.md#12-月-8-日按迁移开始快照补齐五格式缺口). The operation registry covers Word comparison options and review-by-index, file-table design and sampled What-If values, native DiagramML editing, current-file Markdown block links and paper themes, and PDF bulk form arrangement, duplication and detection. Each format retains its browser session, existing save pipeline and native history. Multi-document workflows stay on the separate second-phase list.
+
+Word completes its initial document open before polling for Agent commands. A cold-start regression queues a staged file while startup is pending and verifies the mounted text and the first acknowledged revision.

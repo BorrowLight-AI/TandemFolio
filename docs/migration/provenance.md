@@ -798,3 +798,5 @@ Reviewed community tree `genspark-ai/genoffice@91a9ae18403d4763a5da0053018743962
 Markdown palette reference attributions are included in the source of `apps/markdown/src/shared/markdown-theme.ts` and in NOTICE. No vault, desktop transport, external service or product model pipeline is required by these routes.
 
 The local Sheets adapter in `apps/sheets/src/renderer/univer-sync.ts` also synchronizes the initial range read with the lazy interface catalog so the workbook status displays a translated row count. A cold-start regression in `apps/sheets/tests/read-sheet-range-batching.test.ts` covers this host adaptation.
+
+In the retained Docs renderer, the local MCP adapter in `apps/docs/src/renderer/App.tsx` now waits for the initial document before attaching. The queued-load regression in `tests/visual/docx-comparison-rows.spec.ts` exercises the browser host.

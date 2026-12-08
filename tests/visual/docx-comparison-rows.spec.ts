@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { expect, test, type Page } from '@playwright/test'
+import type { DesktopApi } from '../../apps/docs/src/shared/lite-api'
 import { buildBlankDocx, compareDocuments, parseDocx, readSections, saveDocx } from '../../packages/docx-engine/src/index'
 import { buildDocx, IMAGE_PARAGRAPH_XML, spanningQuoteTable, TINY_PNG_BASE64 } from '../../packages/docx-engine/tests/helpers/build-docx'
 
@@ -39,6 +40,48 @@ async function docxSession(page: Page) {
   }
   return { editor, execute, load }
 }
+
+test('Word opens a queued file after its initial document is available', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'desktop', {
+      configurable: true,
+      set(api: DesktopApi) {
+        Object.defineProperty(window, 'desktop', { configurable: true, writable: true, value: api })
+        const initialFile = api.consumePendingOpenDocx.bind(api)
+        api.consumePendingOpenDocx = async () => {
+          document.documentElement.dataset.initialDocx = 'pending'
+          await new Promise<void>((resolve) => {
+            window.addEventListener('release-initial-docx', () => resolve(), { once: true })
+          })
+          return initialFile()
+        }
+      },
+    })
+  })
+  const bytes = await buildDocx({ bodyXml: '<w:p><w:r><w:t>Queued review copy</w:t></w:r></w:p>' })
+  await page.goto('/?format=docx&width=1280&height=900')
+  const frame = page.frameLocator('#editor-frame')
+  await expect(frame.locator('html')).toHaveAttribute('data-initial-docx', 'pending')
+  await page.evaluate(({ base64, size }) => window.__codexVisualHost.enqueueCommand(
+    {
+      commandId: 'load-before-initial-docx',
+      baseRevision: 0,
+      operation: 'docx.document.load_staged',
+      arguments: { blobId: 'queued', name: 'queued.docx', size },
+    },
+    { blobId: 'queued', base64 },
+  ), { base64: Buffer.from(bytes).toString('base64'), size: bytes.length })
+  await frame.locator('html').evaluate(() => new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+  }))
+  expect(await page.evaluate(() => window.__codexVisualHost.polls)).toBe(0)
+
+  await frame.locator('html').evaluate(() => window.dispatchEvent(new Event('release-initial-docx')))
+  await expect.poll(() => page.evaluate(() =>
+    window.__codexVisualHost.acknowledgements.find((ack) => ack.commandId === 'load-before-initial-docx'),
+  )).toMatchObject({ ok: true, revision: 1 })
+  await expect(frame.locator('.ProseMirror').first()).toHaveText('Queued review copy')
+})
 
 test('DOCX inserts a picture from the header menu and from MCP, undoes each change and reopens the Word file', async ({ page }) => {
   const original = await buildDocx({ bodyXml: '<w:p><w:r><w:t>Annual report</w:t></w:r></w:p>' })
