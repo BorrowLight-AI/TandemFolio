@@ -501,6 +501,8 @@ Slides retains canvas editing for translation, vertices, cubic controls and inse
 
 Slides writes native GLB 2.0 objects with related model and preview parts. The canvas handle, 3D Model ribbon and typed get/set rotation operations use the mounted presentation. Returning to an older view restores its stored image and object selection. The engine upgrades an older embedded GLB on its first turn and retains untouched copies. [Supported models and save evidence](upstream-2026-12-pptx.md#原生-3d-模型与视图)
 
+Slides records and plays embedded per-slide narration. The recorder, typed set and clear operations, and native undo share the mounted presentation. Clear keeps timings and ordinary media. Capture uses the browser permission prompt. [Recording, native package and reopening](upstream-2026-12-pptx.md#逐页旁白)
+
 Slides resolves native Excel table columns and local OFFSET, INDEX and INDIRECT chart sources for Edit Data and `pptx.chart.update`. The staged write checks the final target addresses before it enters presentation history. Table definitions and pre-existing chart formulas survive an edit. [Supported references and round trip](upstream-2026-12-pptx.md#内嵌表格与动态图表引用)
 
 Slides inserts and updates native Office Math in a text box, at a text caret, in a table cell or in a direct grouped text member. `pptx.equation.list`, `pptx.equation.insert` and `pptx.equation.update` use the same presentation and undo stack as the Insert ribbon. A PowerPoint-authored fixture exercises compatibility fallback refresh and exact undo to the imported slide. [Scope and verification](upstream-2026-12-pptx.md#原生数学公式)

@@ -244,6 +244,7 @@ export {
 } from './chart'
 export { parseChartExXml } from './chartex'
 export { getSlideNotes, setSlideNotes, notesPathForSlide, unescapeXml } from './notes'
+export { addNarration, clearNarration, getShowPlayback, narrationSpids, setShowNarration, wavDurationMs } from './narration'
 export {
   getSlideComments,
   addSlideComment,
