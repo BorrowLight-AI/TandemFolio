@@ -56,6 +56,12 @@ const SHOW_TOOLS = [
 ] as const
 
 describe('Broker host profile routing', () => {
+  it('declares the Slides clipboard and microphone capabilities to the MCP Apps host', async () => {
+    const client = await connectClient()
+    const result = await client.readResource({ uri: 'ui://tandemfolio/pptx.html' })
+    expect(result.contents[0]?._meta).toMatchObject({ ui: { permissions: { clipboardWrite: {}, microphone: {} } } })
+  })
+
   it('omits Antigravity entrypoints by default (Codex profile) and exposes aux_pane entrypoints under antigravity profile', async () => {
     const codexClient = await connectClient()
     const codexTools = (await codexClient.listTools()).tools

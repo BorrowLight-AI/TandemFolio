@@ -166,13 +166,7 @@ function stagedImageOperation(
   sourceOperation: string,
 ): string {
   const operation =
-    format === 'docx'
-      ? sourceOperation === 'docx.image.replace'
-        ? 'docx.image.replace_staged'
-        : 'docx.image.insert_staged'
-      : format === 'markdown'
-        ? 'markdown.image.insert_staged'
-        : 'xlsx.image.add_staged'
+    format === 'markdown' ? 'markdown.image.insert_staged' : sourceOperation + '_staged'
   return resolveRegisteredOperation(format, operation, 'internal')?.id ?? operation
 }
 
@@ -322,7 +316,13 @@ server.registerResource(
         uri: PPTX_RESOURCE_URI,
         mimeType: RESOURCE_MIME_TYPE,
         text: await editorHtml('pptx'),
-        _meta: { ui: { prefersBorder: false, csp: { connectDomains: [], resourceDomains: [] } } },
+        _meta: {
+          ui: {
+            prefersBorder: false,
+            csp: { connectDomains: [], resourceDomains: [] },
+            permissions: { clipboardWrite: {}, microphone: {} },
+          },
+        },
       },
     ],
   }),
@@ -672,10 +672,10 @@ server.registerTool(
         )
       }
       if (
-        (session.format === 'xlsx' && descriptor.id === 'xlsx.image.add') ||
+        (session.format === 'xlsx' && ['xlsx.image.add', 'xlsx.note.set_picture', 'xlsx.cell.set_picture'].includes(descriptor.id)) ||
         (session.format === 'markdown' && descriptor.id === 'markdown.image.insert') ||
         (session.format === 'docx' &&
-          (descriptor.id === 'docx.image.insert' || descriptor.id === 'docx.image.replace'))
+          ['docx.image.insert', 'docx.image.replace', 'docx.header_footer.insert_image'].includes(descriptor.id))
       ) {
         let blobId: string | undefined
         try {
@@ -692,15 +692,17 @@ server.registerTool(
           if (blobId) localFiles.release(blobId)
         }
       }
-      if (session.format === 'docx' && descriptor.id === 'docx.document.compare') {
+      if (descriptor.id === 'docx.document.compare' || descriptor.id === 'pdf.attachment.add') {
         let blobId: string | undefined
         try {
-          const staged = await localFiles.stage(sessionId, 'docx', args.path as string)
+          const attachment = descriptor.id === 'pdf.attachment.add'
+          const staged = attachment
+            ? await localFiles.stageAttachment(sessionId, args.path as string, documentSaves.maxBytes)
+            : await localFiles.stage(sessionId, 'docx', args.path as string)
           blobId = staged.blobId
           blobId = deferStagedFileRelease(activeTransaction, blobId)
-          const command = enqueue(stagedCompareOperation(), {
-            ...staged,
-          })
+          const { path: _path, ...options } = args
+          const command = enqueue(attachment ? 'pdf.attachment.add_staged' : stagedCompareOperation(), { ...staged, ...options })
           return await waitForExecution(command, descriptor.id)
         } finally {
           if (blobId) localFiles.release(blobId)

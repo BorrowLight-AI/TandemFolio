@@ -1,4 +1,5 @@
-import { readFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { open, readFile } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { SessionError, type LiveSession } from './session-store'
@@ -76,6 +77,22 @@ export class LocalFileStore {
     const data = await readFile(path)
     validateLocalImage(extension, data)
     return this.stageBuffer(sessionId, basename(path), data)
+  }
+
+  async stageAttachment(sessionId: string, path: string, maxBytes: number): Promise<LocalFileDescriptor> {
+    if (!isAbsolute(path)) throw new SessionError('invalid_arguments', 'Local attachment paths must be absolute.')
+    const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
+    try {
+      const source = await file.stat()
+      if (!source.isFile() || source.size > maxBytes) {
+        throw new SessionError('invalid_arguments', 'The attachment must be a regular file within the document save limit.')
+      }
+      const bytes = await file.readFile()
+      if (bytes.length > maxBytes) throw new SessionError('invalid_arguments', 'The attachment exceeds the document save limit.')
+      return this.stageBuffer(sessionId, basename(path), bytes)
+    } finally {
+      await file.close()
+    }
   }
 
   registerAssetRoot(sessionId: string, documentPath: string): string {

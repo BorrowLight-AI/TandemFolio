@@ -279,8 +279,13 @@ function isStagedFileOperation(operation: string): boolean {
     operation.endsWith('.document.load_staged') ||
     operation === 'xlsx.workbook.merge_staged' ||
     operation === 'docx.document.compare_staged' ||
+    operation === 'docx.header_footer.insert_image_staged' ||
     operation === 'pdf.page.insert_staged' ||
+    operation === 'pdf.page.replace_staged' ||
+    operation === 'pdf.attachment.add_staged' ||
     operation === 'xlsx.image.add_staged' ||
+    operation === 'xlsx.note.set_picture_staged' ||
+    operation === 'xlsx.cell.set_picture_staged' ||
     (operation.startsWith('docx.image.') && operation.endsWith('_staged'))
   )
 }
