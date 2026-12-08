@@ -154,8 +154,9 @@ prerelease publication; the workflow never auto-approves a capture.
 
 Locally, `npm run release:distribute` builds after the release gate and then validates
 the gate again before creating archives in a fresh `out/releases/vX.Y.Z-*/` directory.
-Archive creation requires macOS/Linux with `tar` and `zip`; the resulting package installs
-on Windows/macOS. `npm run test:distribution` checks packaging/installer behavior on both
+Creating archives requires macOS or Linux with `tar` and `zip`. The resulting package installs
+on Windows and macOS. On macOS, the packager omits AppleDouble files generated from filesystem
+metadata. `npm run test:distribution` checks packaging and installer behavior on both
 platforms independently of release readiness. It does not authorize publication.
 
 Push a reviewed version commit and matching tag to trigger the workflow; this repository

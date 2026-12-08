@@ -119,6 +119,24 @@ test('native installer check accepts a path containing spaces and rejects corrup
   assert.notEqual(spawnSync(command, args, { encoding: 'utf8' }).status, 0)
 })
 
+test('macOS tar archives contain exactly the staged files', { skip: process.platform !== 'darwin' }, async (t) => {
+  const { temp, bundle } = await fixture(t)
+  const bundleName = 'tandemfolio-1.2.3'
+  execFileSync('xattr', ['-w', 'org.tandemfolio.test', 'build machine', join(bundle, 'NOTICE')])
+  archiveDistribution(temp, bundleName)
+
+  // Apple's tar normally hides AppleDouble entries when it lists an archive.
+  const listing = execFileSync(
+    '/usr/bin/tar',
+    ['--options', 'tar:!mac-ext', '-tzf', join(temp, `${bundleName}.tar.gz`)],
+    { encoding: 'utf8' },
+  )
+  const files = listing.trimEnd().split('\n').filter((name) => !name.endsWith('/'))
+  const checksums = JSON.parse(await readFile(join(bundle, 'checksums.json'), 'utf8'))
+  const expected = [...Object.keys(checksums), 'checksums.json'].map((name) => `${bundleName}/${name}`)
+  assert.deepEqual(files.sort(), expected.sort())
+})
+
 test(
   'ZIP and tar archives preserve hidden manifests, notices, and all checksums',
   { skip: process.platform === 'win32' },

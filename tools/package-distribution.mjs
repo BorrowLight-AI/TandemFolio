@@ -115,6 +115,7 @@ export async function stageDistribution(sourceRoot, bundleRoot, version) {
 export function archiveDistribution(workDir, bundleName) {
   execFileSync('tar', ['-czf', `${bundleName}.tar.gz`, bundleName], {
     cwd: workDir,
+    env: { ...process.env, COPYFILE_DISABLE: '1' },
     stdio: 'inherit',
   })
   execFileSync('zip', ['-q', '-r', `${bundleName}.zip`, bundleName], {
