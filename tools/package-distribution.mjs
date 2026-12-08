@@ -64,7 +64,7 @@ export async function stageDistribution(sourceRoot, bundleRoot, version) {
     private: true,
     type: 'module',
   })
-  for (const path of ['LICENSE', 'NOTICE', 'LICENSE-UNICODE.txt']) {
+  for (const path of ['LICENSE', 'NOTICE', 'LICENSE-UNICODE.txt', 'LICENSE-SPELLING.txt']) {
     await cp(join(sourceRoot, path), join(bundleRoot, path))
     await cp(join(sourceRoot, path), join(pluginRoot, path))
   }

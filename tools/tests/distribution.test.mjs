@@ -43,6 +43,7 @@ async function fixture(t) {
     LICENSE: 'Apache-2.0',
     NOTICE: 'upstream notice',
     'LICENSE-UNICODE.txt': 'Unicode notice',
+    'LICENSE-SPELLING.txt': 'Spelling dictionary notices',
   }
   for (const [path, contents] of Object.entries(files)) {
     await mkdir(dirname(join(source, path)), { recursive: true })

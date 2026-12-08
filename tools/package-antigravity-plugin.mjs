@@ -154,7 +154,7 @@ export async function assembleAntigravityPlugin({
     { recursive: true },
   )
 
-  for (const noticeFile of ['LICENSE', 'NOTICE', 'LICENSE-UNICODE.txt']) {
+  for (const noticeFile of ['LICENSE', 'NOTICE', 'LICENSE-UNICODE.txt', 'LICENSE-SPELLING.txt']) {
     const fromRoot = join(root, noticeFile)
     const fromPlugin = join(sharedPluginRoot, noticeFile)
     if (await exists(fromPlugin)) {

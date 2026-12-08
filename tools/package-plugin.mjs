@@ -252,3 +252,4 @@ await cp(join(root, 'apps/docs/src/renderer/fonts'), pluginFonts, {
 })
 await copyFile(join(root, 'LICENSE'), join(pluginRoot, 'LICENSE'))
 await copyFile(join(root, 'NOTICE'), join(pluginRoot, 'NOTICE'))
+await copyFile(join(root, 'LICENSE-SPELLING.txt'), join(pluginRoot, 'LICENSE-SPELLING.txt'))

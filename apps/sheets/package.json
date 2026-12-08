@@ -13,10 +13,10 @@
   },
   "dependencies": {
     "@fluentui/react-icons": "^2.0.333",
-    "@tandemfolio/host-bridge": "*",
     "@genoffice/docx-engine": "*",
     "@genoffice/i18n": "*",
     "@genoffice/ui": "*",
+    "@tandemfolio/host-bridge": "*",
     "@univerjs/core": "^0.25.1",
     "@univerjs/preset-sheets-conditional-formatting": "^0.25.1",
     "@univerjs/preset-sheets-core": "^0.25.1",
@@ -30,12 +30,15 @@
     "@univerjs/sheets": "^0.25.1",
     "@univerjs/themes": "^0.25.1",
     "jszip": "^3.10.1",
+    "nspell": "2.1.5",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
+    "typo-js": "1.3.1",
     "zod": "^4.3.6"
   },
   "devDependencies": {
     "@types/node": "^24.10.1",
+    "@types/nspell": "2.1.6",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^5.0.4",

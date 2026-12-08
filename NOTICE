@@ -31,6 +31,9 @@ Copyright © 1991-2026 Unicode, Inc. This data is distributed under Unicode
 License v3. The complete copyright and permission notice is reproduced in
 LICENSE-UNICODE.txt.
 
+The XLSX editor uses nspell and is-buffer with the SCOWL en_US dictionary distributed in Typo.js.
+LICENSE-SPELLING.txt contains their copyright and distribution notices.
+
 Markdown paper palettes adapted from the GenOffice community source. Reference palettes:
 Notion Light and Dark — adrian-fuertes/typora-notion-theme (MIT).
 Drake Dark — liangjingkanji/DrakeTyporaTheme (MIT).
