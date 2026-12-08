@@ -1,6 +1,8 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import { createHash, randomUUID } from 'node:crypto'
 import {
   access,
+  link,
   mkdir,
   open,
   readdir,
@@ -431,9 +433,23 @@ export class DocumentSaveStore {
         await rename(companion.temporaryPath, companion.targetPath)
         createdCompanions.push(companion.targetPath)
       }
-      await rename(upload.temporaryPath, upload.targetPath)
       const bound = upload.mode !== 'export-copy'
-      if (bound) await this.bind(upload.sessionId, upload.format, upload.targetPath)
+      if (bound) {
+        await rename(upload.temporaryPath, upload.targetPath)
+        await this.bind(upload.sessionId, upload.format, upload.targetPath)
+      } else {
+        // A different application can create this name after begin() chooses it.
+        // Publish the fully written copy atomically, without replacing that file.
+        try {
+          await link(upload.temporaryPath, upload.targetPath)
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+            throw new SessionError('revision_conflict', 'The export destination is already in use.')
+          }
+          throw error
+        }
+        await rm(upload.temporaryPath)
+      }
       if (bound && upload.format === 'markdown') {
         const owned =
           upload.mode === 'save-as'

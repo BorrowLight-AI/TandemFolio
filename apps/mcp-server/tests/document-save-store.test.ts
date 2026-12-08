@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { createHash } from 'node:crypto'
@@ -133,6 +134,39 @@ describe('DocumentSaveStore', () => {
     })
     expect(reboundPath).toBe(copyPath)
     await expect(readFile(copyPath, 'utf8')).resolves.toBe('# updated copy')
+  })
+
+  it('preserves a file created at a redline destination while the independent copy is uploading', async () => {
+    const root = await temporaryDirectory('tandemfolio-redline-race-')
+    const store = new DocumentSaveStore(join(root, 'outputs'), join(root, 'bindings'))
+    const source = join(root, 'original.docx')
+    await writeFile(source, 'original')
+    await store.bind('compare', 'docx', source)
+    const bytes = Buffer.from('comparison')
+    const begun = await store.begin(
+      'compare',
+      'docx',
+      'original-redline.docx',
+      bytes.length,
+      'export-copy',
+    )
+    await store.write('compare', begun.uploadId, 0, bytes.toString('base64'))
+    await writeFile(begun.path, 'separately saved revision')
+    await expect(store.commit('compare', begun.uploadId)).rejects.toMatchObject({
+      code: 'revision_conflict',
+    })
+    await expect(readFile(begun.path, 'utf8')).resolves.toBe('separately saved revision')
+    await expect(store.boundPath('compare', 'docx')).resolves.toBe(source)
+    await expect(readFile(source, 'utf8')).resolves.toBe('original')
+    const retry = await upload(store, {
+      sessionId: 'compare',
+      format: 'docx',
+      fileName: 'original-redline.docx',
+      data: bytes,
+      mode: 'export-copy',
+    })
+    expect(retry).not.toBe(begun.path)
+    await expect(readFile(retry)).resolves.toEqual(bytes)
   })
 
   it('exports a copy without changing the opened document binding', async () => {
