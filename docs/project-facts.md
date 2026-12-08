@@ -7,13 +7,10 @@ This page is the public factual reference for TandemFolio's status, source prove
 - **Product:** TandemFolio
 - **Form:** a local-first MCP Apps plugin with persistent visual editors and a local MCP server
 - **Formats:** DOCX, XLSX, PPTX, PDF, and Markdown
-- **Status:** pre-release beta candidate. The 2026-10-24 source-current five-format evidence is approved and the generated projection is `ready: true`; native release CI and public publication remain pending.
+- **Status:** `0.1.0-beta.6` release candidate for the five-format migration from the December 3 snapshot. [Release verification](../release/validation.md)
 - **Distribution license:** [Apache License 2.0](../LICENSE)
 
-The [2026-09-03 full capture](../release/validation.md) now supplies the previously
-missing evidence and visual provenance. The 2026-09-04 approved recapture passes:
-XLSX bootstrap p95 is 432.5 ms against 500 ms and Markdown small-file open p95 is
-14.3 ms against 20 ms. That historical capture does not authorize packaging after the 2026-09-06 source changes.
+Release evidence is bound to a source fingerprint. The tag workflow verifies the packaged servers on Windows and macOS before publishing a prerelease. [Distribution workflow](distribution.md)
 
 ## Source provenance
 
@@ -41,7 +38,7 @@ When distributing or changing upstream-derived code, TandemFolio follows these r
 1. **Keep original copyright notices.** Do not remove or obscure a copyright header, attribution, or required notice from copied or modified source.
 2. **Distribute the Apache-2.0 license.** The repository's [LICENSE](../LICENSE) is included with the source and copied into the packaged plugin at `plugins/tandemfolio/LICENSE`.
 3. **Make modifications prominent.** Every newly modified upstream-derived file must carry a clear `Modified by TandemFolio contributors` notice in the file itself, or be named in a file-specific entry in [NOTICE](../NOTICE). Update the file-level provenance record in the same change.
-4. **Keep distribution notices intact.** [NOTICE](../NOTICE) and the plugin's `NOTICE` accompany distributed code. The root notice points to the file-level modification record; bundled third-party font and Unicode notices remain separately documented.
+4. **Keep distribution notices intact.** [NOTICE](../NOTICE) and the plugin's `NOTICE` accompany distributed code. The root notice points to the file-level modification record; bundled fonts, Unicode data and the offline spelling dictionary carry their distribution notices. [Spelling notices](../LICENSE-SPELLING.txt)
 
 These practices are mandatory contribution requirements, not marketing claims. The exact Apache-2.0 terms in [LICENSE](../LICENSE) control if this summary and the license text differ.
 

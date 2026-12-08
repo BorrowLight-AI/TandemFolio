@@ -1,16 +1,8 @@
 # Performance and visual baselines
 
-## Current verification (2026-09-08)
+## December 8 source-current verification
 
-The [source-current verification record](../release/validation.md) and
-`release/release-evidence.json` contain the new complete five-format 21/21/21 capture.
-Visual differences are 0.1–1.2% under the unchanged 3% limit.
-The source-current approved capture passes every fixed gate. XLSX bootstrap p95 is
-**450.9 ms < 500 ms**, total XLSX cold start is **799.187 ms < 1,400 ms**, and
-Markdown small-file open p95 is **13.3 ms < 20 ms**. The generated readiness
-projection is true for all five formats; Windows/macOS release CI remains pending.
-The reference PNGs and visual manifest are included in the checkout; no baseline
-images were refreshed.
+All five formats passed with 21 cold starts, 21 opens per fixture size and 21 interactions per format. Visual differences from the pinned images ranged from 0.8% to 2.0% under the 3% ceiling. XLSX bootstrap p95 was 433.8 ms against 500 ms and its total cold start was 776.382 ms against 1,400 ms. Markdown small-file open p95 was 14.5 ms against 20 ms. [Release verification](../release/validation.md) · [Raw measurements](../release/release-evidence.json)
 
 ## Historical R6 measurements (not current release authorization)
 
@@ -29,22 +21,19 @@ Run `npm run measure:assets` after `npm run build`. The command fails when a raw
 
 | Format   |  Raw bytes | Gzip bytes | Raw budget |
 | -------- | --------: | ---------: | ---------: |
-| DOCX     |  3,519,897 |    990,721 |  3,650,000 |
-| Markdown |  2,573,562 |    936,420 |  2,750,000 |
-| XLSX     |  8,734,947 |  6,475,283 | 10,000,000 |
-| PPTX     |  3,891,323 |  1,146,141 |  4,000,000 |
-| PDF      |  6,722,930 |  3,396,388 |  7,000,000 |
+| DOCX     |  3,489,898 |  1,008,885 |  3,650,000 |
+| Markdown |  2,749,374 |    991,110 |  2,750,000 |
+| XLSX     |  9,222,190 |  6,839,925 | 10,000,000 |
+| PPTX     |  2,069,243 |  1,513,016 |  4,000,000 |
+| PDF      |  6,519,328 |  3,287,536 |  7,000,000 |
 
-The plugin is about 55 MB on disk because allowlisted document/PDF edit fonts remain external lazy
-assets (about 20 MB) rather than entering the initial renderer HTML. The bundled MCP server is
-1,907,305 bytes raw. Markdown embeds its KaTeX WOFF2 fonts so formulas remain correct inside the
-self-contained MCP resource.
+The packaged Codex plugin occupies about 46 MiB on disk, including 21 MiB of document and PDF edit fonts loaded on demand. Markdown embeds its KaTeX WOFF2 fonts in the self-contained editor resource.
 
 The DOCX ceiling was rebaselined on 2026-09-05 for the audited upstream-native pagination, layout,
 font and dialog port; it keeps about 4% raw headroom without treating capability removal as an
 optimization. XLSX keeps the full permitted pinned community App in one HTML resource. Codex
 rejects MCP App HTML above 10,000,000 UTF-8 Blob bytes, so every Vite module, including the initial
-entry, is gzip/base64 embedded. The entry inflates to 7,860,540 bytes under the unchanged
+entry, is gzip/base64 embedded. The entry inflates to 8,106,511 bytes under the unchanged
 11,000,000-byte gate; the shared Office font fallback, locale, package-I/O, operation-registry, and
 hyphenation modules inflate only on demand. Both
 raw and entry budgets are regression ceilings, not permission to remove renderer capabilities.

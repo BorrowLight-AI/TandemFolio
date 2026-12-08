@@ -163,6 +163,6 @@ does not push or create tags as part of the build. To rerun manually, select the
 in the workflow's **Run workflow** ref selector. A branch run skips publication. Existing
 release assets are not overwritten by a rerun. Review a failed/partial release before retrying.
 
-当前版本仍需按仓库规范补齐并审核发布证据。配置流水线不代表已有可下载的正式版本。
-发布前同步版本号并提交，推送匹配的 `vX.Y.Z` 标签即可触发；预发布版本同样必须通过门禁。
+本地候选包使用分发清单中的版本号。每次发布都需要与当前源码一致的批准记录，详情见[发布验证](../release/validation.md)。
+提交待发布的版本并推送匹配的 `vX.Y.Z` 标签后，流水线会验证 Windows 和 macOS 安装包。两个平台都通过后才会创建 GitHub Release。
 README 使用固定的 Releases 页面地址，后续版本无需逐次修改下载链接。

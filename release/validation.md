@@ -1,6 +1,28 @@
-# Release evidence verification — 2026-12-02
+# Release evidence verification
 
-## v0.1.0-beta.5
+## December 8 migration-start feature batch, v0.1.0-beta.6
+
+The source-current capture ran at `2026-12-08T03:18:05.114Z` against fingerprint `fd0e197b51923af1fc43e89f12ad4954e42b52a84b3fc8a0e4034945e32cc55a`. Both `approved` and `ready` are true. The gate independently recomputed the fingerprint. Each format supplied 21 cold mounts, 21 opens for each of the three fixture sizes and 21 interactions. The previous `v0.1.0-beta.5` tag resolves to `c6a58331`, so the root, lockfile, Codex manifest and Antigravity manifest use `0.1.0-beta.6` for this candidate.
+
+| Format | Cold start p95 (ms) | Open small / medium / large p95 (ms) | Interaction p95 (ms) | Split-view difference |
+| --- | ---: | ---: | ---: | ---: |
+| DOCX | 324.545 | 78.5 / 145.6 / 332.5 | 5.4 | 0.8% |
+| Markdown | 274.893 | 14.5 / 74.7 / 487.3 | 3.6 | 1.1% |
+| XLSX | 776.382 | 55.9 / 101.3 / 201.6 | 39.5 | 1.3% |
+| PPTX | 301.56 | 106.8 / 131.4 / 222.3 | 23.2 | 2.0% |
+| PDF | 420.806 | 22.4 / 23.1 / 76 | 33 | 1.5% |
+
+During verification before the version bump, one seven-sample run of the same editor code exceeded the fixed 20 ms Markdown small-file open budget (median 13.4 ms, p95 21.9 ms). The 21-sample run for beta.6 measured a median of 13.7 ms, p95 of 14.5 ms and maximum of 20 ms. The packaged Markdown resource uses 2,749,374 of the allowed 2,750,000 bytes. XLSX bootstrap p95 was 433.8 ms against 500 ms. [Raw measurements](release-evidence.json)
+
+Verification covers native Word review copies, Excel table design and What-If samples, PowerPoint DiagramML, Markdown block references and paper palettes, and PDF AcroForm batches. Full per-format behavior and exclusions are in the [December migration record](../docs/migration/upstream-review-2026-12-03.md#12-月-8-日按迁移开始快照补齐五格式缺口).
+
+`npm run check` passed the pinned-source check, operation manifest, types, 5,743 workspace tests, evidence gate, five resource budgets, stdio MCP smoke and production licenses. The standalone DOCX and PPTX engines and PPTX renderer added 2,409 passing tests. One DOCX round-trip test requires a private sample absent from this checkout. Eight distribution tests and both Antigravity strict-CSP checks passed, including mounting the five packaged editors.
+
+All **277 packaged Chromium scenarios passed** in 22.3 minutes on a fresh host, with one worker and zero retries. The run covered native save paths across broker restarts, independent DOCX review copies, editable PowerPoint chart workbooks, Excel PivotCharts with slicer and timeline connections, and all five migration-start feature scenarios. Earlier attempts encountered an orphaned test host and macOS idle sleep. The final run held a sleep assertion for the duration of the test process and used the existing assertions, timeouts and screenshot baselines.
+
+The macOS archive checks extracted both formats into paths containing spaces, verified all 118 manifest entries and exercised the check-only installer for both targets. Each extracted host exposed 26 MCP tools and returned `ready: true` along with the expected migrated operation for each format. The ZIP SHA-256 is `8974ee8686a41f33180da06d537146f12a5699bf94be72dc1b552961b1d13197`. The tar.gz SHA-256 is `255a709dd870f01d8a2cb5d3151300febd73fe754bc622af2c27955d213bc7f4`. The GitHub tag workflow performs the Windows and macOS release jobs before publication. [Distribution workflow](../docs/distribution.md)
+
+## December 2 evidence for v0.1.0-beta.5
 
 The five-format formal capture completed at `2026-12-02T08:46:39.038Z` with
 `approved: true` and `ready: true`. Its source fingerprint is
@@ -63,7 +85,7 @@ pass; the formal source-current gate and final archive verification pass again.
 
 ## Historical 2026-10-24 verification
 
-## Current status: PPTX repair evidence approved
+### October 24 PPTX repair approval
 
 The source-current five-format capture for the PPTX image/spacing repair is approved. The
 unchanged release gate passes and generates `ready: true`. Every format has seven cold starts,
@@ -371,7 +393,7 @@ matches the canonical capture; rebuilding did not invalidate the evidence.
   actual 7/7/21 measurement counts were independently checked after capture.
 - `release:gate` exits 0 with `ready: true` and writes an all-format true projection.
 
-## Remaining release work
+### Remaining work at the beta.2 verification date
 
 Keep the release source frozen and ensure the final build retains fingerprint
 `8582379c493ae56e2b36483d16f058cec3b140b8d4abc4a4b7e59076bbc87ec7`.

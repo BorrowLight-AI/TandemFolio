@@ -409,11 +409,11 @@ var require_codegen = __commonJS({
         const rhs = this.rhs === void 0 ? "" : ` = ${this.rhs}`;
         return `${varKind} ${this.name}${rhs};` + _n;
       }
-      optimizeNames(names, constants) {
+      optimizeNames(names, constants2) {
         if (!names[this.name.str])
           return;
         if (this.rhs)
-          this.rhs = optimizeExpr(this.rhs, names, constants);
+          this.rhs = optimizeExpr(this.rhs, names, constants2);
         return this;
       }
       get names() {
@@ -430,10 +430,10 @@ var require_codegen = __commonJS({
       render({ _n }) {
         return `${this.lhs} = ${this.rhs};` + _n;
       }
-      optimizeNames(names, constants) {
+      optimizeNames(names, constants2) {
         if (this.lhs instanceof code_1.Name && !names[this.lhs.str] && !this.sideEffects)
           return;
-        this.rhs = optimizeExpr(this.rhs, names, constants);
+        this.rhs = optimizeExpr(this.rhs, names, constants2);
         return this;
       }
       get names() {
@@ -494,8 +494,8 @@ var require_codegen = __commonJS({
       optimizeNodes() {
         return `${this.code}` ? this : void 0;
       }
-      optimizeNames(names, constants) {
-        this.code = optimizeExpr(this.code, names, constants);
+      optimizeNames(names, constants2) {
+        this.code = optimizeExpr(this.code, names, constants2);
         return this;
       }
       get names() {
@@ -524,12 +524,12 @@ var require_codegen = __commonJS({
         }
         return nodes.length > 0 ? this : void 0;
       }
-      optimizeNames(names, constants) {
+      optimizeNames(names, constants2) {
         const { nodes } = this;
         let i = nodes.length;
         while (i--) {
           const n = nodes[i];
-          if (n.optimizeNames(names, constants))
+          if (n.optimizeNames(names, constants2))
             continue;
           subtractNames(names, n.names);
           nodes.splice(i, 1);
@@ -582,12 +582,12 @@ var require_codegen = __commonJS({
           return void 0;
         return this;
       }
-      optimizeNames(names, constants) {
+      optimizeNames(names, constants2) {
         var _a3;
-        this.else = (_a3 = this.else) === null || _a3 === void 0 ? void 0 : _a3.optimizeNames(names, constants);
-        if (!(super.optimizeNames(names, constants) || this.else))
+        this.else = (_a3 = this.else) === null || _a3 === void 0 ? void 0 : _a3.optimizeNames(names, constants2);
+        if (!(super.optimizeNames(names, constants2) || this.else))
           return;
-        this.condition = optimizeExpr(this.condition, names, constants);
+        this.condition = optimizeExpr(this.condition, names, constants2);
         return this;
       }
       get names() {
@@ -610,10 +610,10 @@ var require_codegen = __commonJS({
       render(opts) {
         return `for(${this.iteration})` + super.render(opts);
       }
-      optimizeNames(names, constants) {
-        if (!super.optimizeNames(names, constants))
+      optimizeNames(names, constants2) {
+        if (!super.optimizeNames(names, constants2))
           return;
-        this.iteration = optimizeExpr(this.iteration, names, constants);
+        this.iteration = optimizeExpr(this.iteration, names, constants2);
         return this;
       }
       get names() {
@@ -649,10 +649,10 @@ var require_codegen = __commonJS({
       render(opts) {
         return `for(${this.varKind} ${this.name} ${this.loop} ${this.iterable})` + super.render(opts);
       }
-      optimizeNames(names, constants) {
-        if (!super.optimizeNames(names, constants))
+      optimizeNames(names, constants2) {
+        if (!super.optimizeNames(names, constants2))
           return;
-        this.iterable = optimizeExpr(this.iterable, names, constants);
+        this.iterable = optimizeExpr(this.iterable, names, constants2);
         return this;
       }
       get names() {
@@ -694,11 +694,11 @@ var require_codegen = __commonJS({
         (_b = this.finally) === null || _b === void 0 ? void 0 : _b.optimizeNodes();
         return this;
       }
-      optimizeNames(names, constants) {
+      optimizeNames(names, constants2) {
         var _a3, _b;
-        super.optimizeNames(names, constants);
-        (_a3 = this.catch) === null || _a3 === void 0 ? void 0 : _a3.optimizeNames(names, constants);
-        (_b = this.finally) === null || _b === void 0 ? void 0 : _b.optimizeNames(names, constants);
+        super.optimizeNames(names, constants2);
+        (_a3 = this.catch) === null || _a3 === void 0 ? void 0 : _a3.optimizeNames(names, constants2);
+        (_b = this.finally) === null || _b === void 0 ? void 0 : _b.optimizeNames(names, constants2);
         return this;
       }
       get names() {
@@ -999,7 +999,7 @@ var require_codegen = __commonJS({
     function addExprNames(names, from) {
       return from instanceof code_1._CodeOrName ? addNames(names, from.names) : names;
     }
-    function optimizeExpr(expr, names, constants) {
+    function optimizeExpr(expr, names, constants2) {
       if (expr instanceof code_1.Name)
         return replaceName(expr);
       if (!canOptimize(expr))
@@ -1014,14 +1014,14 @@ var require_codegen = __commonJS({
         return items;
       }, []));
       function replaceName(n) {
-        const c = constants[n.str];
+        const c = constants2[n.str];
         if (c === void 0 || names[n.str] !== 1)
           return n;
         delete names[n.str];
         return c;
       }
       function canOptimize(e) {
-        return e instanceof code_1._Code && e._items.some((c) => c instanceof code_1.Name && names[c.str] === 1 && constants[c.str] !== void 0);
+        return e instanceof code_1._Code && e._items.some((c) => c instanceof code_1.Name && names[c.str] === 1 && constants2[c.str] !== void 0);
       }
     }
     function subtractNames(names, from) {
@@ -36827,7 +36827,8 @@ function validateJsonSchemaValue(schema, value, path = "$") {
 var OPERATION_MANIFEST_SCHEMA_VERSION = 1;
 
 // src/local-file-store.ts
-import { readFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open as open2, readFile } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, resolve } from "node:path";
 import { randomUUID as randomUUID2 } from "node:crypto";
 
@@ -37231,6 +37232,21 @@ var LocalFileStore = class {
     validateLocalImage(extension, data);
     return this.stageBuffer(sessionId, basename(path), data);
   }
+  async stageAttachment(sessionId, path, maxBytes) {
+    if (!isAbsolute(path)) throw new SessionError("invalid_arguments", "Local attachment paths must be absolute.");
+    const file2 = await open2(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      const source = await file2.stat();
+      if (!source.isFile() || source.size > maxBytes) {
+        throw new SessionError("invalid_arguments", "The attachment must be a regular file within the document save limit.");
+      }
+      const bytes = await file2.readFile();
+      if (bytes.length > maxBytes) throw new SessionError("invalid_arguments", "The attachment exceeds the document save limit.");
+      return this.stageBuffer(sessionId, basename(path), bytes);
+    } finally {
+      await file2.close();
+    }
+  }
   registerAssetRoot(sessionId, documentPath) {
     if (!isAbsolute(documentPath)) {
       throw new SessionError("invalid_arguments", "Local file paths must be absolute.");
@@ -37411,8 +37427,9 @@ var FontAssetStore = class {
 import { createHash, randomUUID as randomUUID3 } from "node:crypto";
 import {
   access,
+  link,
   mkdir,
-  open as open2,
+  open as open3,
   readdir,
   readFile as readFile3,
   rename,
@@ -37589,7 +37606,7 @@ var DocumentSaveStore = class {
       `.${basename2(targetPath)}.${randomUUID3()}.save.tmp`
     );
     await mkdir(dirname2(targetPath), { recursive: true });
-    const handle = await open2(temporaryPath, "wx");
+    const handle = await open3(temporaryPath, "wx");
     const companions = /* @__PURE__ */ new Map();
     try {
       if (await pathExists(targetPath)) {
@@ -37603,7 +37620,7 @@ var DocumentSaveStore = class {
         const companionTargetPath = join(dirname2(targetPath), ...companion.relativePath.split("/"));
         const companionTemporaryPath = `${companionTargetPath}.${randomUUID3()}.save.tmp`;
         await mkdir(dirname2(companionTargetPath), { recursive: true });
-        const companionHandle = await open2(companionTemporaryPath, "wx");
+        const companionHandle = await open3(companionTemporaryPath, "wx");
         companions.set(companion.relativePath, {
           ...companion,
           targetPath: companionTargetPath,
@@ -37733,9 +37750,21 @@ var DocumentSaveStore = class {
         await rename(companion.temporaryPath, companion.targetPath);
         createdCompanions.push(companion.targetPath);
       }
-      await rename(upload.temporaryPath, upload.targetPath);
       const bound = upload.mode !== "export-copy";
-      if (bound) await this.bind(upload.sessionId, upload.format, upload.targetPath);
+      if (bound) {
+        await rename(upload.temporaryPath, upload.targetPath);
+        await this.bind(upload.sessionId, upload.format, upload.targetPath);
+      } else {
+        try {
+          await link(upload.temporaryPath, upload.targetPath);
+        } catch (error62) {
+          if (error62.code === "EEXIST") {
+            throw new SessionError("revision_conflict", "The export destination is already in use.");
+          }
+          throw error62;
+        }
+        await rm(upload.temporaryPath);
+      }
       if (bound && upload.format === "markdown") {
         const owned = upload.mode === "save-as" ? /* @__PURE__ */ new Set() : new Set(this.#ownedCompanions.get(upload.sessionId) ?? []);
         for (const companion of upload.companions.values()) owned.add(companion.targetPath);
@@ -39198,7 +39227,8 @@ var operation_manifest_default = {
         "document"
       ],
       effects: [
-        "view"
+        "view",
+        "persistence"
       ],
       family: "document",
       format: "docx",
@@ -39206,6 +39236,50 @@ var operation_manifest_default = {
       inputSchema: {
         additionalProperties: false,
         properties: {
+          compareComments: {
+            description: "Include document comments and their ranges (default true).",
+            type: "boolean"
+          },
+          compareFields: {
+            description: "Compare field instructions and cached results (default true).",
+            type: "boolean"
+          },
+          compareNotes: {
+            description: "Include footnote and endnote text (default true).",
+            type: "boolean"
+          },
+          compareTextBoxes: {
+            description: "Compare anchored text box contents (default true).",
+            type: "boolean"
+          },
+          detectMoves: {
+            description: "Group matching moved text in the body (default true).",
+            type: "boolean"
+          },
+          exportRedline: {
+            description: "Write an independent tracked-changes DOCX copy.",
+            type: "boolean"
+          },
+          granularity: {
+            description: "Level of detail for text revisions (default word).",
+            enum: [
+              "word",
+              "char"
+            ],
+            type: "string"
+          },
+          ignore: {
+            description: "Text differences to ignore in the preview and the exported copy.",
+            items: {
+              enum: [
+                "case",
+                "whitespace"
+              ],
+              type: "string"
+            },
+            maxItems: 2,
+            type: "array"
+          },
           path: {
             maxLength: 1024,
             minLength: 1,
@@ -39234,8 +39308,16 @@ var operation_manifest_default = {
           identical: {
             type: "boolean"
           },
+          moved: {
+            minimum: 0,
+            type: "integer"
+          },
           otherName: {
             maxLength: 255,
+            minLength: 1,
+            type: "string"
+          },
+          redlinePath: {
             minLength: 1,
             type: "string"
           },
@@ -39258,8 +39340,8 @@ var operation_manifest_default = {
         ],
         type: "object"
       },
-      risk: "low",
-      summary: "Compare the mounted DOCX with one bounded local DOCX path.",
+      risk: "medium",
+      summary: "Compare the mounted original with a revised DOCX, optionally exporting an independent redline.",
       undoable: false,
       visibility: "agent"
     },
@@ -39270,7 +39352,8 @@ var operation_manifest_default = {
         "document"
       ],
       effects: [
-        "view"
+        "view",
+        "persistence"
       ],
       family: "document",
       format: "docx",
@@ -39283,12 +39366,55 @@ var operation_manifest_default = {
             minLength: 1,
             type: "string"
           },
+          compareComments: {
+            description: "Include document comments and their ranges (default true).",
+            type: "boolean"
+          },
+          compareFields: {
+            description: "Compare field instructions and cached results (default true).",
+            type: "boolean"
+          },
+          compareNotes: {
+            description: "Include footnote and endnote text (default true).",
+            type: "boolean"
+          },
+          compareTextBoxes: {
+            description: "Compare anchored text box contents (default true).",
+            type: "boolean"
+          },
           data: {
             additionalProperties: false,
             description: "Hydrated ArrayBuffer supplied by the live-session host bridge.",
             properties: {},
             required: [],
             type: "object"
+          },
+          detectMoves: {
+            description: "Group matching moved text in the body (default true).",
+            type: "boolean"
+          },
+          exportRedline: {
+            type: "boolean"
+          },
+          granularity: {
+            description: "Level of detail for text revisions (default word).",
+            enum: [
+              "word",
+              "char"
+            ],
+            type: "string"
+          },
+          ignore: {
+            description: "Text differences to ignore in the preview and the exported copy.",
+            items: {
+              enum: [
+                "case",
+                "whitespace"
+              ],
+              type: "string"
+            },
+            maxItems: 2,
+            type: "array"
           },
           name: {
             maxLength: 255,
@@ -39326,8 +39452,16 @@ var operation_manifest_default = {
           identical: {
             type: "boolean"
           },
+          moved: {
+            minimum: 0,
+            type: "integer"
+          },
           otherName: {
             maxLength: 255,
+            minLength: 1,
+            type: "string"
+          },
+          redlinePath: {
             minLength: 1,
             type: "string"
           },
@@ -39350,7 +39484,7 @@ var operation_manifest_default = {
         ],
         type: "object"
       },
-      risk: "low",
+      risk: "medium",
       summary: "Compare hydrated staged DOCX bytes with the mounted document.",
       undoable: false,
       visibility: "internal"
@@ -40266,6 +40400,280 @@ var operation_manifest_default = {
       summary: "Update bounded exact DOCX generic-field caches in one transaction.",
       undoable: true,
       visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "header_footer",
+      format: "docx",
+      id: "docx.header_footer.insert_image",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          alignment: {
+            enum: [
+              "left",
+              "center",
+              "right"
+            ],
+            type: "string"
+          },
+          heightPx: {
+            maximum: 4096,
+            minimum: 1,
+            type: "integer"
+          },
+          kind: {
+            enum: [
+              "header",
+              "footer"
+            ],
+            type: "string"
+          },
+          path: {
+            maxLength: 1024,
+            type: "string"
+          },
+          sectionIndex: {
+            minimum: 0,
+            type: "integer"
+          },
+          variant: {
+            enum: [
+              "default",
+              "first",
+              "even"
+            ],
+            type: "string"
+          },
+          widthPx: {
+            maximum: 4096,
+            minimum: 1,
+            type: "integer"
+          }
+        },
+        required: [
+          "sectionIndex",
+          "kind",
+          "variant",
+          "widthPx",
+          "heightPx",
+          "alignment",
+          "path"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          alignment: {
+            enum: [
+              "left",
+              "center",
+              "right"
+            ],
+            type: "string"
+          },
+          changed: {
+            type: "boolean"
+          },
+          heightPx: {
+            maximum: 4096,
+            minimum: 1,
+            type: "integer"
+          },
+          kind: {
+            enum: [
+              "header",
+              "footer"
+            ],
+            type: "string"
+          },
+          sectionIndex: {
+            minimum: 0,
+            type: "integer"
+          },
+          variant: {
+            enum: [
+              "default",
+              "first",
+              "even"
+            ],
+            type: "string"
+          },
+          widthPx: {
+            maximum: 4096,
+            minimum: 1,
+            type: "integer"
+          }
+        },
+        required: [
+          "sectionIndex",
+          "kind",
+          "variant",
+          "widthPx",
+          "heightPx",
+          "alignment",
+          "changed"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Add a local inline picture before the existing content of a section header or footer.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "header_footer",
+      format: "docx",
+      id: "docx.header_footer.insert_image_staged",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          alignment: {
+            enum: [
+              "left",
+              "center",
+              "right"
+            ],
+            type: "string"
+          },
+          blobId: {
+            type: "string"
+          },
+          data: {
+            additionalProperties: false,
+            properties: {},
+            required: [],
+            type: "object"
+          },
+          heightPx: {
+            maximum: 4096,
+            minimum: 1,
+            type: "integer"
+          },
+          kind: {
+            enum: [
+              "header",
+              "footer"
+            ],
+            type: "string"
+          },
+          name: {
+            type: "string"
+          },
+          sectionIndex: {
+            minimum: 0,
+            type: "integer"
+          },
+          size: {
+            maximum: 20971520,
+            minimum: 1,
+            type: "integer"
+          },
+          variant: {
+            enum: [
+              "default",
+              "first",
+              "even"
+            ],
+            type: "string"
+          },
+          widthPx: {
+            maximum: 4096,
+            minimum: 1,
+            type: "integer"
+          }
+        },
+        required: [
+          "sectionIndex",
+          "kind",
+          "variant",
+          "widthPx",
+          "heightPx",
+          "alignment",
+          "blobId",
+          "name",
+          "size",
+          "data"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          alignment: {
+            enum: [
+              "left",
+              "center",
+              "right"
+            ],
+            type: "string"
+          },
+          changed: {
+            type: "boolean"
+          },
+          heightPx: {
+            maximum: 4096,
+            minimum: 1,
+            type: "integer"
+          },
+          kind: {
+            enum: [
+              "header",
+              "footer"
+            ],
+            type: "string"
+          },
+          sectionIndex: {
+            minimum: 0,
+            type: "integer"
+          },
+          variant: {
+            enum: [
+              "default",
+              "first",
+              "even"
+            ],
+            type: "string"
+          },
+          widthPx: {
+            maximum: 4096,
+            minimum: 1,
+            type: "integer"
+          }
+        },
+        required: [
+          "sectionIndex",
+          "kind",
+          "variant",
+          "widthPx",
+          "heightPx",
+          "alignment",
+          "changed"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Add hydrated image bytes to the selected section header or footer.",
+      undoable: true,
+      visibility: "internal"
     },
     {
       atomic: true,
@@ -43821,6 +44229,7 @@ var operation_manifest_default = {
                 "indentLeft",
                 "indentRight",
                 "indentFirstLine",
+                "indentFirstLineChars",
                 "spaceBefore",
                 "spaceAfter",
                 "pageBreakBefore",
@@ -43860,6 +44269,15 @@ var operation_manifest_default = {
                 minimum: -31680,
                 type: [
                   "number",
+                  "null"
+                ]
+              },
+              indentFirstLineChars: {
+                description: "First-line indent in hundredths of a character (200 = 2 characters).",
+                maximum: 1e4,
+                minimum: 0,
+                type: [
+                  "integer",
                   "null"
                 ]
               },
@@ -44084,10 +44502,16 @@ var operation_manifest_default = {
             ],
             type: "string"
           },
+          index: {
+            description: "Zero-based index from docx.revision.list, required for index scope.",
+            minimum: 0,
+            type: "integer"
+          },
           scope: {
             enum: [
               "current",
-              "all"
+              "all",
+              "index"
             ],
             type: "string"
           }
@@ -44128,7 +44552,8 @@ var operation_manifest_default = {
           scope: {
             enum: [
               "current",
-              "all"
+              "all",
+              "index"
             ],
             type: "string"
           },
@@ -44147,8 +44572,85 @@ var operation_manifest_default = {
         type: "object"
       },
       risk: "medium",
-      summary: "Accept or reject the current or all DOCX revisions in one bounded operation.",
+      summary: "Accept or reject one listed change, the current change, or all changes in one undo step.",
       undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [],
+      family: "revision",
+      format: "docx",
+      id: "docx.revision.list",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          limit: {
+            maximum: 200,
+            minimum: 1,
+            type: "integer"
+          },
+          offset: {
+            minimum: 0,
+            type: "integer"
+          }
+        },
+        required: [],
+        type: "object"
+      },
+      mutates: false,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          revisions: {
+            items: {
+              additionalProperties: false,
+              properties: {
+                author: {
+                  type: "string"
+                },
+                date: {
+                  type: "string"
+                },
+                index: {
+                  minimum: 0,
+                  type: "integer"
+                },
+                kind: {
+                  type: "string"
+                },
+                recordId: {
+                  type: "string"
+                }
+              },
+              required: [
+                "index",
+                "kind",
+                "author"
+              ],
+              type: "object"
+            },
+            maxItems: 200,
+            type: "array"
+          },
+          total: {
+            minimum: 0,
+            type: "integer"
+          }
+        },
+        required: [
+          "total",
+          "revisions"
+        ],
+        type: "object"
+      },
+      risk: "low",
+      summary: "List pending changes in document order for the current revision.",
+      undoable: false,
       visibility: "agent"
     },
     {
@@ -47612,6 +48114,42 @@ var operation_manifest_default = {
         "selection"
       ],
       effects: [
+        "document"
+      ],
+      family: "block",
+      format: "markdown",
+      id: "markdown.block.copy_link",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {},
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          link: {
+            type: "string"
+          }
+        },
+        required: [
+          "link"
+        ],
+        type: "object"
+      },
+      risk: "low",
+      summary: "Return a link to the selected block in this file. Add a durable Markdown identifier when needed.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document",
+        "selection"
+      ],
+      effects: [
         "document",
         "selection"
       ],
@@ -47888,6 +48426,112 @@ var operation_manifest_default = {
         "document"
       ],
       effects: [
+        "persistence"
+      ],
+      family: "document",
+      format: "markdown",
+      id: "markdown.document.export_png",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {},
+        required: [],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          exported: {
+            type: "boolean"
+          },
+          fileName: {
+            type: "string"
+          },
+          pageCount: {
+            minimum: 1,
+            type: "integer"
+          }
+        },
+        required: [
+          "exported",
+          "fileName",
+          "pageCount"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Download the current Markdown as a ZIP containing one 192 DPI PNG per A4 page.",
+      undoable: false,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [],
+      family: "document",
+      format: "markdown",
+      id: "markdown.document.get_source",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          limit: {
+            maximum: 32768,
+            minimum: 1,
+            type: "integer"
+          },
+          offset: {
+            minimum: 0,
+            type: "integer"
+          }
+        },
+        type: "object"
+      },
+      mutates: false,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          nextOffset: {
+            minimum: 0,
+            type: [
+              "integer",
+              "null"
+            ]
+          },
+          offset: {
+            minimum: 0,
+            type: "integer"
+          },
+          text: {
+            type: "string"
+          },
+          totalLength: {
+            minimum: 0,
+            type: "integer"
+          }
+        },
+        required: [
+          "text",
+          "offset",
+          "nextOffset",
+          "totalLength"
+        ],
+        type: "object"
+      },
+      risk: "low",
+      summary: "Read the exact Markdown that Save would write, including frontmatter and line endings. Offsets use UTF-16 code units.",
+      undoable: false,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
         "document",
         "selection"
       ],
@@ -48105,6 +48749,75 @@ var operation_manifest_default = {
         "document"
       ],
       effects: [
+        "document",
+        "selection"
+      ],
+      family: "document",
+      format: "markdown",
+      id: "markdown.document.set_source",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          text: {
+            type: "string"
+          }
+        },
+        required: [
+          "text"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {},
+        required: [],
+        type: "object"
+      },
+      risk: "high",
+      summary: "Replace the full Markdown source including its YAML frontmatter in the mounted editor.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document",
+        "selection"
+      ],
+      effects: [
+        "document",
+        "selection"
+      ],
+      family: "footnote",
+      format: "markdown",
+      id: "markdown.footnote.insert",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {},
+        required: [],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {},
+        required: [],
+        type: "object"
+      },
+      risk: "low",
+      summary: "Insert a numbered reference at the active caret and focus its new footnote definition.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
         "document"
       ],
       family: "frontmatter",
@@ -48132,7 +48845,7 @@ var operation_manifest_default = {
       },
       risk: "low",
       summary: "Set or remove the complete raw YAML frontmatter envelope.",
-      undoable: false,
+      undoable: true,
       visibility: "agent"
     },
     {
@@ -48494,6 +49207,86 @@ var operation_manifest_default = {
       atomic: true,
       compatibilityAliases: [],
       context: [
+        "document"
+      ],
+      effects: [],
+      family: "outline",
+      format: "markdown",
+      id: "markdown.outline.list",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          limit: {
+            maximum: 100,
+            minimum: 1,
+            type: "integer"
+          },
+          offset: {
+            minimum: 0,
+            type: "integer"
+          }
+        },
+        type: "object"
+      },
+      mutates: false,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          items: {
+            items: {
+              additionalProperties: false,
+              properties: {
+                level: {
+                  maximum: 6,
+                  minimum: 1,
+                  type: "integer"
+                },
+                pos: {
+                  minimum: 0,
+                  type: "integer"
+                },
+                text: {
+                  type: "string"
+                }
+              },
+              required: [
+                "level",
+                "pos",
+                "text"
+              ],
+              type: "object"
+            },
+            maxItems: 100,
+            type: "array"
+          },
+          nextOffset: {
+            minimum: 0,
+            type: [
+              "integer",
+              "null"
+            ]
+          },
+          total: {
+            minimum: 0,
+            type: "integer"
+          }
+        },
+        required: [
+          "items",
+          "total",
+          "nextOffset"
+        ],
+        type: "object"
+      },
+      risk: "low",
+      summary: "Read the mounted outline in document order. Each position precedes its heading in the editor.",
+      undoable: false,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
         "document",
         "selection"
       ],
@@ -48771,6 +49564,9 @@ var operation_manifest_default = {
               code: {
                 type: "boolean"
               },
+              highlight: {
+                type: "boolean"
+              },
               italic: {
                 type: "boolean"
               },
@@ -48818,6 +49614,66 @@ var operation_manifest_default = {
       risk: "low",
       summary: "Set the complete inline-mark state of one explicit Markdown range.",
       undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "view"
+      ],
+      family: "view",
+      format: "markdown",
+      id: "markdown.view.set_theme",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          theme: {
+            enum: [
+              "default",
+              "notion-light",
+              "notion-dark",
+              "drake-dark",
+              "blubook",
+              "nord",
+              "newsprint"
+            ],
+            type: "string"
+          }
+        },
+        required: [
+          "theme"
+        ],
+        type: "object"
+      },
+      mutates: false,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          theme: {
+            enum: [
+              "default",
+              "notion-light",
+              "notion-dark",
+              "drake-dark",
+              "blubook",
+              "nord",
+              "newsprint"
+            ],
+            type: "string"
+          }
+        },
+        required: [
+          "theme"
+        ],
+        type: "object"
+      },
+      risk: "low",
+      summary: "Set the local reading-paper palette for the mounted Markdown editor.",
+      undoable: false,
       visibility: "agent"
     },
     {
@@ -48893,6 +49749,16 @@ var operation_manifest_default = {
             minimum: 0,
             type: "integer"
           },
+          quadPoints: {
+            items: {
+              maximum: 1e7,
+              minimum: -1e7,
+              type: "number"
+            },
+            maxItems: 8e4,
+            minItems: 8,
+            type: "array"
+          },
           rect: {
             items: {
               type: "number"
@@ -48903,10 +49769,13 @@ var operation_manifest_default = {
           },
           subtype: {
             enum: [
+              "note",
               "highlight",
               "underline",
               "strikeout",
-              "note"
+              "squiggly",
+              "caret",
+              "polygon"
             ],
             type: "string"
           }
@@ -48934,7 +49803,626 @@ var operation_manifest_default = {
         type: "object"
       },
       risk: "medium",
-      summary: "Delete one exact saved PDF text-markup annotation.",
+      summary: "Delete one exact saved text markup, sticky note, caret or polygon.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "attachment",
+      format: "pdf",
+      id: "pdf.attachment.add",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          description: {
+            type: "string"
+          },
+          path: {
+            maxLength: 32768,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "path"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          updated: {
+            enum: [
+              true
+            ],
+            type: "boolean"
+          }
+        },
+        required: [
+          "updated"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Attach the bytes of a local file under its basename, with an optional description.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "attachment",
+      format: "pdf",
+      id: "pdf.attachment.add_staged",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          blobId: {
+            minLength: 1,
+            type: "string"
+          },
+          data: {
+            additionalProperties: false,
+            properties: {},
+            type: "object"
+          },
+          description: {
+            type: "string"
+          },
+          name: {
+            maxLength: 32768,
+            minLength: 1,
+            type: "string"
+          },
+          size: {
+            minimum: 0,
+            type: "integer"
+          }
+        },
+        required: [
+          "blobId",
+          "name",
+          "size",
+          "data"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          updated: {
+            enum: [
+              true
+            ],
+            type: "boolean"
+          }
+        },
+        required: [
+          "updated"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Attach the file hydrated by the session-owned broker.",
+      undoable: true,
+      visibility: "internal"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "view"
+      ],
+      family: "attachment",
+      format: "pdf",
+      id: "pdf.attachment.export",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          name: {
+            maxLength: 32768,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "name"
+        ],
+        type: "object"
+      },
+      mutates: false,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          fileName: {
+            type: "string"
+          },
+          size: {
+            minimum: 0,
+            type: "integer"
+          }
+        },
+        required: [
+          "fileName",
+          "size"
+        ],
+        type: "object"
+      },
+      risk: "low",
+      summary: "Download one embedded file using its original filename.",
+      undoable: false,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [],
+      family: "attachment",
+      format: "pdf",
+      id: "pdf.attachment.list",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          includeRemoved: {
+            type: "boolean"
+          },
+          limit: {
+            maximum: 100,
+            minimum: 1,
+            type: "integer"
+          },
+          offset: {
+            minimum: 0,
+            type: "integer"
+          }
+        },
+        type: "object"
+      },
+      mutates: false,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          attachments: {
+            items: {
+              additionalProperties: false,
+              properties: {
+                description: {
+                  type: "string"
+                },
+                fileName: {
+                  type: "string"
+                },
+                name: {
+                  maxLength: 32768,
+                  minLength: 1,
+                  type: "string"
+                },
+                size: {
+                  minimum: 0,
+                  type: "integer"
+                },
+                state: {
+                  enum: [
+                    "saved",
+                    "added",
+                    "removed"
+                  ],
+                  type: "string"
+                }
+              },
+              required: [
+                "name",
+                "fileName",
+                "description",
+                "state"
+              ],
+              type: "object"
+            },
+            maxItems: 100,
+            type: "array"
+          },
+          editable: {
+            type: "boolean"
+          },
+          nextOffset: {
+            type: [
+              "integer",
+              "null"
+            ]
+          },
+          total: {
+            minimum: 0,
+            type: "integer"
+          }
+        },
+        required: [
+          "attachments",
+          "total",
+          "nextOffset",
+          "editable"
+        ],
+        type: "object"
+      },
+      risk: "low",
+      summary: "List embedded files in the mounted PDF and pending edits. Request includeRemoved to see files awaiting removal.",
+      undoable: false,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "attachment",
+      format: "pdf",
+      id: "pdf.attachment.remove",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          name: {
+            maxLength: 32768,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "name"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          updated: {
+            enum: [
+              true
+            ],
+            type: "boolean"
+          }
+        },
+        required: [
+          "updated"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Remove one embedded file by its exact catalog name.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "attachment",
+      format: "pdf",
+      id: "pdf.attachment.restore",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          name: {
+            maxLength: 32768,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "name"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          updated: {
+            enum: [
+              true
+            ],
+            type: "boolean"
+          }
+        },
+        required: [
+          "updated"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Cancel a pending removal of an embedded file.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "bookmark",
+      format: "pdf",
+      id: "pdf.bookmark.add",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          pageIndex: {
+            maximum: 999999,
+            minimum: 0,
+            type: "integer"
+          },
+          title: {
+            maxLength: 4096,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "title",
+          "pageIndex"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          updated: {
+            enum: [
+              true
+            ],
+            type: "boolean"
+          }
+        },
+        required: [
+          "updated"
+        ],
+        type: "object"
+      },
+      risk: "low",
+      summary: "Append a root bookmark targeting an original zero-based page.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "bookmark",
+      format: "pdf",
+      id: "pdf.bookmark.delete",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          expectedTitle: {
+            maxLength: 4096,
+            minLength: 1,
+            type: "string"
+          },
+          path: {
+            items: {
+              maximum: 999999,
+              minimum: 0,
+              type: "integer"
+            },
+            maxItems: 64,
+            minItems: 1,
+            type: "array"
+          }
+        },
+        required: [
+          "path"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          updated: {
+            enum: [
+              true
+            ],
+            type: "boolean"
+          }
+        },
+        required: [
+          "updated"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Remove one outline item and its descendants at a zero-based sibling path.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "bookmark",
+      format: "pdf",
+      id: "pdf.bookmark.rename",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          expectedTitle: {
+            maxLength: 4096,
+            minLength: 1,
+            type: "string"
+          },
+          path: {
+            items: {
+              maximum: 999999,
+              minimum: 0,
+              type: "integer"
+            },
+            maxItems: 64,
+            minItems: 1,
+            type: "array"
+          },
+          title: {
+            maxLength: 4096,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "path",
+          "title"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          updated: {
+            enum: [
+              true
+            ],
+            type: "boolean"
+          }
+        },
+        required: [
+          "updated"
+        ],
+        type: "object"
+      },
+      risk: "low",
+      summary: "Rename an outline item at its zero-based sibling path while retaining its original destination.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "document",
+      format: "pdf",
+      id: "pdf.document.apply_bates",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          color: {
+            items: {
+              maximum: 1,
+              minimum: 0,
+              type: "number"
+            },
+            maxItems: 3,
+            minItems: 3,
+            type: "array"
+          },
+          digits: {
+            maximum: 15,
+            minimum: 1,
+            type: "integer"
+          },
+          firstPage: {
+            minimum: 1,
+            type: "integer"
+          },
+          fontSize: {
+            maximum: 36,
+            minimum: 6,
+            type: "number"
+          },
+          lastPage: {
+            minimum: 1,
+            type: [
+              "integer",
+              "null"
+            ]
+          },
+          position: {
+            enum: [
+              "top-left",
+              "top-center",
+              "top-right",
+              "bottom-left",
+              "bottom-center",
+              "bottom-right"
+            ],
+            type: "string"
+          },
+          prefix: {
+            maxLength: 4096,
+            type: "string"
+          },
+          start: {
+            maximum: 9007199254740991,
+            minimum: 0,
+            type: "integer"
+          }
+        },
+        required: [],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          count: {
+            minimum: 1,
+            type: "integer"
+          }
+        },
+        required: [
+          "count"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Number a one-based visible page range with searchable Bates text in one undo step. Omit the last page to number through the end.",
       undoable: true,
       visibility: "agent"
     },
@@ -49050,6 +50538,49 @@ var operation_manifest_default = {
       summary: "Load staged PDF bytes into the active editor.",
       undoable: false,
       visibility: "internal"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "view"
+      ],
+      family: "document",
+      format: "pdf",
+      id: "pdf.document.open_print_dialog",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          range: {
+            description: "all (default), current or a 1-based range such as 1-3,5",
+            maxLength: 1024,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          opened: {
+            type: "boolean"
+          }
+        },
+        required: [
+          "opened"
+        ],
+        type: "object"
+      },
+      risk: "low",
+      summary: "Open the mounted print dialog with all pages, the current page or a custom page range selected.",
+      undoable: false,
+      visibility: "agent"
     },
     {
       atomic: true,
@@ -49200,6 +50731,11 @@ var operation_manifest_default = {
             minimum: 0,
             type: "number"
           },
+          destPage: {
+            maximum: 1e6,
+            minimum: 1,
+            type: "integer"
+          },
           formFieldName: {
             maxLength: 512,
             minLength: 1,
@@ -49228,7 +50764,10 @@ var operation_manifest_default = {
               "line",
               "arrow",
               "image",
-              "note"
+              "note",
+              "link",
+              "caret",
+              "polygon"
             ],
             type: "string"
           },
@@ -49257,6 +50796,16 @@ var operation_manifest_default = {
             minItems: 1,
             type: "array"
           },
+          point: {
+            items: {
+              maximum: 1e7,
+              minimum: -1e7,
+              type: "number"
+            },
+            maxItems: 2,
+            minItems: 2,
+            type: "array"
+          },
           rect: {
             items: {
               maximum: 1e7,
@@ -49283,6 +50832,16 @@ var operation_manifest_default = {
                 minimum: 1,
                 type: "integer"
               },
+              quadPoints: {
+                items: {
+                  maximum: 1e7,
+                  minimum: -1e7,
+                  type: "number"
+                },
+                maxItems: 8e4,
+                minItems: 8,
+                type: "array"
+              },
               rect: {
                 items: {
                   maximum: 1e7,
@@ -49292,6 +50851,16 @@ var operation_manifest_default = {
                 maxItems: 4,
                 minItems: 4,
                 type: "array"
+              },
+              subtype: {
+                enum: [
+                  "note",
+                  "highlight",
+                  "underline",
+                  "strikeout",
+                  "squiggly"
+                ],
+                type: "string"
               }
             },
             required: [
@@ -49309,6 +50878,26 @@ var operation_manifest_default = {
             },
             maxItems: 2,
             minItems: 2,
+            type: "array"
+          },
+          url: {
+            maxLength: 8192,
+            minLength: 1,
+            type: "string"
+          },
+          vertices: {
+            items: {
+              items: {
+                maximum: 1e7,
+                minimum: -1e7,
+                type: "number"
+              },
+              maxItems: 2,
+              minItems: 2,
+              type: "array"
+            },
+            maxItems: 4096,
+            minItems: 3,
             type: "array"
           },
           width: {
@@ -49339,7 +50928,7 @@ var operation_manifest_default = {
         type: "object"
       },
       risk: "medium",
-      summary: "Add one bounded drawing, note, or visual signature annotation.",
+      summary: "Add one bounded drawing, link, note, or visual signature annotation. A link has a rect and exactly one URL or 1-based original destination page.",
       undoable: true,
       visibility: "agent"
     },
@@ -49395,6 +50984,11 @@ var operation_manifest_default = {
                 minimum: 0,
                 type: "number"
               },
+              destPage: {
+                maximum: 1e6,
+                minimum: 1,
+                type: "integer"
+              },
               formFieldName: {
                 maxLength: 512,
                 minLength: 1,
@@ -49423,7 +51017,10 @@ var operation_manifest_default = {
                   "line",
                   "arrow",
                   "image",
-                  "note"
+                  "note",
+                  "link",
+                  "caret",
+                  "polygon"
                 ],
                 type: "string"
               },
@@ -49452,6 +51049,16 @@ var operation_manifest_default = {
                 minItems: 1,
                 type: "array"
               },
+              point: {
+                items: {
+                  maximum: 1e7,
+                  minimum: -1e7,
+                  type: "number"
+                },
+                maxItems: 2,
+                minItems: 2,
+                type: "array"
+              },
               rect: {
                 items: {
                   maximum: 1e7,
@@ -49478,6 +51085,16 @@ var operation_manifest_default = {
                     minimum: 1,
                     type: "integer"
                   },
+                  quadPoints: {
+                    items: {
+                      maximum: 1e7,
+                      minimum: -1e7,
+                      type: "number"
+                    },
+                    maxItems: 8e4,
+                    minItems: 8,
+                    type: "array"
+                  },
                   rect: {
                     items: {
                       maximum: 1e7,
@@ -49487,6 +51104,16 @@ var operation_manifest_default = {
                     maxItems: 4,
                     minItems: 4,
                     type: "array"
+                  },
+                  subtype: {
+                    enum: [
+                      "note",
+                      "highlight",
+                      "underline",
+                      "strikeout",
+                      "squiggly"
+                    ],
+                    type: "string"
                   }
                 },
                 required: [
@@ -49504,6 +51131,26 @@ var operation_manifest_default = {
                 },
                 maxItems: 2,
                 minItems: 2,
+                type: "array"
+              },
+              url: {
+                maxLength: 8192,
+                minLength: 1,
+                type: "string"
+              },
+              vertices: {
+                items: {
+                  items: {
+                    maximum: 1e7,
+                    minimum: -1e7,
+                    type: "number"
+                  },
+                  maxItems: 2,
+                  minItems: 2,
+                  type: "array"
+                },
+                maxItems: 4096,
+                minItems: 3,
                 type: "array"
               },
               width: {
@@ -49547,6 +51194,486 @@ var operation_manifest_default = {
       },
       risk: "medium",
       summary: "Replace one pending drawing with an explicit final drawing state.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "form",
+      format: "pdf",
+      id: "pdf.form.add_field",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          checked: {
+            type: "boolean"
+          },
+          dateFormat: {
+            enum: [
+              "yyyy-mm-dd",
+              "mm/dd/yyyy",
+              "dd/mm/yyyy",
+              "yyyy/mm/dd"
+            ],
+            type: "string"
+          },
+          exportValue: {
+            maxLength: 512,
+            minLength: 1,
+            type: "string"
+          },
+          fontSize: {
+            maximum: 1e3,
+            minimum: 0,
+            type: "number"
+          },
+          kind: {
+            enum: [
+              "text",
+              "checkbox",
+              "radio",
+              "choice",
+              "signature"
+            ],
+            type: "string"
+          },
+          maxLen: {
+            minimum: 0,
+            type: "integer"
+          },
+          multiLine: {
+            type: "boolean"
+          },
+          name: {
+            maxLength: 512,
+            minLength: 1,
+            type: "string"
+          },
+          options: {
+            items: {
+              maxLength: 4096,
+              minLength: 1,
+              type: "string"
+            },
+            maxItems: 1e4,
+            type: "array"
+          },
+          pageIndex: {
+            maximum: 999999,
+            minimum: 0,
+            type: "integer"
+          },
+          readOnly: {
+            type: "boolean"
+          },
+          rect: {
+            items: {
+              maximum: 1e7,
+              minimum: -1e7,
+              type: "number"
+            },
+            maxItems: 4,
+            minItems: 4,
+            type: "array"
+          },
+          required: {
+            type: "boolean"
+          },
+          textAlignment: {
+            enum: [
+              "left",
+              "center",
+              "right"
+            ],
+            type: "string"
+          },
+          value: {
+            maxLength: 1e6,
+            type: "string"
+          }
+        },
+        required: [
+          "name",
+          "kind",
+          "rect",
+          "pageIndex"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          id: {
+            maxLength: 128,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "id"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Create an interactive AcroForm widget on an original zero-based page. Radio widgets share a name and have distinct export values. A text field may carry a date format.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "form",
+      format: "pdf",
+      id: "pdf.form.arrange_fields",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          ids: {
+            items: {
+              maxLength: 512,
+              minLength: 1,
+              type: "string"
+            },
+            maxItems: 1e3,
+            minItems: 1,
+            type: "array"
+          },
+          mode: {
+            enum: [
+              "left",
+              "centerH",
+              "right",
+              "top",
+              "centerV",
+              "bottom",
+              "distributeH",
+              "distributeV",
+              "sameWidth",
+              "sameHeight",
+              "sameSize"
+            ],
+            type: "string"
+          }
+        },
+        required: [
+          "ids",
+          "mode"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          count: {
+            minimum: 0,
+            type: "integer"
+          }
+        },
+        required: [
+          "count"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Align, distribute or match the size of widgets per displayed page. The first selected widget on each page supplies the reference size.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "form",
+      format: "pdf",
+      id: "pdf.form.detect_fields",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          pageIndex: {
+            maximum: 999999,
+            minimum: 0,
+            type: "integer"
+          }
+        },
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          ids: {
+            items: {
+              maxLength: 512,
+              minLength: 1,
+              type: "string"
+            },
+            maxItems: 1e3,
+            type: "array"
+          }
+        },
+        required: [
+          "ids"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Detect printed blanks, boxes and labels on a page or throughout the PDF. Add at most 300 new widgets in one edit.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "form",
+      format: "pdf",
+      id: "pdf.form.duplicate_fields",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          ids: {
+            items: {
+              maxLength: 512,
+              minLength: 1,
+              type: "string"
+            },
+            maxItems: 1e3,
+            minItems: 1,
+            type: "array"
+          }
+        },
+        required: [
+          "ids"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          ids: {
+            items: {
+              maxLength: 512,
+              minLength: 1,
+              type: "string"
+            },
+            maxItems: 1e3,
+            type: "array"
+          }
+        },
+        required: [
+          "ids"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Duplicate selected widgets once, retaining radio groups and assigning unique field names.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [],
+      family: "form",
+      format: "pdf",
+      id: "pdf.form.list_widgets",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          limit: {
+            maximum: 100,
+            minimum: 1,
+            type: "integer"
+          },
+          offset: {
+            minimum: 0,
+            type: "integer"
+          },
+          pageIndex: {
+            maximum: 999999,
+            minimum: 0,
+            type: "integer"
+          }
+        },
+        type: "object"
+      },
+      mutates: false,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          nextOffset: {
+            type: [
+              "integer",
+              "null"
+            ]
+          },
+          total: {
+            minimum: 0,
+            type: "integer"
+          },
+          widgets: {
+            items: {
+              additionalProperties: false,
+              properties: {
+                dateFormat: {
+                  type: "string"
+                },
+                existing: {
+                  type: "boolean"
+                },
+                exportValue: {
+                  type: "string"
+                },
+                id: {
+                  maxLength: 512,
+                  minLength: 1,
+                  type: "string"
+                },
+                kind: {
+                  enum: [
+                    "text",
+                    "checkbox",
+                    "radio",
+                    "choice",
+                    "signature"
+                  ],
+                  type: "string"
+                },
+                name: {
+                  type: "string"
+                },
+                options: {
+                  items: {
+                    type: "string"
+                  },
+                  type: "array"
+                },
+                pageIndex: {
+                  maximum: 999999,
+                  minimum: 0,
+                  type: "integer"
+                },
+                readOnly: {
+                  type: "boolean"
+                },
+                rect: {
+                  items: {
+                    maximum: 1e7,
+                    minimum: -1e7,
+                    type: "number"
+                  },
+                  maxItems: 4,
+                  minItems: 4,
+                  type: "array"
+                },
+                required: {
+                  type: "boolean"
+                },
+                signed: {
+                  type: "boolean"
+                }
+              },
+              required: [
+                "id",
+                "name",
+                "kind",
+                "pageIndex",
+                "rect",
+                "required",
+                "readOnly",
+                "existing"
+              ],
+              type: "object"
+            },
+            maxItems: 100,
+            type: "array"
+          }
+        },
+        required: [
+          "total",
+          "nextOffset",
+          "widgets"
+        ],
+        type: "object"
+      },
+      risk: "low",
+      summary: "Page through saved and pending form widgets. Use the returned identifiers for design edits and field names for filling.",
+      undoable: false,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "form",
+      format: "pdf",
+      id: "pdf.form.remove_field",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          id: {
+            maxLength: 512,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "id"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          updated: {
+            enum: [
+              true
+            ],
+            type: "boolean"
+          }
+        },
+        required: [
+          "updated"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Remove an individual pending or saved widget by its mounted identifier.",
       undoable: true,
       visibility: "agent"
     },
@@ -49610,6 +51737,203 @@ var operation_manifest_default = {
       },
       risk: "medium",
       summary: "Set one named AcroForm field to an explicit final value.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "form",
+      format: "pdf",
+      id: "pdf.form.set_widget_rects",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          widgets: {
+            items: {
+              additionalProperties: false,
+              properties: {
+                id: {
+                  maxLength: 512,
+                  minLength: 1,
+                  type: "string"
+                },
+                rect: {
+                  items: {
+                    maximum: 1e7,
+                    minimum: -1e7,
+                    type: "number"
+                  },
+                  maxItems: 4,
+                  minItems: 4,
+                  type: "array"
+                }
+              },
+              required: [
+                "id",
+                "rect"
+              ],
+              type: "object"
+            },
+            maxItems: 1e3,
+            minItems: 1,
+            type: "array"
+          }
+        },
+        required: [
+          "widgets"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          updated: {
+            enum: [
+              true
+            ],
+            type: "boolean"
+          }
+        },
+        required: [
+          "updated"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Move or resize one or more widgets together as one undoable edit.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "form",
+      format: "pdf",
+      id: "pdf.form.update_field",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          changes: {
+            additionalProperties: false,
+            properties: {
+              checked: {
+                type: "boolean"
+              },
+              dateFormat: {
+                enum: [
+                  "yyyy-mm-dd",
+                  "mm/dd/yyyy",
+                  "dd/mm/yyyy",
+                  "yyyy/mm/dd"
+                ],
+                type: "string"
+              },
+              exportValue: {
+                maxLength: 512,
+                minLength: 1,
+                type: "string"
+              },
+              fontSize: {
+                maximum: 1e3,
+                minimum: 0,
+                type: "number"
+              },
+              maxLen: {
+                minimum: 0,
+                type: "integer"
+              },
+              multiLine: {
+                type: "boolean"
+              },
+              name: {
+                maxLength: 512,
+                minLength: 1,
+                type: "string"
+              },
+              options: {
+                items: {
+                  maxLength: 4096,
+                  minLength: 1,
+                  type: "string"
+                },
+                maxItems: 1e4,
+                type: "array"
+              },
+              readOnly: {
+                type: "boolean"
+              },
+              rect: {
+                items: {
+                  maximum: 1e7,
+                  minimum: -1e7,
+                  type: "number"
+                },
+                maxItems: 4,
+                minItems: 4,
+                type: "array"
+              },
+              required: {
+                type: "boolean"
+              },
+              textAlignment: {
+                enum: [
+                  "left",
+                  "center",
+                  "right"
+                ],
+                type: "string"
+              },
+              value: {
+                maxLength: 1e6,
+                type: "string"
+              }
+            },
+            type: "object"
+          },
+          id: {
+            maxLength: 512,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "id",
+          "changes"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          updated: {
+            enum: [
+              true
+            ],
+            type: "boolean"
+          }
+        },
+        required: [
+          "updated"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Edit the properties of a pending widget, or change the rectangle, required flag or read-only flag of a saved widget.",
       undoable: true,
       visibility: "agent"
     },
@@ -50055,7 +52379,8 @@ var operation_manifest_default = {
             enum: [
               "highlight",
               "underline",
-              "strikeout"
+              "strikeout",
+              "squiggly"
             ],
             type: "string"
           }
@@ -50097,6 +52422,224 @@ var operation_manifest_default = {
       effects: [
         "document"
       ],
+      family: "measure",
+      format: "pdf",
+      id: "pdf.measure.add",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          calibration: {
+            additionalProperties: false,
+            properties: {
+              length: {
+                minimum: 5e-324,
+                type: "number"
+              },
+              unit: {
+                maxLength: 12,
+                minLength: 1,
+                type: "string"
+              }
+            },
+            required: [
+              "length",
+              "unit"
+            ],
+            type: "object"
+          },
+          color: {
+            items: {
+              maximum: 1,
+              minimum: 0,
+              type: "number"
+            },
+            maxItems: 3,
+            minItems: 3,
+            type: "array"
+          },
+          from: {
+            items: {
+              maximum: 1e7,
+              minimum: -1e7,
+              type: "number"
+            },
+            maxItems: 2,
+            minItems: 2,
+            type: "array"
+          },
+          pageIndex: {
+            maximum: 999999,
+            minimum: 0,
+            type: "integer"
+          },
+          to: {
+            items: {
+              maximum: 1e7,
+              minimum: -1e7,
+              type: "number"
+            },
+            maxItems: 2,
+            minItems: 2,
+            type: "array"
+          },
+          width: {
+            maximum: 100,
+            minimum: 0.1,
+            type: "number"
+          }
+        },
+        required: [
+          "pageIndex",
+          "from",
+          "to"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          id: {
+            maxLength: 128,
+            minLength: 1,
+            type: "string"
+          },
+          label: {
+            type: "string"
+          }
+        },
+        required: [
+          "id",
+          "label"
+        ],
+        type: "object"
+      },
+      risk: "low",
+      summary: "Add a native measured line in PDF user space. A reference length and unit calibrate this document session.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "measure",
+      format: "pdf",
+      id: "pdf.measure.update",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          calibration: {
+            additionalProperties: false,
+            properties: {
+              length: {
+                minimum: 5e-324,
+                type: "number"
+              },
+              unit: {
+                maxLength: 12,
+                minLength: 1,
+                type: "string"
+              }
+            },
+            required: [
+              "length",
+              "unit"
+            ],
+            type: "object"
+          },
+          color: {
+            items: {
+              maximum: 1,
+              minimum: 0,
+              type: "number"
+            },
+            maxItems: 3,
+            minItems: 3,
+            type: "array"
+          },
+          from: {
+            items: {
+              maximum: 1e7,
+              minimum: -1e7,
+              type: "number"
+            },
+            maxItems: 2,
+            minItems: 2,
+            type: "array"
+          },
+          id: {
+            maxLength: 128,
+            minLength: 1,
+            type: "string"
+          },
+          pageIndex: {
+            maximum: 999999,
+            minimum: 0,
+            type: "integer"
+          },
+          to: {
+            items: {
+              maximum: 1e7,
+              minimum: -1e7,
+              type: "number"
+            },
+            maxItems: 2,
+            minItems: 2,
+            type: "array"
+          },
+          width: {
+            maximum: 100,
+            minimum: 0.1,
+            type: "number"
+          }
+        },
+        required: [
+          "id",
+          "pageIndex",
+          "from",
+          "to"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          id: {
+            maxLength: 128,
+            minLength: 1,
+            type: "string"
+          },
+          label: {
+            type: "string"
+          }
+        },
+        required: [
+          "id",
+          "label"
+        ],
+        type: "object"
+      },
+      risk: "low",
+      summary: "Move or resize a pending measured line by ID, retaining its scale unless a new calibration is supplied.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
       family: "annotation",
       format: "pdf",
       id: "pdf.note.update_saved",
@@ -50120,6 +52663,16 @@ var operation_manifest_default = {
             minimum: 0,
             type: "integer"
           },
+          quadPoints: {
+            items: {
+              maximum: 1e7,
+              minimum: -1e7,
+              type: "number"
+            },
+            maxItems: 8e4,
+            minItems: 8,
+            type: "array"
+          },
           rect: {
             items: {
               maximum: 1e7,
@@ -50129,6 +52682,16 @@ var operation_manifest_default = {
             maxItems: 4,
             minItems: 4,
             type: "array"
+          },
+          subtype: {
+            enum: [
+              "note",
+              "highlight",
+              "underline",
+              "strikeout",
+              "squiggly"
+            ],
+            type: "string"
           }
         },
         required: [
@@ -51598,6 +54161,147 @@ var operation_manifest_default = {
       context: [
         "document"
       ],
+      effects: [],
+      family: "animation",
+      format: "pptx",
+      id: "pptx.animation.list",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          limit: {
+            maximum: 100,
+            minimum: 1,
+            type: "integer"
+          },
+          offset: {
+            minimum: 0,
+            type: "integer"
+          },
+          slideIndex: {
+            maximum: 1e5,
+            minimum: 0,
+            type: "integer"
+          }
+        },
+        required: [
+          "slideIndex"
+        ],
+        type: "object"
+      },
+      mutates: false,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          items: {
+            items: {
+              additionalProperties: false,
+              properties: {
+                delayMs: {
+                  maximum: 864e5,
+                  minimum: 0,
+                  type: "number"
+                },
+                durationMs: {
+                  maximum: 864e5,
+                  minimum: 0,
+                  type: "number"
+                },
+                effect: {
+                  enum: [
+                    "appear",
+                    "fade",
+                    "flyIn",
+                    "wipe",
+                    "wipeDown",
+                    "splitIn",
+                    "bounce",
+                    "flipIn",
+                    "zoom",
+                    "pulse",
+                    "spin",
+                    "grow",
+                    "teeter",
+                    "disappear",
+                    "fadeOut",
+                    "flyOut",
+                    "wipeOut",
+                    "shrink",
+                    "zoomOut",
+                    "motionPath"
+                  ],
+                  type: "string"
+                },
+                index: {
+                  minimum: 0,
+                  type: "integer"
+                },
+                motionPath: {
+                  maxLength: 1e5,
+                  minLength: 1,
+                  type: "string"
+                },
+                objectId: {
+                  maxLength: 256,
+                  minLength: 1,
+                  type: "string"
+                },
+                paragraph: {
+                  maximum: 1e5,
+                  minimum: 0,
+                  type: "integer"
+                },
+                trigger: {
+                  enum: [
+                    "onClick",
+                    "withPrev",
+                    "afterPrev"
+                  ],
+                  type: "string"
+                }
+              },
+              required: [
+                "objectId",
+                "effect",
+                "trigger",
+                "durationMs",
+                "delayMs",
+                "index"
+              ],
+              type: "object"
+            },
+            maxItems: 100,
+            type: "array"
+          },
+          nextOffset: {
+            minimum: 0,
+            type: [
+              "integer",
+              "null"
+            ]
+          },
+          total: {
+            minimum: 0,
+            type: "integer"
+          }
+        },
+        required: [
+          "items",
+          "total",
+          "nextOffset"
+        ],
+        type: "object"
+      },
+      risk: "low",
+      summary: "Read a page of effects in the mounted animation pane, including native motion paths and object ids.",
+      undoable: false,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
       effects: [
         "document"
       ],
@@ -51723,6 +54427,72 @@ var operation_manifest_default = {
       effects: [
         "document"
       ],
+      family: "animation",
+      format: "pptx",
+      id: "pptx.animation.set_motion_path",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          expectedPath: {
+            maxLength: 1e5,
+            minLength: 1,
+            type: "string"
+          },
+          index: {
+            minimum: 0,
+            type: "integer"
+          },
+          motionPath: {
+            maxLength: 1e5,
+            minLength: 1,
+            type: "string"
+          },
+          objectId: {
+            maxLength: 256,
+            minLength: 1,
+            type: "string"
+          },
+          slideIndex: {
+            maximum: 1e5,
+            minimum: 0,
+            type: "integer"
+          }
+        },
+        required: [
+          "slideIndex",
+          "index",
+          "objectId",
+          "motionPath"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          changed: {
+            type: "boolean"
+          }
+        },
+        required: [
+          "changed"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Edit one native M/L/C/Z motion path by its animation-pane index and object id, preserving other effects.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
       family: "chart",
       format: "pptx",
       id: "pptx.chart.add",
@@ -51773,7 +54543,10 @@ var operation_manifest_default = {
                   items: {
                     maximum: 1e15,
                     minimum: -1e15,
-                    type: "number"
+                    type: [
+                      "number",
+                      "null"
+                    ]
                   },
                   maxItems: 1e4,
                   minItems: 1,
@@ -51975,7 +54748,10 @@ var operation_manifest_default = {
                   items: {
                     maximum: 1e15,
                     minimum: -1e15,
-                    type: "number"
+                    type: [
+                      "number",
+                      "null"
+                    ]
                   },
                   maxItems: 1e4,
                   minItems: 1,
@@ -52426,6 +55202,65 @@ var operation_manifest_default = {
         "document"
       ],
       effects: [
+        "view"
+      ],
+      family: "document",
+      format: "pptx",
+      id: "pptx.document.open_print_dialog",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          layout: {
+            enum: [
+              "full",
+              "handout2",
+              "handout3",
+              "handout4",
+              "handout6",
+              "handout9",
+              "notes"
+            ],
+            type: "string"
+          },
+          order: {
+            enum: [
+              "horizontal",
+              "vertical"
+            ],
+            type: "string"
+          }
+        },
+        required: [],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          opened: {
+            enum: [
+              true
+            ],
+            type: "boolean"
+          }
+        },
+        required: [
+          "opened"
+        ],
+        type: "object"
+      },
+      risk: "low",
+      summary: "Open the mounted print dialog with a layout and slide order for the user to confirm.",
+      undoable: false,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
         "persistence"
       ],
       family: "document",
@@ -52512,6 +55347,325 @@ var operation_manifest_default = {
       risk: "medium",
       summary: "Save a copy of the active presentation with an explicit PPTX file name.",
       undoable: false,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "equation",
+      format: "pptx",
+      id: "pptx.equation.insert",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          latex: {
+            maxLength: 32768,
+            minLength: 1,
+            type: "string"
+          },
+          slideIndex: {
+            maximum: 1e5,
+            minimum: 0,
+            type: "integer"
+          },
+          target: {
+            additionalProperties: false,
+            properties: {
+              cell: {
+                additionalProperties: false,
+                properties: {
+                  column: {
+                    minimum: 0,
+                    type: "integer"
+                  },
+                  row: {
+                    minimum: 0,
+                    type: "integer"
+                  }
+                },
+                required: [
+                  "row",
+                  "column"
+                ],
+                type: "object"
+              },
+              groupId: {
+                maxLength: 256,
+                minLength: 1,
+                type: "string"
+              },
+              objectId: {
+                maxLength: 256,
+                minLength: 1,
+                type: "string"
+              },
+              offset: {
+                minimum: 0,
+                type: "integer"
+              },
+              paragraph: {
+                minimum: 0,
+                type: "integer"
+              }
+            },
+            required: [
+              "objectId",
+              "paragraph",
+              "offset"
+            ],
+            type: "object"
+          }
+        },
+        required: [
+          "slideIndex",
+          "latex"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          objectId: {
+            maxLength: 256,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "objectId"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Insert native Office Math in a new text box or at a UTF-16 text offset in a paragraph or table cell.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [],
+      family: "equation",
+      format: "pptx",
+      id: "pptx.equation.list",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          limit: {
+            maximum: 100,
+            minimum: 1,
+            type: "integer"
+          },
+          objectId: {
+            maxLength: 256,
+            minLength: 1,
+            type: "string"
+          },
+          offset: {
+            minimum: 0,
+            type: "integer"
+          },
+          slideIndex: {
+            maximum: 1e5,
+            minimum: 0,
+            type: "integer"
+          }
+        },
+        required: [
+          "slideIndex"
+        ],
+        type: "object"
+      },
+      mutates: false,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          items: {
+            items: {
+              additionalProperties: false,
+              properties: {
+                cell: {
+                  additionalProperties: false,
+                  properties: {
+                    column: {
+                      minimum: 0,
+                      type: "integer"
+                    },
+                    row: {
+                      minimum: 0,
+                      type: "integer"
+                    }
+                  },
+                  required: [
+                    "row",
+                    "column"
+                  ],
+                  type: "object"
+                },
+                groupId: {
+                  maxLength: 256,
+                  minLength: 1,
+                  type: "string"
+                },
+                latex: {
+                  type: [
+                    "string",
+                    "null"
+                  ]
+                },
+                objectId: {
+                  maxLength: 256,
+                  minLength: 1,
+                  type: "string"
+                },
+                paragraph: {
+                  minimum: 0,
+                  type: "integer"
+                },
+                run: {
+                  minimum: 0,
+                  type: "integer"
+                },
+                text: {
+                  type: "string"
+                }
+              },
+              required: [
+                "objectId",
+                "paragraph",
+                "run",
+                "text",
+                "latex"
+              ],
+              type: "object"
+            },
+            maxItems: 100,
+            type: "array"
+          },
+          nextOffset: {
+            minimum: 0,
+            type: [
+              "integer",
+              "null"
+            ]
+          },
+          total: {
+            minimum: 0,
+            type: "integer"
+          }
+        },
+        required: [
+          "total",
+          "nextOffset",
+          "items"
+        ],
+        type: "object"
+      },
+      risk: "low",
+      summary: "List equations in slide order with their native object, paragraph, run, optional cell and editable LaTeX.",
+      undoable: false,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "equation",
+      format: "pptx",
+      id: "pptx.equation.update",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          cell: {
+            additionalProperties: false,
+            properties: {
+              column: {
+                minimum: 0,
+                type: "integer"
+              },
+              row: {
+                minimum: 0,
+                type: "integer"
+              }
+            },
+            required: [
+              "row",
+              "column"
+            ],
+            type: "object"
+          },
+          expectedLatex: {
+            type: "string"
+          },
+          groupId: {
+            maxLength: 256,
+            minLength: 1,
+            type: "string"
+          },
+          latex: {
+            maxLength: 32768,
+            minLength: 1,
+            type: "string"
+          },
+          objectId: {
+            maxLength: 256,
+            minLength: 1,
+            type: "string"
+          },
+          paragraph: {
+            minimum: 0,
+            type: "integer"
+          },
+          run: {
+            minimum: 0,
+            type: "integer"
+          },
+          slideIndex: {
+            maximum: 1e5,
+            minimum: 0,
+            type: "integer"
+          }
+        },
+        required: [
+          "slideIndex",
+          "objectId",
+          "paragraph",
+          "run",
+          "latex"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          changed: {
+            type: "boolean"
+          }
+        },
+        required: [
+          "changed"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Replace one native equation. Optionally check its previously read LaTeX before applying the edit.",
+      undoable: true,
       visibility: "agent"
     },
     {
@@ -52658,6 +55812,10 @@ var operation_manifest_default = {
                 maximum: 1e5,
                 minimum: 0,
                 type: "integer"
+              },
+              tooltip: {
+                maxLength: 2048,
+                type: "string"
               },
               url: {
                 maxLength: 8192,
@@ -52953,6 +56111,405 @@ var operation_manifest_default = {
       },
       risk: "medium",
       summary: "Insert one bounded rasterized ink stroke with its vector payload.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "master",
+      format: "pptx",
+      id: "pptx.master.object.add",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          fillColor: {
+            pattern: "^#[0-9A-Fa-f]{6}$",
+            type: "string"
+          },
+          flipH: {
+            type: "boolean"
+          },
+          flipV: {
+            type: "boolean"
+          },
+          heightEmu: {
+            maximum: 9144e5,
+            minimum: 0,
+            type: "number"
+          },
+          kind: {
+            enum: [
+              "textbox",
+              "line",
+              "lineArrow",
+              "lineArrowDouble",
+              "lineBent",
+              "lineCurved",
+              "rect",
+              "roundRect",
+              "snip1Rect",
+              "snip2SameRect",
+              "snip2DiagRect",
+              "snipRoundRect",
+              "round1Rect",
+              "round2SameRect",
+              "round2DiagRect",
+              "ellipse",
+              "triangle",
+              "rtTriangle",
+              "parallelogram",
+              "trapezoid",
+              "diamond",
+              "pentagon",
+              "hexagon",
+              "octagon",
+              "plus",
+              "mathPlus",
+              "pie",
+              "chord",
+              "teardrop",
+              "frame",
+              "halfFrame",
+              "corner",
+              "diagStripe",
+              "donut",
+              "noSmoking",
+              "blockArc",
+              "foldedCorner",
+              "bevel",
+              "cube",
+              "can",
+              "lightningBolt",
+              "heart",
+              "sun",
+              "moon",
+              "cloud",
+              "arc",
+              "plaque",
+              "smileyFace",
+              "leftBracket",
+              "rightBracket",
+              "leftBrace",
+              "rightBrace",
+              "rightArrow",
+              "leftArrow",
+              "upArrow",
+              "downArrow",
+              "leftRightArrow",
+              "upDownArrow",
+              "quadArrow",
+              "bentArrow",
+              "uturnArrow",
+              "curvedRightArrow",
+              "stripedRightArrow",
+              "notchedRightArrow",
+              "chevron",
+              "homePlate",
+              "star4",
+              "star5",
+              "star6",
+              "star7",
+              "star8",
+              "star10",
+              "star12",
+              "star16",
+              "star24",
+              "star32",
+              "irregularSeal1",
+              "irregularSeal2",
+              "ribbon",
+              "ribbon2",
+              "wave",
+              "doubleWave",
+              "flowChartProcess",
+              "flowChartAlternateProcess",
+              "flowChartDecision",
+              "flowChartPredefinedProcess",
+              "flowChartInternalStorage",
+              "flowChartDocument",
+              "flowChartMultidocument",
+              "flowChartTerminator",
+              "flowChartPreparation",
+              "flowChartManualInput",
+              "flowChartManualOperation",
+              "flowChartConnector",
+              "flowChartOffpageConnector",
+              "flowChartMagneticDisk",
+              "flowChartMagneticDrum",
+              "flowChartDisplay",
+              "flowChartDelay",
+              "flowChartOr",
+              "flowChartCollate",
+              "flowChartSort",
+              "flowChartExtract",
+              "flowChartMerge",
+              "flowChartSummingJunction",
+              "flowChartPunchedTape",
+              "wedgeRectCallout",
+              "wedgeRoundRectCallout",
+              "wedgeEllipseCallout",
+              "cloudCallout"
+            ],
+            type: "string"
+          },
+          paragraphs: {
+            items: {
+              additionalProperties: false,
+              properties: {
+                align: {
+                  enum: [
+                    "left",
+                    "center",
+                    "right",
+                    "justify"
+                  ],
+                  type: "string"
+                },
+                bullet: {
+                  enum: [
+                    "char",
+                    "number",
+                    "none"
+                  ],
+                  type: "string"
+                },
+                bulletChar: {
+                  maxLength: 8,
+                  minLength: 1,
+                  type: "string"
+                },
+                level: {
+                  maximum: 8,
+                  minimum: 0,
+                  type: "integer"
+                },
+                lineSpacingPct: {
+                  maximum: 1e3,
+                  minimum: 1,
+                  type: "number"
+                },
+                rtl: {
+                  type: "boolean"
+                },
+                runs: {
+                  items: {
+                    additionalProperties: false,
+                    properties: {
+                      baseline: {
+                        maximum: 1e5,
+                        minimum: -1e5,
+                        type: "number"
+                      },
+                      bold: {
+                        type: "boolean"
+                      },
+                      color: {
+                        pattern: "^#[0-9A-Fa-f]{6}$",
+                        type: "string"
+                      },
+                      field: {
+                        maxLength: 256,
+                        minLength: 1,
+                        type: "string"
+                      },
+                      fontFamily: {
+                        maxLength: 256,
+                        minLength: 1,
+                        type: "string"
+                      },
+                      fontSize: {
+                        maximum: 1e3,
+                        minimum: 1,
+                        type: "number"
+                      },
+                      italic: {
+                        type: "boolean"
+                      },
+                      link: {
+                        additionalProperties: false,
+                        properties: {
+                          kind: {
+                            enum: [
+                              "url",
+                              "slide"
+                            ],
+                            type: "string"
+                          },
+                          slideIndex: {
+                            maximum: 1e5,
+                            minimum: 0,
+                            type: "integer"
+                          },
+                          url: {
+                            maxLength: 8192,
+                            minLength: 1,
+                            type: "string"
+                          }
+                        },
+                        required: [
+                          "kind"
+                        ],
+                        type: [
+                          "object",
+                          "null"
+                        ]
+                      },
+                      outline: {
+                        additionalProperties: false,
+                        properties: {
+                          color: {
+                            pattern: "^#[0-9A-Fa-f]{6}$",
+                            type: "string"
+                          },
+                          widthEmu: {
+                            maximum: 9144e3,
+                            minimum: 0,
+                            type: "number"
+                          }
+                        },
+                        required: [
+                          "color",
+                          "widthEmu"
+                        ],
+                        type: "object"
+                      },
+                      srcRun: {
+                        maximum: 1e6,
+                        minimum: 0,
+                        type: "integer"
+                      },
+                      strike: {
+                        type: "boolean"
+                      },
+                      text: {
+                        maxLength: 1e6,
+                        type: "string"
+                      },
+                      underline: {
+                        type: "boolean"
+                      }
+                    },
+                    required: [
+                      "text"
+                    ],
+                    type: "object"
+                  },
+                  maxItems: 1e3,
+                  minItems: 1,
+                  type: "array"
+                },
+                spaceAfterPt: {
+                  maximum: 1e3,
+                  minimum: 0,
+                  type: "number"
+                },
+                spaceBeforePt: {
+                  maximum: 1e3,
+                  minimum: 0,
+                  type: "number"
+                },
+                srcPara: {
+                  maximum: 1e6,
+                  minimum: 0,
+                  type: "integer"
+                }
+              },
+              required: [
+                "runs"
+              ],
+              type: "object"
+            },
+            maxItems: 1e3,
+            minItems: 1,
+            type: "array"
+          },
+          partPath: {
+            pattern: "^ppt/(slideMasters/slideMaster|slideLayouts/slideLayout)[0-9]+\\.xml$",
+            type: "string"
+          },
+          stroke: {
+            additionalProperties: false,
+            properties: {
+              color: {
+                pattern: "^#[0-9A-Fa-f]{6}$",
+                type: "string"
+              },
+              widthEmu: {
+                maximum: 9144e3,
+                minimum: 1,
+                type: "number"
+              }
+            },
+            required: [
+              "color",
+              "widthEmu"
+            ],
+            type: "object"
+          },
+          text: {
+            maxLength: 1e6,
+            type: "string"
+          },
+          widthEmu: {
+            maximum: 9144e5,
+            minimum: 0,
+            type: "number"
+          },
+          xEmu: {
+            maximum: 9144e5,
+            minimum: -9144e5,
+            type: "number"
+          },
+          yEmu: {
+            maximum: 9144e5,
+            minimum: -9144e5,
+            type: "number"
+          }
+        },
+        required: [
+          "partPath",
+          "kind",
+          "xEmu",
+          "yEmu",
+          "widthEmu",
+          "heightEmu"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          added: {
+            enum: [
+              true
+            ],
+            type: "boolean"
+          },
+          objectId: {
+            type: "string"
+          },
+          partPath: {
+            pattern: "^ppt/(slideMasters/slideMaster|slideLayouts/slideLayout)[0-9]+\\.xml$",
+            type: "string"
+          }
+        },
+        required: [
+          "added",
+          "partPath",
+          "objectId"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Insert a text box, preset shape, line, or connector into a slide master or layout part.",
       undoable: true,
       visibility: "agent"
     },
@@ -53686,6 +57243,343 @@ var operation_manifest_default = {
       context: [
         "document"
       ],
+      effects: [],
+      family: "model3d",
+      format: "pptx",
+      id: "pptx.model3d.get_rotation",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          objectId: {
+            maxLength: 256,
+            minLength: 1,
+            type: "string"
+          },
+          slideIndex: {
+            maximum: 1e5,
+            minimum: 0,
+            type: "integer"
+          }
+        },
+        required: [
+          "slideIndex",
+          "objectId"
+        ],
+        type: "object"
+      },
+      mutates: false,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          xDegrees: {
+            maximum: 35791.39411666667,
+            minimum: -35791.394133333335,
+            type: "number"
+          },
+          yDegrees: {
+            maximum: 35791.39411666667,
+            minimum: -35791.394133333335,
+            type: "number"
+          },
+          zDegrees: {
+            maximum: 35791.39411666667,
+            minimum: -35791.394133333335,
+            type: "number"
+          }
+        },
+        required: [
+          "xDegrees",
+          "yDegrees",
+          "zDegrees"
+        ],
+        type: "object"
+      },
+      risk: "low",
+      summary: "Read the native x, y and z orientation of an embedded 3D model in degrees.",
+      undoable: false,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "model3d",
+      format: "pptx",
+      id: "pptx.model3d.set_rotation",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          objectId: {
+            maxLength: 256,
+            minLength: 1,
+            type: "string"
+          },
+          slideIndex: {
+            maximum: 1e5,
+            minimum: 0,
+            type: "integer"
+          },
+          xDegrees: {
+            maximum: 35791.39411666667,
+            minimum: -35791.394133333335,
+            type: "number"
+          },
+          yDegrees: {
+            maximum: 35791.39411666667,
+            minimum: -35791.394133333335,
+            type: "number"
+          },
+          zDegrees: {
+            maximum: 35791.39411666667,
+            minimum: -35791.394133333335,
+            type: "number"
+          }
+        },
+        required: [
+          "slideIndex",
+          "objectId",
+          "xDegrees",
+          "yDegrees",
+          "zDegrees"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          changed: {
+            type: "boolean"
+          }
+        },
+        required: [
+          "changed"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Rotate an embedded model in degrees and render its new native poster as one undo step.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "narration",
+      format: "pptx",
+      id: "pptx.narration.clear",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          slideIndexes: {
+            items: {
+              maximum: 1e5,
+              minimum: 0,
+              type: "integer"
+            },
+            maxItems: 1e4,
+            minItems: 1,
+            type: "array"
+          }
+        },
+        required: [
+          "slideIndexes"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          changedSlides: {
+            maximum: 1e4,
+            minimum: 0,
+            type: "integer"
+          }
+        },
+        required: [
+          "changedSlides"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Remove recorded narration from selected slides, preserving timings and other media.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [],
+      family: "narration",
+      format: "pptx",
+      id: "pptx.narration.get",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          slideIndex: {
+            maximum: 1e5,
+            minimum: 0,
+            type: "integer"
+          }
+        },
+        required: [
+          "slideIndex"
+        ],
+        type: "object"
+      },
+      mutates: false,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          advanceMs: {
+            minimum: 0,
+            type: [
+              "integer",
+              "null"
+            ]
+          },
+          recordings: {
+            items: {
+              additionalProperties: false,
+              properties: {
+                durationMs: {
+                  minimum: 0,
+                  type: [
+                    "integer",
+                    "null"
+                  ]
+                },
+                objectId: {
+                  type: "string"
+                }
+              },
+              required: [
+                "objectId",
+                "durationMs"
+              ],
+              type: "object"
+            },
+            type: "array"
+          },
+          showNarration: {
+            type: "boolean"
+          },
+          slideIndex: {
+            maximum: 1e5,
+            minimum: 0,
+            type: "integer"
+          },
+          useTimings: {
+            type: "boolean"
+          }
+        },
+        required: [
+          "slideIndex",
+          "advanceMs",
+          "recordings",
+          "showNarration",
+          "useTimings"
+        ],
+        type: "object"
+      },
+      risk: "low",
+      summary: "Read embedded slide narration, its PCM duration, advance time and show playback settings.",
+      undoable: false,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "narration",
+      format: "pptx",
+      id: "pptx.narration.set",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          slides: {
+            items: {
+              additionalProperties: false,
+              properties: {
+                advanceMs: {
+                  maximum: 864e5,
+                  minimum: 0,
+                  type: "integer"
+                },
+                data: {
+                  maxLength: 139810136,
+                  minLength: 4,
+                  pattern: "^[A-Za-z0-9+/]*={0,2}$",
+                  type: "string"
+                },
+                slideIndex: {
+                  maximum: 1e5,
+                  minimum: 0,
+                  type: "integer"
+                }
+              },
+              required: [
+                "slideIndex",
+                "data"
+              ],
+              type: "object"
+            },
+            maxItems: 1e4,
+            minItems: 1,
+            type: "array"
+          }
+        },
+        required: [
+          "slides"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          changedSlides: {
+            maximum: 1e4,
+            minimum: 0,
+            type: "integer"
+          }
+        },
+        required: [
+          "changedSlides"
+        ],
+        type: "object"
+      },
+      risk: "high",
+      summary: "Replace recorded audio and slide timings together with 16-bit PCM WAV data (100 MiB total).",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
       effects: [
         "document"
       ],
@@ -54126,6 +58020,69 @@ var operation_manifest_default = {
       risk: "medium",
       summary: "Insert a bounded text box, shape, line, or connector with native EMU geometry.",
       undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "persistence"
+      ],
+      family: "object",
+      format: "pptx",
+      id: "pptx.object.copy_as_image",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          objectIds: {
+            items: {
+              maxLength: 256,
+              minLength: 1,
+              type: "string"
+            },
+            maxItems: 100,
+            minItems: 1,
+            type: "array"
+          },
+          slideIndex: {
+            maximum: 1e5,
+            minimum: 0,
+            type: "integer"
+          }
+        },
+        required: [
+          "slideIndex",
+          "objectIds"
+        ],
+        type: "object"
+      },
+      mutates: false,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          height: {
+            maximum: 8192,
+            minimum: 1,
+            type: "integer"
+          },
+          width: {
+            maximum: 8192,
+            minimum: 1,
+            type: "integer"
+          }
+        },
+        required: [
+          "width",
+          "height"
+        ],
+        type: "object"
+      },
+      risk: "low",
+      summary: "Copy explicit objects from one slide to the system clipboard as one transparent PNG. The browser must permit clipboard writes.",
+      undoable: false,
       visibility: "agent"
     },
     {
@@ -57024,12 +60981,12 @@ var operation_manifest_default = {
         additionalProperties: false,
         properties: {
           heightEmu: {
-            maximum: 9144e4,
+            maximum: 51206400,
             minimum: 914400,
             type: "integer"
           },
           widthEmu: {
-            maximum: 9144e4,
+            maximum: 51206400,
             minimum: 914400,
             type: "integer"
           }
@@ -57222,6 +61179,221 @@ var operation_manifest_default = {
       risk: "medium",
       summary: "Insert an editable SmartArt-compatible shape group with explicit EMU geometry.",
       undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "smartart",
+      format: "pptx",
+      id: "pptx.smartart.edit",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          action: {
+            enum: [
+              "setText",
+              "addBefore",
+              "addAfter",
+              "addBelow",
+              "addAbove",
+              "addBullet",
+              "addAssistant",
+              "promote",
+              "demote",
+              "moveBefore",
+              "moveAfter",
+              "delete",
+              "setLayout",
+              "setColors"
+            ],
+            type: "string"
+          },
+          colors: {
+            maxLength: 64,
+            minLength: 1,
+            type: "string"
+          },
+          layout: {
+            enum: [
+              "verticalBulletList",
+              "basicProcess",
+              "basicCycle",
+              "basicMatrix",
+              "basicVenn",
+              "basicPyramid",
+              "verticalBlockList",
+              "horizontalBulletList",
+              "verticalChevronList",
+              "chevronList",
+              "continuousBlockProcess",
+              "pyramidList",
+              "organizationChart",
+              "basicTimeline",
+              "targetList",
+              "basicTarget",
+              "hierarchyList",
+              "radialList",
+              "verticalPictureAccentList",
+              "continuousPictureList",
+              "bendingPictureAccentList"
+            ],
+            type: "string"
+          },
+          objectId: {
+            maxLength: 256,
+            minLength: 1,
+            type: "string"
+          },
+          path: {
+            items: {
+              minimum: 0,
+              type: "integer"
+            },
+            maxItems: 128,
+            type: "array"
+          },
+          slideIndex: {
+            maximum: 1e5,
+            minimum: 0,
+            type: "integer"
+          },
+          text: {
+            maxLength: 32767,
+            type: "string"
+          }
+        },
+        required: [
+          "slideIndex",
+          "objectId",
+          "action"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          objectId: {
+            type: "string"
+          },
+          path: {
+            items: {
+              minimum: 0,
+              type: "integer"
+            },
+            maxItems: 128,
+            type: "array"
+          }
+        },
+        required: [
+          "objectId",
+          "path"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Change native SmartArt node text or hierarchy, choose a supported layout, or change the colour scheme.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [],
+      family: "smartart",
+      format: "pptx",
+      id: "pptx.smartart.inspect",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          limit: {
+            maximum: 200,
+            minimum: 1,
+            type: "integer"
+          },
+          objectId: {
+            maxLength: 256,
+            minLength: 1,
+            type: "string"
+          },
+          offset: {
+            minimum: 0,
+            type: "integer"
+          },
+          slideIndex: {
+            maximum: 1e5,
+            minimum: 0,
+            type: "integer"
+          }
+        },
+        required: [
+          "slideIndex",
+          "objectId"
+        ],
+        type: "object"
+      },
+      mutates: false,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          colors: {
+            type: "string"
+          },
+          layout: {
+            type: "string"
+          },
+          nodes: {
+            items: {
+              additionalProperties: false,
+              properties: {
+                path: {
+                  items: {
+                    minimum: 0,
+                    type: "integer"
+                  },
+                  maxItems: 128,
+                  type: "array"
+                },
+                text: {
+                  type: "string"
+                }
+              },
+              required: [
+                "path",
+                "text"
+              ],
+              type: "object"
+            },
+            maxItems: 200,
+            type: "array"
+          },
+          textOnly: {
+            type: "boolean"
+          },
+          total: {
+            type: "integer"
+          }
+        },
+        required: [
+          "textOnly",
+          "total",
+          "nodes"
+        ],
+        type: "object"
+      },
+      risk: "low",
+      summary: "Read a native SmartArt frame, its layout and the paths of its editable diagram items.",
+      undoable: false,
       visibility: "agent"
     },
     {
@@ -57904,6 +62076,9 @@ var operation_manifest_default = {
       inputSchema: {
         additionalProperties: false,
         properties: {
+          bandedColumns: {
+            type: "boolean"
+          },
           bandedRows: {
             type: "boolean"
           },
@@ -57948,7 +62123,16 @@ var operation_manifest_default = {
             minItems: 1,
             type: "array"
           },
+          firstColumn: {
+            type: "boolean"
+          },
           firstRow: {
+            type: "boolean"
+          },
+          lastColumn: {
+            type: "boolean"
+          },
+          lastRow: {
             type: "boolean"
           },
           rtl: {
@@ -57965,6 +62149,11 @@ var operation_manifest_default = {
             maximum: 1e5,
             minimum: 0,
             type: "integer"
+          },
+          styleId: {
+            maxLength: 38,
+            pattern: "^\\{[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\\}$",
+            type: "string"
           },
           styleName: {
             enum: [
@@ -58661,6 +62850,69 @@ var operation_manifest_default = {
       visibility: "agent"
     },
     {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "calculation",
+      format: "xlsx",
+      id: "xlsx.calculation.data_table",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          columnInputCell: {
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          rowInputCell: {
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          tableRange: {
+            maxLength: 25,
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}:[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          }
+        },
+        required: [
+          "tableRange"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          cells: {
+            maximum: 1e4,
+            minimum: 1,
+            type: "integer"
+          },
+          kind: {
+            enum: [
+              "column",
+              "row",
+              "grid"
+            ],
+            type: "string"
+          }
+        },
+        required: [
+          "kind",
+          "cells"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Evaluate a one- or two-variable data table on the active sheet and write the results as values.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
       atomic: false,
       compatibilityAliases: [],
       context: [
@@ -58832,6 +63084,143 @@ var operation_manifest_default = {
       context: [
         "document"
       ],
+      effects: [],
+      family: "cell",
+      format: "xlsx",
+      id: "xlsx.cell.read_picture",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          address: {
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          sheet: {
+            maxLength: 31,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "sheet",
+          "address"
+        ],
+        type: "object"
+      },
+      mutates: false,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          address: {
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          picture: {
+            additionalProperties: false,
+            properties: {
+              mediaType: {
+                type: "string"
+              },
+              name: {
+                type: "string"
+              }
+            },
+            required: [
+              "mediaType"
+            ],
+            type: [
+              "object",
+              "null"
+            ]
+          },
+          sheet: {
+            maxLength: 31,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "sheet",
+          "address",
+          "picture"
+        ],
+        type: "object"
+      },
+      risk: "low",
+      summary: "Read the native picture stored as an Excel cell value.",
+      undoable: false,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "cell",
+      format: "xlsx",
+      id: "xlsx.cell.remove_picture",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          address: {
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          sheet: {
+            maxLength: 31,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "sheet",
+          "address"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          address: {
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          changed: {
+            enum: [
+              0,
+              1
+            ],
+            type: "integer"
+          },
+          sheet: {
+            maxLength: 31,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "sheet",
+          "address",
+          "changed"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Clear the picture value of an Excel cell while retaining its formatting.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
       effects: [
         "document",
         "selection"
@@ -58891,6 +63280,162 @@ var operation_manifest_default = {
       summary: "Set one explicit formula in an XLSX cell.",
       undoable: true,
       visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "cell",
+      format: "xlsx",
+      id: "xlsx.cell.set_picture",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          address: {
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          path: {
+            maxLength: 1024,
+            minLength: 1,
+            type: "string"
+          },
+          sheet: {
+            maxLength: 31,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "sheet",
+          "address",
+          "path"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          address: {
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          changed: {
+            enum: [
+              0,
+              1
+            ],
+            type: "integer"
+          },
+          sheet: {
+            maxLength: 31,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "sheet",
+          "address",
+          "changed"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Place a local PNG, JPEG or GIF in the cell, replacing its current value.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "cell",
+      format: "xlsx",
+      id: "xlsx.cell.set_picture_staged",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          address: {
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          blobId: {
+            type: "string"
+          },
+          data: {
+            additionalProperties: false,
+            description: "Hydrated ArrayBuffer supplied by the live-session host bridge.",
+            properties: {},
+            required: [],
+            type: "object"
+          },
+          name: {
+            type: "string"
+          },
+          sheet: {
+            maxLength: 31,
+            minLength: 1,
+            type: "string"
+          },
+          size: {
+            maximum: 20971520,
+            minimum: 1,
+            type: "integer"
+          }
+        },
+        required: [
+          "sheet",
+          "address",
+          "blobId",
+          "name",
+          "size",
+          "data"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          address: {
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          changed: {
+            enum: [
+              0,
+              1
+            ],
+            type: "integer"
+          },
+          sheet: {
+            maxLength: 31,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "sheet",
+          "address",
+          "changed"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Place a hydrated staged picture in the addressed Excel cell.",
+      undoable: true,
+      visibility: "internal"
     },
     {
       atomic: true,
@@ -59185,6 +63730,17 @@ var operation_manifest_default = {
                 name: {
                   type: "string"
                 },
+                plot: {
+                  enum: [
+                    "barChart",
+                    "areaChart",
+                    "lineChart"
+                  ],
+                  type: "string"
+                },
+                secondaryAxis: {
+                  type: "boolean"
+                },
                 values: {
                   items: {
                     type: "number"
@@ -59320,6 +63876,54 @@ var operation_manifest_default = {
               "left"
             ],
             type: "string"
+          },
+          series: {
+            items: {
+              additionalProperties: false,
+              properties: {
+                categories: {
+                  items: {
+                    maxLength: 255,
+                    type: "string"
+                  },
+                  maxItems: 1e3,
+                  type: "array"
+                },
+                categoriesRef: {
+                  maxLength: 512,
+                  minLength: 1,
+                  type: "string"
+                },
+                index: {
+                  maximum: 255,
+                  minimum: 0,
+                  type: "integer"
+                },
+                name: {
+                  maxLength: 255,
+                  type: "string"
+                },
+                values: {
+                  items: {
+                    type: "number"
+                  },
+                  maxItems: 1e3,
+                  type: "array"
+                },
+                valuesRef: {
+                  maxLength: 512,
+                  minLength: 1,
+                  type: "string"
+                }
+              },
+              required: [
+                "index"
+              ],
+              type: "object"
+            },
+            maxItems: 24,
+            minItems: 1,
+            type: "array"
           },
           title: {
             type: "string"
@@ -59722,6 +64326,500 @@ var operation_manifest_default = {
       },
       risk: "medium",
       summary: "Set an explicit XLSX column span to a final character width.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "comment",
+      format: "xlsx",
+      id: "xlsx.comment.add",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          address: {
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          author: {
+            maxLength: 255,
+            minLength: 1,
+            type: "string"
+          },
+          sheet: {
+            maxLength: 31,
+            minLength: 1,
+            type: "string"
+          },
+          text: {
+            maxLength: 32767,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "sheet",
+          "address",
+          "text"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          address: {
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          changed: {
+            enum: [
+              0,
+              1
+            ],
+            type: "integer"
+          },
+          sheet: {
+            maxLength: 31,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "sheet",
+          "address",
+          "changed"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Start a local Excel comment thread on an empty comment or note anchor.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "comment",
+      format: "xlsx",
+      id: "xlsx.comment.edit",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          address: {
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          messageId: {
+            maxLength: 255,
+            minLength: 1,
+            type: "string"
+          },
+          sheet: {
+            maxLength: 31,
+            minLength: 1,
+            type: "string"
+          },
+          text: {
+            maxLength: 32767,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "sheet",
+          "address",
+          "messageId",
+          "text"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          address: {
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          changed: {
+            enum: [
+              0,
+              1
+            ],
+            type: "integer"
+          },
+          sheet: {
+            maxLength: 31,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "sheet",
+          "address",
+          "changed"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Edit one existing message by its ID, retaining reviewer and date.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [],
+      family: "comment",
+      format: "xlsx",
+      id: "xlsx.comment.read",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          address: {
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          limit: {
+            maximum: 50,
+            minimum: 1,
+            type: "integer"
+          },
+          offset: {
+            minimum: 0,
+            type: "integer"
+          },
+          sheet: {
+            maxLength: 31,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "sheet",
+          "address"
+        ],
+        type: "object"
+      },
+      mutates: false,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          address: {
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          nextOffset: {
+            type: [
+              "integer",
+              "null"
+            ]
+          },
+          sheet: {
+            maxLength: 31,
+            minLength: 1,
+            type: "string"
+          },
+          thread: {
+            additionalProperties: false,
+            properties: {
+              author: {
+                type: "string"
+              },
+              date: {
+                type: "string"
+              },
+              id: {
+                type: "string"
+              },
+              replies: {
+                items: {
+                  additionalProperties: false,
+                  properties: {
+                    author: {
+                      type: "string"
+                    },
+                    date: {
+                      type: "string"
+                    },
+                    id: {
+                      type: "string"
+                    },
+                    parentId: {
+                      type: "string"
+                    },
+                    text: {
+                      type: "string"
+                    }
+                  },
+                  required: [
+                    "id",
+                    "author",
+                    "date",
+                    "text",
+                    "parentId"
+                  ],
+                  type: "object"
+                },
+                maxItems: 50,
+                type: "array"
+              },
+              resolved: {
+                type: "boolean"
+              },
+              text: {
+                type: "string"
+              }
+            },
+            required: [
+              "id",
+              "author",
+              "date",
+              "text",
+              "resolved",
+              "replies"
+            ],
+            type: [
+              "object",
+              "null"
+            ]
+          }
+        },
+        required: [
+          "sheet",
+          "address",
+          "thread",
+          "nextOffset"
+        ],
+        type: "object"
+      },
+      risk: "low",
+      summary: "Read the addressed cell\u2019s threaded discussion and a page of replies in document order.",
+      undoable: false,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document",
+        "selection"
+      ],
+      family: "comment",
+      format: "xlsx",
+      id: "xlsx.comment.remove",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          address: {
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          sheet: {
+            maxLength: 31,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "sheet",
+          "address"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          address: {
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          changed: {
+            enum: [
+              0,
+              1
+            ],
+            type: "integer"
+          },
+          sheet: {
+            maxLength: 31,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "sheet",
+          "address",
+          "changed"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Remove the addressed Excel comment thread with its replies.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "comment",
+      format: "xlsx",
+      id: "xlsx.comment.reply",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          address: {
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          author: {
+            maxLength: 255,
+            minLength: 1,
+            type: "string"
+          },
+          sheet: {
+            maxLength: 31,
+            minLength: 1,
+            type: "string"
+          },
+          text: {
+            maxLength: 32767,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "sheet",
+          "address",
+          "text"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          address: {
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          changed: {
+            enum: [
+              0,
+              1
+            ],
+            type: "integer"
+          },
+          sheet: {
+            maxLength: 31,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "sheet",
+          "address",
+          "changed"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Append a reply to an open Excel comment thread.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "comment",
+      format: "xlsx",
+      id: "xlsx.comment.set_resolved",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          address: {
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          resolved: {
+            type: "boolean"
+          },
+          sheet: {
+            maxLength: 31,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "sheet",
+          "address",
+          "resolved"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          address: {
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          changed: {
+            enum: [
+              0,
+              1
+            ],
+            type: "integer"
+          },
+          sheet: {
+            maxLength: 31,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "sheet",
+          "address",
+          "changed"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Resolve or reopen the addressed Excel comment thread.",
       undoable: true,
       visibility: "agent"
     },
@@ -61117,6 +66215,84 @@ var operation_manifest_default = {
       context: [
         "document"
       ],
+      effects: [],
+      family: "formula",
+      format: "xlsx",
+      id: "xlsx.formula.list",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          after: {
+            pattern: "^[A-Z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          limit: {
+            maximum: 100,
+            minimum: 1,
+            type: "integer"
+          },
+          sheet: {
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "sheet"
+        ],
+        type: "object"
+      },
+      mutates: false,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          items: {
+            items: {
+              additionalProperties: false,
+              properties: {
+                address: {
+                  type: "string"
+                },
+                formula: {
+                  type: "string"
+                }
+              },
+              required: [
+                "address",
+                "formula"
+              ],
+              type: "object"
+            },
+            maxItems: 100,
+            type: "array"
+          },
+          nextAfter: {
+            type: [
+              "string",
+              "null"
+            ]
+          },
+          sheet: {
+            type: "string"
+          }
+        },
+        required: [
+          "sheet",
+          "items",
+          "nextAfter"
+        ],
+        type: "object"
+      },
+      risk: "low",
+      summary: "Read a page of current worksheet formulas in row and column order. Pass nextAfter as after to continue.",
+      undoable: false,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
       effects: [
         "document",
         "selection"
@@ -61547,6 +66723,88 @@ var operation_manifest_default = {
       context: [
         "document"
       ],
+      effects: [],
+      family: "note",
+      format: "xlsx",
+      id: "xlsx.note.read_picture",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          address: {
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          sheet: {
+            maxLength: 31,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "sheet",
+          "address"
+        ],
+        type: "object"
+      },
+      mutates: false,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          address: {
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          picture: {
+            additionalProperties: false,
+            properties: {
+              heightPx: {
+                type: "number"
+              },
+              mediaType: {
+                type: "string"
+              },
+              name: {
+                type: "string"
+              },
+              widthPx: {
+                type: "number"
+              }
+            },
+            required: [
+              "name",
+              "mediaType",
+              "widthPx",
+              "heightPx"
+            ],
+            type: [
+              "object",
+              "null"
+            ]
+          },
+          sheet: {
+            maxLength: 31,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "sheet",
+          "address",
+          "picture"
+        ],
+        type: "object"
+      },
+      risk: "low",
+      summary: "Read image metadata for the ordinary note at an XLSX cell.",
+      undoable: false,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
       effects: [
         "document",
         "selection"
@@ -61596,6 +66854,70 @@ var operation_manifest_default = {
       },
       risk: "medium",
       summary: "Remove the note from one explicitly addressed XLSX cell.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "note",
+      format: "xlsx",
+      id: "xlsx.note.remove_picture",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          address: {
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          sheet: {
+            maxLength: 31,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "sheet",
+          "address"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          address: {
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          changed: {
+            enum: [
+              0,
+              1
+            ],
+            type: "integer"
+          },
+          sheet: {
+            maxLength: 31,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "sheet",
+          "address",
+          "changed"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Remove the picture fill from an ordinary note and retain its text.",
       undoable: true,
       visibility: "agent"
     },
@@ -61660,6 +66982,162 @@ var operation_manifest_default = {
       summary: "Set the note text on one explicitly addressed XLSX cell.",
       undoable: true,
       visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "note",
+      format: "xlsx",
+      id: "xlsx.note.set_picture",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          address: {
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          path: {
+            maxLength: 1024,
+            minLength: 1,
+            type: "string"
+          },
+          sheet: {
+            maxLength: 31,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "sheet",
+          "address",
+          "path"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          address: {
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          changed: {
+            enum: [
+              0,
+              1
+            ],
+            type: "integer"
+          },
+          sheet: {
+            maxLength: 31,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "sheet",
+          "address",
+          "changed"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Attach a local PNG, JPEG or GIF to the addressed ordinary note.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "note",
+      format: "xlsx",
+      id: "xlsx.note.set_picture_staged",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          address: {
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          blobId: {
+            type: "string"
+          },
+          data: {
+            additionalProperties: false,
+            description: "Hydrated ArrayBuffer supplied by the live-session host bridge.",
+            properties: {},
+            required: [],
+            type: "object"
+          },
+          name: {
+            type: "string"
+          },
+          sheet: {
+            maxLength: 31,
+            minLength: 1,
+            type: "string"
+          },
+          size: {
+            maximum: 20971520,
+            minimum: 1,
+            type: "integer"
+          }
+        },
+        required: [
+          "sheet",
+          "address",
+          "blobId",
+          "name",
+          "size",
+          "data"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          address: {
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          changed: {
+            enum: [
+              0,
+              1
+            ],
+            type: "integer"
+          },
+          sheet: {
+            maxLength: 31,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "sheet",
+          "address",
+          "changed"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Attach a hydrated staged picture to the addressed ordinary note.",
+      undoable: true,
+      visibility: "internal"
     },
     {
       atomic: true,
@@ -61908,8 +67386,18 @@ var operation_manifest_default = {
                     "count",
                     "average",
                     "max",
-                    "min"
+                    "min",
+                    "stdDev",
+                    "stdDevp",
+                    "var",
+                    "varp"
                   ],
+                  type: "string"
+                },
+                baseField: {
+                  type: "string"
+                },
+                baseItem: {
                   type: "string"
                 },
                 field: {
@@ -61926,6 +67414,17 @@ var operation_manifest_default = {
                     "percentOfTotal",
                     "percentOfRow",
                     "percentOfCol",
+                    "percentOfParentRow",
+                    "percentOfParentCol",
+                    "index",
+                    "percentOf",
+                    "percentOfParent",
+                    "difference",
+                    "percentDiff",
+                    "runTotal",
+                    "percentOfRunningTotal",
+                    "rankAscending",
+                    "rankDescending",
                     null
                   ],
                   type: [
@@ -62069,6 +67568,137 @@ var operation_manifest_default = {
       visibility: "agent"
     },
     {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [],
+      family: "pivot",
+      format: "xlsx",
+      id: "xlsx.pivot.read_olap_slicer",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          limit: {
+            maximum: 100,
+            minimum: 1,
+            type: "integer"
+          },
+          list: {
+            enum: [
+              "members",
+              "selections"
+            ],
+            type: "string"
+          },
+          offset: {
+            maximum: 4294967295,
+            minimum: 0,
+            type: "integer"
+          },
+          slicerName: {
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "slicerName"
+        ],
+        type: "object"
+      },
+      mutates: false,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          count: {
+            minimum: 0,
+            type: "integer"
+          },
+          items: {
+            items: {
+              additionalProperties: false,
+              properties: {
+                caption: {
+                  type: "string"
+                },
+                index: {
+                  minimum: 0,
+                  type: "integer"
+                },
+                name: {
+                  type: "string"
+                },
+                noData: {
+                  type: "boolean"
+                },
+                parents: {
+                  items: {
+                    type: "string"
+                  },
+                  type: "array"
+                }
+              },
+              required: [
+                "name",
+                "parents"
+              ],
+              type: "object"
+            },
+            maxItems: 100,
+            type: "array"
+          },
+          level: {
+            minimum: 0,
+            type: "integer"
+          },
+          levelCaption: {
+            type: "string"
+          },
+          levelName: {
+            type: "string"
+          },
+          list: {
+            enum: [
+              "members",
+              "selections"
+            ],
+            type: "string"
+          },
+          nextOffset: {
+            minimum: 0,
+            type: [
+              "integer",
+              "null"
+            ]
+          },
+          slicerName: {
+            type: "string"
+          },
+          totalMembers: {
+            minimum: 0,
+            type: "integer"
+          }
+        },
+        required: [
+          "slicerName",
+          "list",
+          "level",
+          "levelName",
+          "levelCaption",
+          "totalMembers",
+          "count",
+          "items",
+          "nextOffset"
+        ],
+        type: "object"
+      },
+      risk: "low",
+      summary: "Read one page of locally cached OLAP members or saved selections. Use the slicer name from selection.pivotControls. Offset counts cached entries. The source member index can be sparse.",
+      undoable: false,
+      visibility: "agent"
+    },
+    {
       atomic: false,
       compatibilityAliases: [],
       context: [
@@ -62193,6 +67823,236 @@ var operation_manifest_default = {
       visibility: "agent"
     },
     {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "pivot",
+      format: "xlsx",
+      id: "xlsx.pivot.set_slicer",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          connectedPivotIds: {
+            items: {
+              maxLength: 255,
+              pattern: "^xl/pivotTables/[A-Za-z0-9._-]+\\.xml$",
+              type: "string"
+            },
+            maxItems: 100,
+            minItems: 1,
+            type: "array"
+          },
+          enabled: {
+            type: "boolean"
+          },
+          field: {
+            maxLength: 255,
+            minLength: 1,
+            type: "string"
+          },
+          pivotId: {
+            maxLength: 255,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "pivotId",
+          "field",
+          "enabled"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          connectedPivotIds: {
+            items: {
+              maxLength: 255,
+              pattern: "^xl/pivotTables/[A-Za-z0-9._-]+\\.xml$",
+              type: "string"
+            },
+            maxItems: 100,
+            minItems: 1,
+            type: "array"
+          },
+          enabled: {
+            type: "boolean"
+          },
+          field: {
+            maxLength: 255,
+            minLength: 1,
+            type: "string"
+          },
+          pivotId: {
+            maxLength: 255,
+            minLength: 1,
+            type: "string"
+          }
+        },
+        required: [
+          "pivotId",
+          "field",
+          "enabled"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Create or remove a native slicer for a named PivotTable dimension. connectedPivotIds replaces its report connections with reports sharing the same PivotCache.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "pivot",
+      format: "xlsx",
+      id: "xlsx.pivot.set_timeline",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          connectedPivotIds: {
+            items: {
+              maxLength: 255,
+              pattern: "^xl/pivotTables/[A-Za-z0-9._-]+\\.xml$",
+              type: "string"
+            },
+            maxItems: 100,
+            minItems: 1,
+            type: "array"
+          },
+          enabled: {
+            type: "boolean"
+          },
+          endMonth: {
+            pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$",
+            type: "string"
+          },
+          endPeriod: {
+            maxLength: 10,
+            minLength: 4,
+            pattern: "^[0-9]{4}(-Q[1-4]|-(0[1-9]|1[0-2])(-[0-9]{2})?)?$",
+            type: "string"
+          },
+          field: {
+            maxLength: 255,
+            minLength: 1,
+            type: "string"
+          },
+          level: {
+            enum: [
+              "year",
+              "quarter",
+              "month",
+              "day"
+            ],
+            type: "string"
+          },
+          pivotId: {
+            maxLength: 255,
+            minLength: 1,
+            type: "string"
+          },
+          startMonth: {
+            pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$",
+            type: "string"
+          },
+          startPeriod: {
+            maxLength: 10,
+            minLength: 4,
+            pattern: "^[0-9]{4}(-Q[1-4]|-(0[1-9]|1[0-2])(-[0-9]{2})?)?$",
+            type: "string"
+          }
+        },
+        required: [
+          "pivotId",
+          "field",
+          "enabled"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          connectedPivotIds: {
+            items: {
+              maxLength: 255,
+              pattern: "^xl/pivotTables/[A-Za-z0-9._-]+\\.xml$",
+              type: "string"
+            },
+            maxItems: 100,
+            minItems: 1,
+            type: "array"
+          },
+          enabled: {
+            type: "boolean"
+          },
+          endMonth: {
+            pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$",
+            type: "string"
+          },
+          endPeriod: {
+            maxLength: 10,
+            minLength: 4,
+            pattern: "^[0-9]{4}(-Q[1-4]|-(0[1-9]|1[0-2])(-[0-9]{2})?)?$",
+            type: "string"
+          },
+          field: {
+            maxLength: 255,
+            minLength: 1,
+            type: "string"
+          },
+          level: {
+            enum: [
+              "year",
+              "quarter",
+              "month",
+              "day"
+            ],
+            type: "string"
+          },
+          pivotId: {
+            maxLength: 255,
+            minLength: 1,
+            type: "string"
+          },
+          startMonth: {
+            pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$",
+            type: "string"
+          },
+          startPeriod: {
+            maxLength: 10,
+            minLength: 4,
+            pattern: "^[0-9]{4}(-Q[1-4]|-(0[1-9]|1[0-2])(-[0-9]{2})?)?$",
+            type: "string"
+          }
+        },
+        required: [
+          "pivotId",
+          "field",
+          "enabled"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Create, connect, zoom, filter, clear or remove a native PivotTable timeline. connectedPivotIds replaces its same-source reports. Select inclusive YYYY, YYYY-Qn, YYYY-MM or YYYY-MM-DD periods. Changing only connections or level keeps the selection. startMonth and endMonth select complete months.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
       atomic: false,
       compatibilityAliases: [],
       context: [
@@ -62247,8 +68107,18 @@ var operation_manifest_default = {
                     "count",
                     "average",
                     "max",
-                    "min"
+                    "min",
+                    "stdDev",
+                    "stdDevp",
+                    "var",
+                    "varp"
                   ],
+                  type: "string"
+                },
+                baseField: {
+                  type: "string"
+                },
+                baseItem: {
                   type: "string"
                 },
                 field: {
@@ -62265,6 +68135,17 @@ var operation_manifest_default = {
                     "percentOfTotal",
                     "percentOfRow",
                     "percentOfCol",
+                    "percentOfParentRow",
+                    "percentOfParentCol",
+                    "index",
+                    "percentOf",
+                    "percentOfParent",
+                    "difference",
+                    "percentDiff",
+                    "runTotal",
+                    "percentOfRunningTotal",
+                    "rankAscending",
+                    "rankDescending",
                     null
                   ],
                   type: [
@@ -67327,7 +73208,473 @@ var operation_manifest_default = {
       visibility: "agent"
     },
     {
-      atomic: false,
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "view"
+      ],
+      family: "spelling",
+      format: "xlsx",
+      id: "xlsx.spelling.check",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          limit: {
+            maximum: 100,
+            minimum: 1,
+            type: "integer"
+          },
+          offset: {
+            minimum: 0,
+            type: "integer"
+          },
+          restart: {
+            type: "boolean"
+          },
+          sheet: {
+            minLength: 1,
+            type: "string"
+          }
+        },
+        type: "object"
+      },
+      mutates: false,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          checkedCells: {
+            type: "integer"
+          },
+          enabled: {
+            type: "boolean"
+          },
+          findings: {
+            items: {
+              additionalProperties: false,
+              properties: {
+                address: {
+                  type: "string"
+                },
+                sheet: {
+                  type: "string"
+                },
+                word: {
+                  type: "string"
+                }
+              },
+              required: [
+                "sheet",
+                "address",
+                "word"
+              ],
+              type: "object"
+            },
+            maxItems: 100,
+            type: "array"
+          },
+          language: {
+            type: "string"
+          },
+          loadedOnly: {
+            type: "boolean"
+          },
+          nextOffset: {
+            type: [
+              "integer",
+              "null"
+            ]
+          },
+          total: {
+            type: "integer"
+          },
+          truncated: {
+            type: "boolean"
+          }
+        },
+        required: [
+          "enabled",
+          "findings",
+          "total",
+          "checkedCells",
+          "loadedOnly",
+          "truncated",
+          "language",
+          "nextOffset"
+        ],
+        type: "object"
+      },
+      risk: "low",
+      summary: "Check current workbook text with the offline US English dictionary. Set restart to clear individual cell dismissals.",
+      undoable: false,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "view"
+      ],
+      family: "spelling",
+      format: "xlsx",
+      id: "xlsx.spelling.ignore",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          address: {
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          scope: {
+            enum: [
+              "cell",
+              "workbook"
+            ],
+            type: "string"
+          },
+          sheet: {
+            minLength: 1,
+            type: "string"
+          },
+          word: {
+            maxLength: 64,
+            minLength: 2,
+            type: "string"
+          }
+        },
+        required: [
+          "word",
+          "scope"
+        ],
+        type: "object"
+      },
+      mutates: false,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          scope: {
+            enum: [
+              "cell",
+              "workbook"
+            ],
+            type: "string"
+          },
+          word: {
+            maxLength: 64,
+            minLength: 2,
+            type: "string"
+          }
+        },
+        required: [
+          "word",
+          "scope"
+        ],
+        type: "object"
+      },
+      risk: "low",
+      summary: "Dismiss a word in one cell until rechecking, or throughout the currently open workbook.",
+      undoable: false,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "view",
+        "persistence"
+      ],
+      family: "spelling",
+      format: "xlsx",
+      id: "xlsx.spelling.learn",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          word: {
+            maxLength: 64,
+            minLength: 2,
+            type: "string"
+          }
+        },
+        required: [
+          "word"
+        ],
+        type: "object"
+      },
+      mutates: false,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          persisted: {
+            type: "boolean"
+          },
+          word: {
+            maxLength: 64,
+            minLength: 2,
+            type: "string"
+          }
+        },
+        required: [
+          "word",
+          "persisted"
+        ],
+        type: "object"
+      },
+      risk: "low",
+      summary: "Add a word to the browser\u2019s local spelling dictionary for future workbooks.",
+      undoable: false,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "spelling",
+      format: "xlsx",
+      id: "xlsx.spelling.replace",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          address: {
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          replacement: {
+            maxLength: 128,
+            minLength: 1,
+            type: "string"
+          },
+          sheet: {
+            minLength: 1,
+            type: "string"
+          },
+          word: {
+            maxLength: 64,
+            minLength: 2,
+            type: "string"
+          }
+        },
+        required: [
+          "sheet",
+          "address",
+          "word",
+          "replacement"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          address: {
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          replacement: {
+            maxLength: 128,
+            minLength: 1,
+            type: "string"
+          },
+          sheet: {
+            minLength: 1,
+            type: "string"
+          },
+          word: {
+            maxLength: 64,
+            minLength: 2,
+            type: "string"
+          }
+        },
+        required: [
+          "sheet",
+          "address",
+          "word",
+          "replacement"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Correct the first matching word in a text cell, preserving its formatting and native Undo.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "spelling",
+      format: "xlsx",
+      id: "xlsx.spelling.replace_all",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          replacement: {
+            maxLength: 128,
+            minLength: 1,
+            type: "string"
+          },
+          sheet: {
+            minLength: 1,
+            type: "string"
+          },
+          word: {
+            maxLength: 64,
+            minLength: 2,
+            type: "string"
+          }
+        },
+        required: [
+          "word",
+          "replacement"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          changedCells: {
+            type: "integer"
+          },
+          checkedCells: {
+            type: "integer"
+          },
+          loadedOnly: {
+            type: "boolean"
+          },
+          occurrences: {
+            type: "integer"
+          },
+          truncated: {
+            type: "boolean"
+          }
+        },
+        required: [
+          "changedCells",
+          "occurrences",
+          "checkedCells",
+          "loadedOnly",
+          "truncated"
+        ],
+        type: "object"
+      },
+      risk: "high",
+      summary: "Correct every occurrence of a word in the checked workbook text, optionally within one sheet, as one native Undo.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "view",
+        "persistence"
+      ],
+      family: "spelling",
+      format: "xlsx",
+      id: "xlsx.spelling.set_enabled",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          enabled: {
+            type: "boolean"
+          }
+        },
+        required: [
+          "enabled"
+        ],
+        type: "object"
+      },
+      mutates: false,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          enabled: {
+            type: "boolean"
+          },
+          persisted: {
+            type: "boolean"
+          }
+        },
+        required: [
+          "enabled",
+          "persisted"
+        ],
+        type: "object"
+      },
+      risk: "low",
+      summary: "Turn worksheet proofing and spelling in comment fields on or off for this browser.",
+      undoable: false,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [],
+      family: "spelling",
+      format: "xlsx",
+      id: "xlsx.spelling.suggest",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          word: {
+            maxLength: 64,
+            minLength: 2,
+            type: "string"
+          }
+        },
+        required: [
+          "word"
+        ],
+        type: "object"
+      },
+      mutates: false,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          suggestions: {
+            items: {
+              type: "string"
+            },
+            maxItems: 5,
+            type: "array"
+          }
+        },
+        required: [
+          "suggestions"
+        ],
+        type: "object"
+      },
+      risk: "low",
+      summary: "Suggest up to five offline US English corrections for one spelling.",
+      undoable: false,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
       compatibilityAliases: [],
       context: [
         "document"
@@ -67349,14 +73696,8 @@ var operation_manifest_default = {
             type: "string"
           },
           style: {
-            enum: [
-              "TableStyleLight1",
-              "TableStyleLight9",
-              "TableStyleMedium2",
-              "TableStyleMedium4",
-              "TableStyleMedium7",
-              "TableStyleDark2"
-            ],
+            maxLength: 255,
+            minLength: 1,
             type: "string"
           }
         },
@@ -67381,14 +73722,8 @@ var operation_manifest_default = {
             type: "string"
           },
           style: {
-            enum: [
-              "TableStyleLight1",
-              "TableStyleLight9",
-              "TableStyleMedium2",
-              "TableStyleMedium4",
-              "TableStyleMedium7",
-              "TableStyleDark2"
-            ],
+            maxLength: 255,
+            minLength: 1,
             type: "string"
           }
         },
@@ -67402,7 +73737,7 @@ var operation_manifest_default = {
       },
       risk: "high",
       summary: "Create a styled XLSX table over an explicit range.",
-      undoable: false,
+      undoable: true,
       visibility: "agent"
     },
     {
@@ -67755,6 +74090,234 @@ var operation_manifest_default = {
       visibility: "agent"
     },
     {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [],
+      family: "table",
+      format: "xlsx",
+      id: "xlsx.table.list_styles",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          limit: {
+            maximum: 100,
+            minimum: 1,
+            type: "integer"
+          },
+          offset: {
+            minimum: 0,
+            type: "integer"
+          },
+          source: {
+            enum: [
+              "builtin",
+              "workbook"
+            ],
+            type: "string"
+          }
+        },
+        type: "object"
+      },
+      mutates: false,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          nextOffset: {
+            type: [
+              "integer",
+              "null"
+            ]
+          },
+          styles: {
+            items: {
+              additionalProperties: false,
+              properties: {
+                name: {
+                  type: "string"
+                },
+                source: {
+                  enum: [
+                    "builtin",
+                    "workbook"
+                  ],
+                  type: "string"
+                }
+              },
+              required: [
+                "name",
+                "source"
+              ],
+              type: "object"
+            },
+            maxItems: 100,
+            type: "array"
+          }
+        },
+        required: [
+          "styles",
+          "nextOffset"
+        ],
+        type: "object"
+      },
+      risk: "low",
+      summary: "List built-in Excel table styles and the styles defined in the open workbook.",
+      undoable: false,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "table",
+      format: "xlsx",
+      id: "xlsx.table.set_design",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          bandedColumns: {
+            type: "boolean"
+          },
+          bandedRows: {
+            type: "boolean"
+          },
+          filterButton: {
+            type: "boolean"
+          },
+          firstColumn: {
+            type: "boolean"
+          },
+          headerRow: {
+            type: "boolean"
+          },
+          lastColumn: {
+            type: "boolean"
+          },
+          name: {
+            maxLength: 255,
+            minLength: 1,
+            type: "string"
+          },
+          range: {
+            maxLength: 25,
+            pattern: "^[A-Za-z]{1,3}[1-9][0-9]{0,6}:[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            type: "string"
+          },
+          sheet: {
+            minLength: 1,
+            type: "string"
+          },
+          table: {
+            maxLength: 255,
+            minLength: 1,
+            type: "string"
+          },
+          totalsRow: {
+            type: "boolean"
+          }
+        },
+        required: [
+          "sheet",
+          "table"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          changed: {
+            type: "boolean"
+          },
+          range: {
+            type: "string"
+          },
+          table: {
+            type: "string"
+          }
+        },
+        required: [
+          "table",
+          "range",
+          "changed"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Rename or resize an imported Excel table and set its header, totals, filter and style options.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
+      atomic: true,
+      compatibilityAliases: [],
+      context: [
+        "document"
+      ],
+      effects: [
+        "document"
+      ],
+      family: "table",
+      format: "xlsx",
+      id: "xlsx.table.set_style",
+      inputSchema: {
+        additionalProperties: false,
+        properties: {
+          sheet: {
+            type: "string"
+          },
+          style: {
+            maxLength: 255,
+            minLength: 1,
+            type: "string"
+          },
+          table: {
+            type: "string"
+          }
+        },
+        required: [
+          "sheet",
+          "table",
+          "style"
+        ],
+        type: "object"
+      },
+      mutates: true,
+      outputSchema: {
+        additionalProperties: false,
+        properties: {
+          sheet: {
+            type: "string"
+          },
+          style: {
+            maxLength: 255,
+            minLength: 1,
+            type: "string"
+          },
+          table: {
+            type: "string"
+          }
+        },
+        required: [
+          "sheet",
+          "table",
+          "style"
+        ],
+        type: "object"
+      },
+      risk: "medium",
+      summary: "Apply a built-in or workbook-defined style to an existing named Excel table.",
+      undoable: true,
+      visibility: "agent"
+    },
+    {
       atomic: false,
       compatibilityAliases: [],
       context: [
@@ -67877,7 +74440,7 @@ var release_readiness_default = {
     pdf: true
   },
   upstreamCommit: "dc4d7e5927864498913b7ba42d0da06cc7cf628e",
-  sourceFingerprint: "d22d70f517d149c1df94d3401a282041c494e58fac1f447be42e6dda8824d3b6"
+  sourceFingerprint: "fd0e197b51923af1fc43e89f12ad4954e42b52a84b3fc8a0e4034945e32cc55a"
 };
 
 // src/capabilities.ts
@@ -68384,7 +74947,7 @@ function stagedFileOperation(format) {
   return STAGED_FILE_OPERATIONS[format];
 }
 function stagedImageOperation(format, sourceOperation) {
-  const operation = format === "docx" ? sourceOperation === "docx.image.replace" ? "docx.image.replace_staged" : "docx.image.insert_staged" : format === "markdown" ? "markdown.image.insert_staged" : "xlsx.image.add_staged";
+  const operation = format === "markdown" ? "markdown.image.insert_staged" : sourceOperation + "_staged";
   return resolveRegisteredOperation(format, operation, "internal")?.id ?? operation;
 }
 function stagedCompareOperation() {
@@ -68500,7 +75063,13 @@ server.registerResource(
         uri: PPTX_RESOURCE_URI,
         mimeType: RESOURCE_MIME_TYPE,
         text: await editorHtml("pptx"),
-        _meta: { ui: { prefersBorder: false, csp: { connectDomains: [], resourceDomains: [] } } }
+        _meta: {
+          ui: {
+            prefersBorder: false,
+            csp: { connectDomains: [], resourceDomains: [] },
+            permissions: { clipboardWrite: {}, microphone: {} }
+          }
+        }
       }
     ]
   })
@@ -68816,7 +75385,7 @@ server.registerTool(
           `Operation ${descriptor.id} requires a current editor selection.`
         );
       }
-      if (session.format === "xlsx" && descriptor.id === "xlsx.image.add" || session.format === "markdown" && descriptor.id === "markdown.image.insert" || session.format === "docx" && (descriptor.id === "docx.image.insert" || descriptor.id === "docx.image.replace")) {
+      if (session.format === "xlsx" && ["xlsx.image.add", "xlsx.note.set_picture", "xlsx.cell.set_picture"].includes(descriptor.id) || session.format === "markdown" && descriptor.id === "markdown.image.insert" || session.format === "docx" && ["docx.image.insert", "docx.image.replace", "docx.header_footer.insert_image"].includes(descriptor.id)) {
         let blobId;
         try {
           const staged = await localFiles.stageImage(sessionId, args.path);
@@ -68832,15 +75401,15 @@ server.registerTool(
           if (blobId) localFiles.release(blobId);
         }
       }
-      if (session.format === "docx" && descriptor.id === "docx.document.compare") {
+      if (descriptor.id === "docx.document.compare" || descriptor.id === "pdf.attachment.add") {
         let blobId;
         try {
-          const staged = await localFiles.stage(sessionId, "docx", args.path);
+          const attachment = descriptor.id === "pdf.attachment.add";
+          const staged = attachment ? await localFiles.stageAttachment(sessionId, args.path, documentSaves.maxBytes) : await localFiles.stage(sessionId, "docx", args.path);
           blobId = staged.blobId;
           blobId = deferStagedFileRelease(activeTransaction, blobId);
-          const command2 = enqueue(stagedCompareOperation(), {
-            ...staged
-          });
+          const { path: _path, ...options } = args;
+          const command2 = enqueue(attachment ? "pdf.attachment.add_staged" : stagedCompareOperation(), { ...staged, ...options });
           return await waitForExecution(command2, descriptor.id);
         } finally {
           if (blobId) localFiles.release(blobId);
