@@ -1,8 +1,27 @@
+// Modified by TandemFolio contributors. See docs/migration/provenance.md.
 /// Legacy-comment (note) writer: replaces a worksheet's full comment set —
 /// the comments part, the note shapes of the VML drawing Excel needs to show
 /// them, the worksheet rels, the `<legacyDrawing>` element, and the
 /// [Content_Types].xml entries. Non-note VML shapes (checkboxes, buttons)
 /// survive a rewrite untouched.
+
+import { formatAddress, parseAddress } from '../domain/cell-address'
+import type { WorkbookCommentThread, WorkbookNotePicture } from '../shared/desktop-api'
+import { appendPartRelationship, attr, partChildren, relatedPart, relatedPartsById } from './xlsx-package-xml'
+import {
+  registerContentTypeDefault,
+  relativeTarget,
+  relsPathFor,
+  type MutablePackage,
+} from './xlsx-drawing-add'
+import { ensureRelationshipNamespace } from './xlsx-hyperlinks'
+import { maxRelationshipId } from './xlsx-sheets'
+import {
+  readCommentThreads,
+  syncThreadedComments,
+  THREADED_COMMENTS_REL_TYPE,
+  PERSONS_REL_TYPE,
+} from './xlsx-threaded-comments'
 
 export class NoteEditError extends Error {}
 
@@ -11,6 +30,8 @@ export interface SheetNote {
   readonly column: number
   readonly author: string
   readonly text: string
+  readonly thread?: WorkbookCommentThread | undefined
+  readonly picture?: WorkbookNotePicture | null | undefined
 }
 
 function decodeXml(value: string): string {
@@ -24,15 +45,6 @@ function decodeXml(value: string): string {
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&amp;/g, '&')
-}
-
-interface MutableNotePackage {
-  paths(): Promise<readonly string[]>
-  has(path: string): Promise<boolean>
-  readText(path: string): Promise<string>
-  write(path: string, content: string): void
-  add(path: string, content: string): void
-  remove(path: string): void
 }
 
 const COMMENTS_REL_TYPE =
@@ -63,35 +75,40 @@ function worksheetRelsPath(worksheetPath: string): string {
   return worksheetPath.replace(/^(xl\/worksheets\/)([^/]+)$/, '$1_rels/$2.rels')
 }
 
-function relTarget(relsXml: string, type: string): string | null {
-  const pattern = new RegExp(`<Relationship\\b[^>]*Type="${type}"[^>]*/?>`)
-  const found = pattern.exec(relsXml)
-  if (!found) return null
-  const target = / Target="([^"]*)"/.exec(found[0])
-  return target?.[1] ?? null
-}
-
-/// "../comments1.xml" or "/xl/comments1.xml" → package path.
-function resolveRelTarget(worksheetPath: string, target: string): string {
-  if (target.startsWith('/')) return target.slice(1)
-  const base = worksheetPath.split('/').slice(0, -1)
-  for (const part of target.split('/')) {
-    if (part === '..') base.pop()
-    else if (part !== '.') base.push(part)
-  }
-  return base.join('/')
-}
-
 export async function readSheetNotes(
   worksheetPath: string,
   relsXml: string | null,
   readText: (path: string) => Promise<string | null>,
 ): Promise<SheetNote[]> {
   if (relsXml === null) return []
-  const target = relTarget(relsXml, COMMENTS_REL_TYPE)
-  if (target === null) return []
-  const commentsXml = await readText(resolveRelTarget(worksheetPath, target))
-  if (commentsXml === null) return []
+  const path = relatedPart(relsXml, worksheetPath, COMMENTS_REL_TYPE)
+  const commentsXml = path && (await readText(path))
+  const notes = commentsXml ? readLegacyNotes(commentsXml) : []
+  const vmlPath = relatedPart(relsXml, worksheetPath, VML_REL_TYPE)
+  if (notes.length && vmlPath) {
+    const [vml, rels] = await Promise.all([readText(vmlPath), readText(relsPathFor(vmlPath))])
+    if (vml && rels) {
+      const pictures = readNotePictures(vml, relatedPartsById(rels, vmlPath, IMAGE_REL))
+      notes.forEach((note, index) => {
+        const picture = pictures.get(`${note.row},${note.column}`)
+        if (picture) notes[index] = { ...note, picture }
+      })
+    }
+  }
+  const threadPath = relatedPart(relsXml, worksheetPath, THREADED_COMMENTS_REL_TYPE)
+  if (!threadPath) return notes
+  const threads = await readText(threadPath)
+  if (!threads) return notes
+  const bookRels = await readText('xl/_rels/workbook.xml.rels')
+  const personPath = bookRels && relatedPart(bookRels, 'xl/workbook.xml', PERSONS_REL_TYPE)
+  const people = personPath && (await readText(personPath))
+  const byRef = new Map(notes.map((note) => [formatAddress(note.row, note.column), note]))
+  for (const note of readCommentThreads(threads, people ?? ''))
+    byRef.set(formatAddress(note.row, note.column), note)
+  return [...byRef.values()]
+}
+
+function readLegacyNotes(commentsXml: string): SheetNote[] {
   const authorsBody = /<authors\b[^>]*>([\s\S]*?)<\/authors>/.exec(commentsXml)?.[1] ?? ''
   const authors = [...authorsBody.matchAll(/<author\b[^>]*>([\s\S]*?)<\/author>/g)].map((match) =>
     decodeXml((match[1] ?? '').replace(/<[^>]+>/g, '')),
@@ -118,13 +135,8 @@ export async function readSheetNotes(
   })
 }
 
-function nextFreeRid(relsXml: string): string {
-  const ids = [...relsXml.matchAll(/ Id="rId(\d+)"/g)].map((match) => Number(match[1]))
-  return `rId${ids.length === 0 ? 1 : Math.max(...ids) + 1}`
-}
-
 async function nextFreePath(
-  pkg: MutableNotePackage,
+  pkg: MutablePackage,
   template: (index: number) => string,
 ): Promise<string> {
   for (let index = 1; index < 10_000; index += 1) {
@@ -169,13 +181,13 @@ const VML_HEADER =
   '<v:stroke joinstyle="miter"/><v:path gradientshapeok="t" o:connecttype="rect"/>' +
   '</v:shapetype>'
 
-function noteShape(note: SheetNote, index: number): string {
+function noteShape(note: SheetNote, shapeId: number): string {
   // Anchor: from one column right of the cell, spanning ~3 columns / 4 rows.
   const anchor = [note.column + 1, 15, note.row, 2, note.column + 4, 15, note.row + 4, 2].join(',')
   return (
-    `<v:shape id="_x0000_s${1025 + index}" type="#_x0000_t202"` +
+    `<v:shape id="_x0000_s${shapeId}" type="#_x0000_t202"` +
     ' style="position:absolute;margin-left:80pt;margin-top:2pt;width:108pt;height:60pt;' +
-    `z-index:${index + 1};visibility:hidden" fillcolor="#ffffe1" o:insetmode="auto">` +
+    `z-index:${shapeId - 1024};visibility:hidden" fillcolor="#ffffe1" o:insetmode="auto">` +
     '<v:fill color2="#ffffe1"/><v:shadow on="t" color="black" obscured="t"/>' +
     '<v:path o:connecttype="none"/>' +
     '<v:textbox style="mso-direction-alt:auto"><div style="text-align:left"></div></v:textbox>' +
@@ -187,11 +199,162 @@ function noteShape(note: SheetNote, index: number): string {
   )
 }
 
-/// Drops every Note-typed shape, keeping other legacy objects verbatim.
-function stripNoteShapes(vmlXml: string): string {
-  return vmlXml.replace(/<v:shape\b[\s\S]*?<\/v:shape>/g, (shape) =>
-    shape.includes('ObjectType="Note"') ? '' : shape,
+const VML_SHAPES = /<((?:[\w.-]+:)?shape)\b(?:[^>"']|"[^"]*"|'[^']*')*?(?:\/>|>[\s\S]*?<\/\1\s*>)/g
+
+function noteShapeCell(shape: string): string | null {
+  const client =
+    /<(?:[\w.-]+:)?ClientData\b[^>]*\bObjectType\s*=\s*(["'])Note\1[^>]*>([\s\S]*?)<\/(?:[\w.-]+:)?ClientData\s*>/.exec(
+      shape,
+    )
+  if (!client) return null
+  const row = /<(?:[\w.-]+:)?Row\b[^>]*>\s*(\d+)\s*<\//.exec(client[2]!)?.[1]
+  const col = /<(?:[\w.-]+:)?Column\b[^>]*>\s*(\d+)\s*<\//.exec(client[2]!)?.[1]
+  return row === undefined || col === undefined ? null : `${Number(row)},${Number(col)}`
+}
+
+const IMAGE_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image'
+const VML_FILL = /<(?:[\w.-]+:)?fill\b(?:[^>"']|"[^"]*"|'[^']*')*?\/?>/i
+
+function readNotePictures(vml: string, targets: Map<string, string>) {
+  const pictures = new Map<string, Extract<WorkbookNotePicture, { kind: 'part' }>>()
+  for (const [shape] of vml.matchAll(VML_SHAPES)) {
+    const key = noteShapeCell(shape)
+    const fill = VML_FILL.exec(shape)?.[0]
+    const id = fill && (attr(fill, 'o:relid') ?? attr(fill, 'r:id'))
+    if (!key || !fill || !id) continue
+    const mediaPath = targets.get(id)
+    if (!mediaPath) continue
+    const extension = mediaPath.split('.').at(-1)?.toLowerCase()
+    const mediaType =
+      extension === 'png'
+        ? 'image/png'
+        : extension === 'gif'
+          ? 'image/gif'
+          : extension === 'jpg' || extension === 'jpeg'
+            ? 'image/jpeg'
+            : null
+    if (!mediaType) continue
+    const style = attr(shape, 'style') ?? ''
+    const pixels = (dimension: string, fallback: number) => {
+      const length = new RegExp(`(?:^|;)\\s*${dimension}\\s*:\\s*([0-9.]+)(pt|px)`, 'i').exec(style)
+      return length && Number(length[1]) > 0
+        ? Math.max(1, Math.round(Number(length[1]) * (length[2] === 'pt' ? 4 / 3 : 1)))
+        : fallback
+    }
+    pictures.set(key, {
+      kind: 'part',
+      mediaPath,
+      mediaType,
+      name: decodeXml(attr(fill, 'o:title') ?? '') || mediaPath.split('/').at(-1)!,
+      widthPx: pixels('width', 144),
+      heightPx: pixels('height', 80),
+    })
+  }
+  return pictures
+}
+
+async function applyNotePictures(
+  pkg: MutablePackage,
+  vmlPath: string,
+  vml: string,
+  notes: readonly SheetNote[],
+  touched: Set<string>,
+) {
+  const edited = notes.filter((note) => note.picture !== undefined)
+  if (!edited.length) return vml
+  const path = relsPathFor(vmlPath)
+  const hasRels = await pkg.has(path)
+  const original = hasRels ? await pkg.readText(path) : EMPTY_RELS
+  let rels = original
+  const targets = relatedPartsById(rels, vmlPath, IMAGE_REL)
+  const existing = readNotePictures(vml, targets)
+  const changes = new Map<string, { fill: string; size?: string }>()
+  const imageTargets = new Map([...targets].map(([id, path]) => [path, id]))
+  for (const note of edited) {
+    const cell = `${note.row},${note.column}`
+    const picture = note.picture
+    if (!picture) {
+      if (existing.has(cell)) changes.set(cell, { fill: '' })
+      continue
+    }
+    if (picture.kind === 'part' && existing.get(cell)?.mediaPath === picture.mediaPath) continue
+    let mediaPath: string
+    if (picture.kind === 'inline') {
+      const extension = picture.mediaType.split('/')[1]!
+      mediaPath = await nextFreePath(pkg, (index) => `xl/media/image${index}.${extension}`)
+      const bytes = Uint8Array.from(atob(picture.base64), (c) => c.charCodeAt(0))
+      pkg.addBinary(mediaPath, bytes)
+      touched.add(mediaPath)
+      await registerContentTypeDefault(pkg, extension, picture.mediaType, touched)
+    } else {
+      mediaPath = picture.mediaPath
+      if (!(await pkg.has(mediaPath))) throw new NoteEditError('Missing note picture.')
+    }
+    let id = imageTargets.get(mediaPath)
+    if (!id) {
+      id = `rId${maxRelationshipId(rels) + 1}`
+      rels = appendPartRelationship(rels, id, IMAGE_REL, relativeTarget(vmlPath, mediaPath))
+      imageTargets.set(mediaPath, id)
+    }
+    // Match Excel's maximum 255-point note frame while retaining the image aspect ratio.
+    const scale = Math.min(0.75, 255 / Math.max(picture.widthPx, picture.heightPx))
+    const pt = (pixels: number) => Math.max(1, Math.round(pixels * scale * 100) / 100)
+    changes.set(cell, {
+      fill: `<v:fill xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" o:relid="${escapeXml(id)}" o:title="${escapeXml(picture.name)}" recolor="t" rotate="t" type="frame"/>`,
+      size: `width:${pt(picture.widthPx)}pt;height:${pt(picture.heightPx)}pt`,
+    })
+  }
+  if (rels !== original) {
+    if (hasRels) pkg.write(path, rels)
+    else pkg.add(path, rels)
+    touched.add(path)
+  }
+  if (!changes.size) return vml
+  return vml.replace(VML_SHAPES, (shape) => {
+    const change = changes.get(noteShapeCell(shape) ?? '')
+    if (!change) return shape
+    const tag = /^<(?:[^>"']|"[^"]*"|'[^']*')+>/.exec(shape)![0]
+    let rest = shape.slice(tag.length)
+    const oldFill = VML_FILL.exec(rest)
+    if (oldFill) rest = rest.replace(VML_FILL, () => change.fill)
+    else rest = change.fill + rest
+    if (!change.size) return tag + rest
+    const size = change.size
+    const style = (attr(tag, 'style') ?? '')
+      .split(';')
+      .filter((rule) => !/^\s*(?:width|height)\s*:/i.test(rule) && rule.trim())
+    const styled = ` style="${escapeXml(decodeXml(style.join(';')))};${size}"`
+    const root = /\sstyle=(?:"[^"]*"|'[^']*')/.test(tag)
+      ? tag.replace(/\sstyle=(?:"[^"]*"|'[^']*')/, () => styled)
+      : tag.slice(0, -1) + styled + '>'
+    return root + rest
+  })
+}
+
+// Comments XML owns note text. Excel keeps the cell's image, geometry and
+// display settings on its VML shape, so reuse that shape for retained cells.
+function updateNoteShapes(vml: string, notes: readonly SheetNote[]): string {
+  const pending = new Map(notes.map((note) => [`${note.row},${note.column}`, note]))
+  const remaining = vml.replace(VML_SHAPES, (shape) => {
+    const cell = noteShapeCell(shape)
+    return cell === null || pending.delete(cell) ? shape : ''
+  })
+  if (!pending.size) return remaining
+  // Controls, OLE previews and note shapes share the same VML ID space.
+  const used = new Set(
+    [...vml.matchAll(/\b(?:id|spid)\s*=\s*(["'])_x0000_s(\d+)\1/gi)].map((match) =>
+      Number(match[2]),
+    ),
   )
+  let id = 1025
+  let added = ''
+  for (const note of pending.values()) {
+    while (used.has(id)) id++
+    added += noteShape(note, id++)
+  }
+  const end = remaining.lastIndexOf('</xml>')
+  if (end === -1) throw new NoteEditError('Cannot append a note to this VML drawing.')
+  return remaining.slice(0, end) + added + remaining.slice(end)
 }
 
 function ensureContentTypeOverride(contentTypes: string, partName: string): string {
@@ -211,15 +374,11 @@ function ensureVmlDefault(contentTypes: string): string {
   )
 }
 
-function appendRel(relsXml: string, id: string, type: string, target: string): string {
-  return relsXml.replace(
-    '</Relationships>',
-    `<Relationship Id="${id}" Type="${type}" Target="${target}"/></Relationships>`,
+function removePartEntry(xml: string, tag: string, key: string, value: string): string {
+  const entry = partChildren(xml, tag).find(
+    (child) => decodeXml(attr(child.xml, key) ?? '') === value,
   )
-}
-
-function removeRel(relsXml: string, type: string): string {
-  return relsXml.replace(new RegExp(`<Relationship\\b[^>]*Type="${type}"[^>]*/?>`), '')
+  return entry ? xml.replace(entry.xml, '') : xml
 }
 
 const EMPTY_RELS =
@@ -232,6 +391,7 @@ const AFTER_LEGACY_DRAWING =
   /<legacyDrawingHF\b|<picture\b|<oleObjects\b|<controls\b|<webPublishItems\b|<tableParts\b|<extLst\b/
 
 function ensureLegacyDrawingElement(worksheetXml: string, rid: string): string {
+  worksheetXml = ensureRelationshipNamespace(worksheetXml)
   if (/<legacyDrawing\b/.test(worksheetXml)) return worksheetXml
   const element = `<legacyDrawing r:id="${rid}"/>`
   const anchor = AFTER_LEGACY_DRAWING.exec(worksheetXml)
@@ -245,7 +405,7 @@ function ensureLegacyDrawingElement(worksheetXml: string, rid: string): string {
 
 /// Replaces the worksheet's whole comment set (empty list removes it).
 export async function applySheetNotes(
-  pkg: MutableNotePackage,
+  pkg: MutablePackage,
   worksheetPath: string,
   notes: readonly SheetNote[],
   touchedEntries: Set<string>,
@@ -253,37 +413,70 @@ export async function applySheetNotes(
   const relsPath = worksheetRelsPath(worksheetPath)
   const hasRels = await pkg.has(relsPath)
   let relsXml = hasRels ? await pkg.readText(relsPath) : EMPTY_RELS
-  const existingCommentsTarget = relTarget(relsXml, COMMENTS_REL_TYPE)
-  const existingCommentsPath =
-    existingCommentsTarget === null ? null : resolveRelTarget(worksheetPath, existingCommentsTarget)
-  const existingVmlTarget = relTarget(relsXml, VML_REL_TYPE)
-  const existingVmlPath =
-    existingVmlTarget === null ? null : resolveRelTarget(worksheetPath, existingVmlTarget)
+  const existingCommentsPath = relatedPart(relsXml, worksheetPath, COMMENTS_REL_TYPE)
+  const existingVmlPath = relatedPart(relsXml, worksheetPath, VML_REL_TYPE)
   let relsChanged = false
 
+  const existingNotes =
+    existingCommentsPath && (await pkg.has(existingCommentsPath))
+      ? readLegacyNotes(await pkg.readText(existingCommentsPath))
+      : []
+  const byAddress = (note: SheetNote) => [formatAddress(note.row, note.column), note] as const
+  const threaded = await syncThreadedComments(
+    pkg,
+    worksheetPath,
+    relsXml,
+    new Map(notes.map(byAddress)),
+    new Map(existingNotes.map(byAddress)),
+    touchedEntries,
+  )
+  if (threaded.relsXml !== relsXml) {
+    relsXml = threaded.relsXml
+    relsChanged = true
+  }
+  if (threaded.partRemoved && threaded.partPath) {
+    relsXml = removePartEntry(relsXml, 'Relationship', 'Type', THREADED_COMMENTS_REL_TYPE)
+    relsChanged = true
+    const types = await pkg.readText(CONTENT_TYPES_PATH)
+    const next = removePartEntry(types, 'Override', 'PartName', '/' + threaded.partPath)
+    if (next !== types) {
+      pkg.write(CONTENT_TYPES_PATH, next)
+      touchedEntries.add(CONTENT_TYPES_PATH)
+    }
+  }
+  const legacyNotes = notes.map((note) => {
+    const mirror = threaded.legacy.get(formatAddress(note.row, note.column))
+    return mirror ? { ...note, ...mirror } : note
+  })
   if (notes.length === 0) {
-    if (existingCommentsPath === null) return
+    if (existingCommentsPath === null) {
+      if (relsChanged) {
+        pkg.write(relsPath, relsXml)
+        touchedEntries.add(relsPath)
+      }
+      return
+    }
     pkg.remove(existingCommentsPath)
     touchedEntries.add(existingCommentsPath)
-    relsXml = removeRel(relsXml, COMMENTS_REL_TYPE)
+    relsXml = removePartEntry(relsXml, 'Relationship', 'Type', COMMENTS_REL_TYPE)
     const contentTypes = await pkg.readText(CONTENT_TYPES_PATH)
-    const stripped = contentTypes.replace(
-      new RegExp(
-        `<Override\\b[^>]*PartName="/${existingCommentsPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"[^>]*/>`,
-      ),
-      '',
+    const stripped = removePartEntry(
+      contentTypes,
+      'Override',
+      'PartName',
+      '/' + existingCommentsPath,
     )
     if (stripped !== contentTypes) {
       pkg.write(CONTENT_TYPES_PATH, stripped)
       touchedEntries.add(CONTENT_TYPES_PATH)
     }
     if (existingVmlPath !== null && (await pkg.has(existingVmlPath))) {
-      const remaining = stripNoteShapes(await pkg.readText(existingVmlPath))
-      if (/<v:shape\b/.test(remaining)) {
+      const remaining = updateNoteShapes(await pkg.readText(existingVmlPath), [])
+      if (/<(?:[\w.-]+:)?shape\b/.test(remaining)) {
         pkg.write(existingVmlPath, remaining)
       } else {
         pkg.remove(existingVmlPath)
-        relsXml = removeRel(relsXml, VML_REL_TYPE)
+        relsXml = removePartEntry(relsXml, 'Relationship', 'Type', VML_REL_TYPE)
         const worksheetXml = await pkg.readText(worksheetPath)
         const withoutLegacy = worksheetXml.replace(/<legacyDrawing\b[^>]*\/>/, '')
         if (withoutLegacy !== worksheetXml) {
@@ -302,30 +495,44 @@ export async function applySheetNotes(
   let commentsPath = existingCommentsPath
   if (commentsPath === null) {
     commentsPath = await nextFreePath(pkg, (index) => `xl/comments${index}.xml`)
-    const rid = nextFreeRid(relsXml)
+    const rid = `rId${maxRelationshipId(relsXml) + 1}`
     const target = `../${commentsPath.replace(/^xl\//, '')}`
-    relsXml = appendRel(relsXml, rid, COMMENTS_REL_TYPE, target)
+    relsXml = appendPartRelationship(relsXml, rid, COMMENTS_REL_TYPE, target)
     relsChanged = true
-    pkg.add(commentsPath, buildCommentsXml(notes))
+    pkg.add(commentsPath, buildCommentsXml(legacyNotes))
   } else {
-    pkg.write(commentsPath, buildCommentsXml(notes))
+    pkg.write(commentsPath, buildCommentsXml(legacyNotes))
   }
   touchedEntries.add(commentsPath)
 
-  // VML part: keep foreign shapes, replace the note shapes.
-  const shapes = notes.map((note, index) => noteShape(note, index)).join('')
   if (existingVmlPath !== null && (await pkg.has(existingVmlPath))) {
-    const vml = stripNoteShapes(await pkg.readText(existingVmlPath))
-    const end = vml.lastIndexOf('</xml>')
-    if (end === -1) throw new NoteEditError(`${existingVmlPath} is not a VML drawing.`)
-    pkg.write(existingVmlPath, vml.slice(0, end) + shapes + vml.slice(end))
-    touchedEntries.add(existingVmlPath)
+    const original = await pkg.readText(existingVmlPath)
+    const updated = await applyNotePictures(
+      pkg,
+      existingVmlPath,
+      updateNoteShapes(original, notes),
+      notes,
+      touchedEntries,
+    )
+    if (original !== updated) {
+      pkg.write(existingVmlPath, updated)
+      touchedEntries.add(existingVmlPath)
+    }
   } else {
+    const shapes = notes.map((note, index) => noteShape(note, 1025 + index)).join('')
     const vmlPath = await nextFreePath(pkg, (index) => `xl/drawings/vmlDrawing${index}.vml`)
-    const rid = nextFreeRid(relsXml)
-    relsXml = appendRel(relsXml, rid, VML_REL_TYPE, `../drawings/${vmlPath.split('/').pop()}`)
+    const rid = `rId${maxRelationshipId(relsXml) + 1}`
+    relsXml = appendPartRelationship(
+      relsXml,
+      rid,
+      VML_REL_TYPE,
+      `../drawings/${vmlPath.split('/').pop()}`,
+    )
     relsChanged = true
-    pkg.add(vmlPath, `${VML_HEADER}${shapes}</xml>`)
+    pkg.add(
+      vmlPath,
+      await applyNotePictures(pkg, vmlPath, `${VML_HEADER}${shapes}</xml>`, notes, touchedEntries),
+    )
     touchedEntries.add(vmlPath)
     const worksheetXml = await pkg.readText(worksheetPath)
     const withLegacy = ensureLegacyDrawingElement(worksheetXml, rid)

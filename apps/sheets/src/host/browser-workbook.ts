@@ -2263,10 +2263,10 @@ export class BrowserWorkbook {
     }
   }
 
-  async applyNotes(sheetName: string, notes: readonly SheetNote[]): Promise<void> {
-    const sheet = this.#sheet(sheetName)
+  async #mutatePackage<T>(mutate: (pkg: MutablePackage) => Promise<T>): Promise<T> {
     const overlayText = new Map<string, string>()
     const removed = new Set<string>()
+    const overlayBinary = new Map<string, Uint8Array>()
     const paths = async (): Promise<readonly string[]> =>
       [
         ...new Set([
@@ -2276,13 +2276,14 @@ export class BrowserWorkbook {
           ...this.#sheetXml.keys(),
           ...this.#metadataXml.keys(),
           ...overlayText.keys(),
+          ...overlayBinary.keys(),
         ]),
       ].filter((path) => !removed.has(path))
     const pkg = {
       paths,
       has: async (path: string) =>
         !removed.has(path) &&
-        (overlayText.has(path) ||
+        (overlayBinary.has(path) || overlayText.has(path) ||
           this.#sheetXml.has(path) ||
           this.#metadataXml.has(path) ||
           this.#zip.file(path) !== null),
@@ -2304,12 +2305,17 @@ export class BrowserWorkbook {
         removed.delete(path)
         overlayText.set(path, content)
       },
+      addBinary: (path: string, bytes: Uint8Array) => {
+        removed.delete(path)
+        overlayBinary.set(path, bytes)
+      },
       remove: (path: string) => {
+        overlayBinary.delete(path)
         overlayText.delete(path)
         removed.add(path)
       },
     }
-    await applySheetNotes(pkg, sheet.path, notes, new Set<string>())
+    const result = await mutate(pkg)
     for (const path of removed) {
       this.#sheetXml.delete(path)
       this.#metadataXml.delete(path)
@@ -2322,6 +2328,16 @@ export class BrowserWorkbook {
       this.#removedPaths.delete(path)
       this.#dirtyPaths.add(path)
     }
+    for (const [path, bytes] of overlayBinary) {
+      this.#zip.file(path, bytes)
+      this.#removedPaths.delete(path)
+    }
+    return result
+  }
+
+  async applyNotes(sheetName: string, notes: readonly SheetNote[]): Promise<void> {
+    const sheet = this.#sheet(sheetName)
+    await this.#mutatePackage(pkg => applySheetNotes(pkg, sheet.path, notes, new Set<string>()))
     const index = this.sheets.indexOf(sheet)
     this.sheets[index] = parseSheet(
       this.#sheetXml.get(sheet.path)!,

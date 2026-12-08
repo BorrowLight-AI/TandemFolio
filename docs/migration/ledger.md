@@ -467,6 +467,12 @@ The DOCX Insert ribbon, the on-page header/footer editor and `docx.header_footer
 
 Word comparison retains both native grids as tracked table rows when the grid width changes across a merged layout. Its existing review command now resolves whole paragraphs in body and nested cells, with separate decisions for other authors and retention of anchored inner tables through physical saves. [Examples and verification](upstream-2026-12-docx.md#列数变化的合并表格与内表段落)
 
+Sheets retains local threaded review for XLSX. The Review pane and six typed comment operations read and update the mounted worksheet's native note model. Existing root and reply ownership and resolved state round-trip through native thread and person parts alongside legacy notes. [Behavior and verification](upstream-2026-12-xlsx.md#线程批注)
+
+Sheets imports, previews and edits ordinary-note picture fills using the browser workbook and native note history. The broker stages local image bytes, a typed note operation attaches them and a separate operation clears the fill while retaining the note text. [Retained ordinary-note pictures](upstream-2026-12-xlsx.md#普通备注中的图片)
+
+Sheets reads and appends Excel in-cell picture metadata, renders images in visible cells, and routes local file insertion, replacement and removal through the mounted cell command. Existing rich-value references survive unrelated edits. [Native package and visual evidence](upstream-2026-12-xlsx.md#单元格内图片)
+
 Workbook proofing uses the mounted Sheets text and native history for single corrections and workbook-wide replacements. The Review tab and F7 share the offline dictionary, per-cell and workbook dismissal scopes, and local word learning with the typed operations. [Scope and save evidence](upstream-2026-12-xlsx.md#工作簿拼写检查)
 
 The mounted Sheets calculation engine registers the six basic Excel 365 grouping, regular expression and percentage functions. The existing formula edit, history and save operations handle both newly entered and reopened formulas. [Supported arguments and downloaded workbooks](upstream-2026-12-xlsx.md#分组聚合正则与占比公式)

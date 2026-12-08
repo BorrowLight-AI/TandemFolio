@@ -1,7 +1,37 @@
+// Modified by TandemFolio contributors for browser workbook editing and bounded formula reads.
 import { z } from 'zod'
 
 import { ADDABLE_SHAPE_TYPES } from './shape-types'
 const MAX_RANGE_CELLS = 20_000
+const commentMessageSchema = z.object({
+  id: z.string(), personId: z.string(), author: z.string(), dT: z.string(), text: z.string(),
+}).strict()
+const commentThreadSchema = commentMessageSchema.omit({ text: true }).extend({
+  done: z.boolean(),
+  replies: z.array(commentMessageSchema.extend({ parentId: z.string().optional() })),
+})
+export type WorkbookCommentThread = z.infer<typeof commentThreadSchema>
+const notePicture = z.object({
+  mediaType: z.enum(['image/png', 'image/jpeg', 'image/gif']),
+  name: z.string(), widthPx: z.number().positive(), heightPx: z.number().positive(),
+})
+const notePictureSchema = z.discriminatedUnion('kind', [
+  notePicture.extend({ kind: z.literal('part'), mediaPath: z.string().min(1) }).strict(),
+  notePicture.extend({ kind: z.literal('inline'), base64: z.string().min(1).max(28_000_000) }).strict(),
+])
+export type WorkbookNotePicture = z.infer<typeof notePictureSchema>
+const cellPicturePartSchema = z.object({
+  kind: z.literal('part'), vm: z.number().int().positive(), mediaPath: z.string().min(1),
+  mediaType: notePicture.shape.mediaType, name: z.string().optional(),
+}).strict()
+export type WorkbookCellPicturePart = z.infer<typeof cellPicturePartSchema>
+export const workbookCellPictureSchema = z.discriminatedUnion('kind', [
+  cellPicturePartSchema,
+  notePicture.pick({ mediaType: true, name: true }).extend({
+    kind: z.literal('inline'), base64: z.string().min(1).max(28_000_000),
+  }).strict(),
+])
+export type WorkbookCellPicture = z.infer<typeof workbookCellPictureSchema>
 const cellScalarSchema = z.union([z.string(), z.number().finite(), z.boolean(), z.null()])
 const cellAreaSchema = z
   .object({
