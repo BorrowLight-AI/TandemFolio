@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for comments attached to saved PDF text markups.
 import {
   PDFArray,
   PDFBool,
@@ -10,12 +11,17 @@ import {
   PDFOptionList,
   PDFRef,
   PDFString,
+  StandardFonts,
   degrees,
   rgb,
 } from 'pdf-lib'
 import type { PDFPage } from 'pdf-lib'
 import { VISUAL_SIGNATURE_CONTENT_PREFIX } from '../shared/ipc'
-import { applyAnnotDeletes } from './annot-delete'
+import { applyBookmarkEdits } from './bookmarks'
+import { applyAttachmentEdits } from './attachments'
+import { addMeasuredLine } from './measure-annotation'
+import { applyFormFields, applyFormWidgetEdits } from './form-design'
+import { applyAnnotDeletes, findSavedAnnotationRef } from './annot-delete'
 import { applyBrowserImageEdits } from './browser-image-edit'
 import { applyBrowserTextEdits, applyBrowserTextInserts } from './browser-text-edit'
 import type {
@@ -36,6 +42,42 @@ const num = (v: number) => Math.round(v * 100) / 100
 const STATIC_FORM_FILLS_KEY = PDFName.of('GenOfficeStaticFormFills')
 const GENERATED_STAMP_KEY = PDFName.of('GenOfficeGeneratedStamp')
 
+/**
+ * Hyperlink annotation: /A /URI for web targets, /Dest [page /XYZ null null null]
+ * for in-document jumps (nulls keep the viewer's current zoom/position). No
+ * appearance stream — every viewer draws its own hover affordance from /Rect,
+ * which is also what the read path (pdf.js getAnnotations) keys on.
+ */
+function addLinkAnnot(
+  pdfDoc: PDFDocument,
+  pages: PDFPage[],
+  page: PDFPage,
+  d: Extract<DrawingInput, { kind: 'link' }>,
+): void {
+  const annot = pdfDoc.context.obj({
+    Type: 'Annot',
+    Subtype: 'Link',
+    Rect: [num(d.rect[0]), num(d.rect[1]), num(d.rect[2]), num(d.rect[3])],
+    F: 4, // print
+    P: page.ref,
+  })
+  if (d.url) {
+    annot.set(
+      PDFName.of('A'),
+      pdfDoc.context.obj({ Type: 'Action', S: 'URI', URI: PDFString.of(d.url) }),
+    )
+  } else {
+    if (d.destPage === undefined) return
+    const target = pages[d.destPage - 1]
+    if (!target) return
+    annot.set(
+      PDFName.of('Dest'),
+      pdfDoc.context.obj([target.ref, PDFName.of('XYZ'), null, null, null]),
+    )
+  }
+  appendAnnot(pdfDoc, page, pdfDoc.context.register(annot))
+}
+
 function pdfDateString(ms: number): string {
   const date = new Date(ms)
   const padded = (value: number) => String(value).padStart(2, '0')
@@ -49,51 +91,17 @@ function pdfDateString(ms: number): string {
   )
 }
 
-const NOTE_RECT_TOLERANCE = 2
-
-function noteRectsClose(left: readonly number[], right: readonly number[]): boolean {
-  return (
-    Math.abs(Math.min(left[0]!, left[2]!) - Math.min(right[0]!, right[2]!)) <=
-      NOTE_RECT_TOLERANCE &&
-    Math.abs(Math.max(left[1]!, left[3]!) - Math.max(right[1]!, right[3]!)) <=
-      NOTE_RECT_TOLERANCE
-  )
-}
-
 function findNoteAnnotationRef(
   document: PDFDocument,
   page: PDFPage,
   target: NoteReplyTarget,
 ): PDFRef | null {
   const annotations = page.node.lookupMaybe(PDFName.of('Annots'), PDFArray)
-  if (!annotations) return null
-  const matches: PDFRef[] = []
-  for (let index = 0; index < annotations.size(); index += 1) {
-    const reference = annotations.get(index)
-    if (!(reference instanceof PDFRef)) continue
-    const annotation = document.context.lookupMaybe(reference, PDFDict)
-    if (
-      !annotation ||
-      annotation.lookupMaybe(PDFName.of('Subtype'), PDFName) !== PDFName.of('Text')
-    ) {
-      continue
-    }
-    const rectangle = annotation.lookupMaybe(PDFName.of('Rect'), PDFArray)
-    if (!rectangle || rectangle.size() !== 4) continue
-    const rect = Array.from({ length: 4 }, (_, item) =>
-      rectangle.lookup(item, PDFNumber).asNumber(),
-    )
-    if (!noteRectsClose(rect, target.rect)) continue
-    const contents = annotation.lookup(PDFName.of('Contents'))
-    const text =
-      contents instanceof PDFString || contents instanceof PDFHexString
-        ? contents.decodeText()
-        : ''
-    if (text !== target.contents) continue
-    if (reference.objectNumber === target.objNum) return reference
-    matches.push(reference)
-  }
-  return matches[0] ?? null
+  return annotations
+    ? findSavedAnnotationRef(document, annotations, {
+        ...target, subtype: target.subtype ?? 'note',
+      })
+    : null
 }
 
 function validStaticFormFill(value: unknown): value is StaticFormFillRecord {
@@ -175,6 +183,24 @@ function markupAppearance(
       const [x1, y1, x2, y2] = quadBounds(q)
       ops.push(`${num(x1)} ${num(y1)} ${num(x2 - x1)} ${num(y2 - y1)} re f`)
     }
+  } else if (m.type === 'squiggly') {
+    const t = 0.08 // same visual bottom-edge offset as underline
+    ops.push(`${r} ${g} ${b} RG`)
+    for (const q of m.quads) {
+      const [x1, y1, x2, y2] = quadBounds(q)
+      const h = pageRot % 180 === 0 ? y2 - y1 : x2 - x1
+      ops.push(`${Math.max(0.8, num(h * 0.06))} w`)
+      // The perpendicular points the way the wave bulges: from the visual bottom
+      // edge into the text, which is -x at rot 90 and -y at rot 180
+      if (pageRot === 90) {
+        squigglyOps(ops, x2 - h * t, y1, 0, 1, -1, 0, y2 - y1)
+      } else if (pageRot === 270) {
+        squigglyOps(ops, x1 + h * t, y1, 0, 1, 1, 0, y2 - y1)
+      } else {
+        const y = pageRot === 180 ? y2 - h * t : y1 + h * t
+        squigglyOps(ops, x1, y, 1, 0, 0, pageRot === 180 ? -1 : 1, x2 - x1)
+      }
+    }
   } else {
     const t = m.type === 'underline' ? 0.08 : 0.46
     ops.push(`${r} ${g} ${b} RG`)
@@ -209,6 +235,61 @@ const SUBTYPE: Record<MarkupInput['type'], string> = {
   highlight: 'Highlight',
   underline: 'Underline',
   strikeout: 'StrikeOut',
+  squiggly: 'Squiggly',
+}
+
+/**
+ * One squiggly (wavy underline) stroke: repeating quadratic Bezier humps along a
+ * baseline, started and ended on the wave's midline — period ≈ 4 user units,
+ * amplitude ≈ 1.5. The midline sits one amplitude above the underline position so
+ * troughs stay inside the quad (the /AP BBox clips). (dx,dy) walks the line, (px,py)
+ * is its unit perpendicular.
+ */
+function squigglyOps(
+  ops: string[],
+  ax: number,
+  ay: number,
+  dx: number,
+  dy: number,
+  px: number,
+  py: number,
+  length: number,
+): void {
+  const half = Math.max(2, length / 512) // Bound paths for unusually wide quads
+  const amp = 1.5
+  const at = (d: number, off: number) =>
+    `${num(ax + dx * d + px * off)} ${num(ay + dy * d + py * off)}`
+  ops.push(`${at(0, amp)} m`)
+  let side = 1
+  let from = 0
+  while (from < length) {
+    const to = Math.min(from + half, length)
+    // The quadratic hump PDF has no operator for, written as the cubic that
+    // reproduces it: control points at 1/3 and 2/3 of the segment, 4/3 of the
+    // apex above the midline (a symmetric cubic peaks at 3/4 of its control
+    // height). A single 'v' control point skewed the hump and pushed the
+    // troughs below the midline.
+    const ctrl = amp + (side * 4 * amp) / 3
+    const third = (to - from) / 3
+    ops.push(`${at(from + third, ctrl)} ${at(from + 2 * third, ctrl)} ${at(to, amp)} c`)
+    from = to
+    side = -side
+  }
+  ops.push('S')
+}
+
+function validMarkup(m: MarkupInput): boolean {
+  if (!Array.isArray(m.color) || m.color.length !== 3) return false
+  if (!m.color.every((c) => typeof c === 'number' && Number.isFinite(c) && c >= 0 && c <= 1)) {
+    return false
+  }
+  if (!Array.isArray(m.quads) || m.quads.length === 0) return false
+  return m.quads.every(
+    (q) =>
+      Array.isArray(q) &&
+      q.length === 8 &&
+      q.every((v) => typeof v === 'number' && Number.isFinite(v)),
+  )
 }
 
 function addMarkup(pdfDoc: PDFDocument, page: PDFPage, m: MarkupInput): void {
@@ -349,26 +430,109 @@ function removeGeneratedStamps(pdfDoc: PDFDocument): void {
   }
 }
 
-/** Drawing annots: hand-written AP for Ink/Square/Circle/Line; notes are standard Text annots (viewer draws the icon) */
+function noteAppearance(
+  pdfDoc: PDFDocument,
+  rect: number[],
+  color: [number, number, number],
+): ReturnType<typeof pdfDoc.context.stream> {
+  const [x0, y0, x1, y1] = rect as [number, number, number, number]
+  const [r, g, b] = color
+  const w = x1 - x0
+  const h = y1 - y0
+  // the layout below is authored against a 20x18 icon, scaled to the actual rect
+  const sx = w / 20
+  const sy = h / 18
+  const p = (vx: number, vy: number) => `${num(x0 + vx * sx)} ${num(y0 + vy * sy)}`
+  const line = 0.75 * Math.min(sx, sy)
+  const dark = (f: number) => `${num(r * f)} ${num(g * f)} ${num(b * f)}`
+
+  // bubble body, with the tail notched into the bottom-left corner
+  const body = [
+    `${p(1, 4.5)} m`,
+    `${p(1, 0.5)} l`,
+    `${p(6, 4.5)} l`,
+    `${p(17.5, 4.5)} l`,
+    `${p(20, 8)} l`,
+    `${p(20, 15.5)} l`,
+    `${p(17.5, 18)} l`,
+    `${p(2.5, 18)} l`,
+    `${p(0, 15.5)} l`,
+    `${p(0, 8)} l`,
+    `${p(1, 4.5)} l`,
+    'B',
+  ].join('\n')
+
+  const rules = [5.5, 9, 12.5]
+    .map((y, i) => `${p(3.5, y)} m ${p(i === 1 ? 13 : 16.5, y)} l S`)
+    .join('\n')
+
+  const ops = [
+    '/NoteRGB CS',
+    `${dark(0.62)} SCN`,
+    `${num(line)} w`,
+    '/NoteRGB cs',
+    `${num(r)} ${num(g)} ${num(b)} scn`,
+    body,
+    `${dark(0.62)} SCN`,
+    `${num(line * 0.7)} w`,
+    rules,
+  ]
+  return pdfDoc.context.stream(ops.join('\n'), {
+    Type: 'XObject',
+    Subtype: 'Form',
+    BBox: rect,
+    Resources: { ColorSpace: { NoteRGB: 'DeviceRGB' } },
+  })
+}
+
+/**
+ * The popup rectangle Word/Acrobat pair with a sticky note: a note-sized box
+ * docked just outside the icon, flipped to the icon's left when the right edge
+ * would run off the page. A viewer only knows where a note's text belongs
+ * through /Popup, so without this there is nothing to open.
+ */
+function notePopupRect(
+  page: PDFPage,
+  rect: [number, number, number, number],
+): [number, number, number, number] {
+  const [x0, y0, x1] = rect
+  const { width, height } = page.getSize()
+  const w = Math.min(200, width)
+  const h = Math.min(120, height)
+  const y = Math.max(0, Math.min(y0, height - h))
+  const right = x1 + 2
+  const x = right + w <= width ? right : Math.max(0, x0 - w - 2)
+  return [x, y, Math.min(x + w, width), y + h]
+}
+
+/** Drawing annots: hand-written AP for Ink/Square/Circle/Line; notes get an AP
+ *  icon and a /Popup so other viewers (Preview, Chrome/pdf.js) can draw and open
+ *  them instead of relying on viewer built-ins. */
+const CARET_HALF_WIDTH = 8
+const CARET_DEPTH = 6
+
 function addDrawing(
   pdfDoc: PDFDocument,
   page: PDFPage,
-  d: DrawingInput,
+  d: Exclude<DrawingInput, {kind:'measure'}>,
   noteRefs?: Map<string, PDFRef>,
 ): void {
+  if (d.kind === 'link') return
   if (d.kind === 'image') return // handled by addImageStamp (needs async embed)
   const [r, g, b] = d.color
 
   if (d.kind === 'note') {
     const [x, y] = d.at
+    const rect: [number, number, number, number] = [x, y - 18, x + 20, y]
     const annot = pdfDoc.context.obj({
       Type: 'Annot',
       Subtype: 'Text',
-      Rect: [num(x), num(y - 18), num(x + 20), num(y)],
+      Rect: rect.map(num),
       Name: 'Comment',
       C: d.color,
       F: 4,
       P: page.ref,
+      AP: { N: pdfDoc.context.register(noteAppearance(pdfDoc, rect, d.color)) },
     })
     annot.set(PDFName.of('Contents'), PDFHexString.fromText(d.contents))
     annot.set(PDFName.of('T'), PDFHexString.fromText(d.author || 'GenOffice'))
@@ -386,7 +550,79 @@ function addDrawing(
     }
     const reference = pdfDoc.context.register(annot)
     if (d.localId) noteRefs?.set(d.localId, reference)
+    const popupRect = notePopupRect(page, rect)
+    const popup = pdfDoc.context.obj({
+      Type: 'Annot',
+      Subtype: 'Popup',
+      Rect: popupRect.map(num),
+      Parent: reference,
+      Open: false,
+      F: 4,
+    })
+    popup.set(PDFName.of('Contents'), PDFHexString.fromText(d.contents))
+    annot.set(PDFName.of('Popup'), popup)
     appendAnnot(pdfDoc, page, reference)
+    return
+  }
+
+  if (d.kind === 'caret') {
+    const [x, y] = d.point
+    const rect = [num(x - 10), num(y - 10), num(x + 10), num(y + 10)]
+    // The wedge as a filled path: the tip is the insertion point, the arms open
+    // downwards. The AP BBox is the annotation rect — a viewer maps BBox → /Rect,
+    // so the two must match or the mark is scaled.
+    const ops = [
+      `${r} ${g} ${b} rg`,
+      `${num(x)} ${num(y)} m ${num(x - CARET_HALF_WIDTH)} ${num(y - CARET_DEPTH)} l ${num(x + CARET_HALF_WIDTH)} ${num(y - CARET_DEPTH)} l f`,
+    ]
+    const ap = pdfDoc.context.stream(ops.join('\n'), {
+      Type: 'XObject',
+      Subtype: 'Form',
+      BBox: rect,
+    })
+    const annot = pdfDoc.context.obj({
+      Type: 'Annot',
+      Subtype: 'Caret',
+      Rect: rect,
+      F: 4,
+      P: page.ref,
+      C: d.color,
+      AP: { N: pdfDoc.context.register(ap) },
+    })
+    annot.set(PDFName.of('T'), PDFHexString.fromText('GenOffice'))
+    appendAnnot(pdfDoc, page, pdfDoc.context.register(annot))
+    return
+  }
+
+  if (d.kind === 'polygon') {
+    const xs = d.vertices.map((v) => v[0])
+    const ys = d.vertices.map((v) => v[1])
+    const rect = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)].map(num)
+    // The vertices as a closed stroked path, like Ink/Line: round caps and joins
+    // match the renderer's preview, and the stroke is the annotation's own color.
+    const ops = [`${num(d.width)} w 1 J 1 j ${r} ${g} ${b} RG`]
+    d.vertices.forEach(([vx, vy], i) => {
+      ops.push(`${num(vx)} ${num(vy)} ${i === 0 ? 'm' : 'l'}`)
+    })
+    ops.push('h S')
+    const ap = pdfDoc.context.stream(ops.join('\n'), {
+      Type: 'XObject',
+      Subtype: 'Form',
+      BBox: rect,
+    })
+    const annot = pdfDoc.context.obj({
+      Type: 'Annot',
+      Subtype: 'Polygon',
+      Rect: rect,
+      Vertices: d.vertices.flat().map(num),
+      F: 4,
+      P: page.ref,
+      C: d.color,
+      BS: { W: d.width },
+      AP: { N: pdfDoc.context.register(ap) },
+    })
+    annot.set(PDFName.of('T'), PDFHexString.fromText('GenOffice'))
+    appendAnnot(pdfDoc, page, pdfDoc.context.register(annot))
     return
   }
 
@@ -488,7 +724,9 @@ function applyFormValues(pdfDoc: PDFDocument, values: FormValueInput[]): void {
 export async function extractPagesBytes(bytes: Uint8Array, pages: number[]): Promise<Uint8Array> {
   const src = await PDFDocument.load(bytes, { updateMetadata: false })
   const out = await PDFDocument.create()
-  const valid = pages.filter((p) => p >= 0 && p < src.getPageCount())
+  const valid = [
+    ...new Set(pages.filter((p) => Number.isInteger(p) && p >= 0 && p < src.getPageCount())),
+  ]
   const copied = await out.copyPages(src, valid)
   for (const p of copied) out.addPage(p)
   return out.save({ useObjectStreams: false })
@@ -567,8 +805,12 @@ export async function mergePagesBytes(
   const output = await PDFDocument.create()
   const first = source.getPage(0)
   const { cols, rows } = mergeGrid(perSheet)
-  const sheetWidth = perSheet === 2 ? first.getHeight() : first.getWidth()
-  const sheetHeight = perSheet === 2 ? first.getWidth() : first.getHeight()
+  const rotationOf = (page: PDFPage) => ((page.getRotation().angle % 360) + 360) % 360
+  const firstTurns = rotationOf(first) % 180 === 90
+  const displayWidth = firstTurns ? first.getHeight() : first.getWidth()
+  const displayHeight = firstTurns ? first.getWidth() : first.getHeight()
+  const sheetWidth = perSheet === 2 ? displayHeight : displayWidth
+  const sheetHeight = perSheet === 2 ? displayWidth : displayHeight
   for (const page of source.getPages()) {
     if (!page.node.Contents()) {
       page.node.set(PDFName.of('Contents'), source.context.register(source.context.stream('')))
@@ -581,16 +823,26 @@ export async function mergePagesBytes(
     const sheet = output.addPage([sheetWidth, sheetHeight])
     for (let item = 0; item < perSheet && start + item < embedded.length; item += 1) {
       const page = embedded[start + item]!
-      const scale = Math.min(cellWidth / page.width, cellHeight / page.height)
-      const width = page.width * scale
-      const height = page.height * scale
+      const rotation = rotationOf(source.getPage(start + item))
+      const turns = rotation % 180 === 90
+      const scale = Math.min(
+        cellWidth / (turns ? page.height : page.width),
+        cellHeight / (turns ? page.width : page.height),
+      )
       const col = options.direction === 'vertical' ? Math.floor(item / rows) : item % cols
       const row = options.direction === 'vertical' ? item % rows : Math.floor(item / cols)
+      // PDF embeds the original unrotated page. Align its rotated center with the cell center.
+      const radians = (-rotation * Math.PI) / 180
+      const xOffset =
+        ((page.width * Math.cos(radians) - page.height * Math.sin(radians)) * scale) / 2
+      const yOffset =
+        ((page.width * Math.sin(radians) + page.height * Math.cos(radians)) * scale) / 2
       sheet.drawPage(page, {
-        x: col * cellWidth + (cellWidth - width) / 2,
-        y: sheetHeight - (row + 1) * cellHeight + (cellHeight - height) / 2,
-        width,
-        height,
+        x: (col + 0.5) * cellWidth - xOffset,
+        y: sheetHeight - (row + 0.5) * cellHeight - yOffset,
+        xScale: scale,
+        yScale: scale,
+        rotate: degrees(-rotation),
       })
     }
     if (options.separator) {
@@ -859,35 +1111,48 @@ export async function applySaveRequest(
   }
   const pdfDoc = await PDFDocument.load(bytes, { updateMetadata: false })
   if (request.replaceGeneratedStamps) removeGeneratedStamps(pdfDoc)
-  if (request.formValues.length > 0) applyFormValues(pdfDoc, request.formValues)
   const pages = pdfDoc.getPages()
   // Apply rotations first so markup appearances draw lines for the page's final orientation
   for (const r of request.rotations ?? []) {
     const page = pages[r.pageIndex]
     if (page) page.setRotation(degrees((page.getRotation().angle + r.delta) % 360))
   }
+  const designing = !!(request.formFields?.length || request.formWidgetEdits?.length)
+  if (designing && pdfDoc.catalog.lookupMaybe(PDFName.of('AcroForm'), PDFDict)?.has(PDFName.of('XFA'))) {
+    throw new Error('This PDF uses an XFA form. Its design cannot be changed here.')
+  }
+  if (request.formWidgetEdits?.length) applyFormWidgetEdits(pdfDoc, request.formWidgetEdits)
+  if (request.formFields?.length) applyFormFields(pdfDoc, request.formFields)
+  if (request.formValues.length > 0) applyFormValues(pdfDoc, request.formValues)
   for (const m of request.markups) {
     const page = pages[m.pageIndex]
-    if (page) addMarkup(pdfDoc, page, m)
+    if (page && validMarkup(m)) addMarkup(pdfDoc, page, m)
   }
   const noteRefs = new Map<string, PDFRef>()
+  const measureFont = request.drawings?.some(d => d.kind === 'measure') ? await pdfDoc.embedFont(StandardFonts.Helvetica) : undefined
   for (const d of request.drawings ?? []) {
     const page = pages[d.pageIndex]
     if (!page) continue
-    if (d.kind === 'image') await addImageStamp(pdfDoc, page, d)
-    else addDrawing(pdfDoc, page, d, noteRefs)
+    if (d.kind === 'measure') await addMeasuredLine(pdfDoc, page, d, measureFont!)
+    else if (d.kind === 'image') await addImageStamp(pdfDoc, page, d)
+    else if (d.kind === 'link') {
+      if (d.destPage === undefined || !request.deletedPages?.includes(d.destPage - 1))
+        addLinkAnnot(pdfDoc, pages, page, d)
+    } else addDrawing(pdfDoc, page, d, noteRefs)
   }
   for (const edit of request.noteEdits ?? []) {
     const page = pages[edit.pageIndex]
     if (!page) continue
     const reference = findNoteAnnotationRef(pdfDoc, page, {
-      objNum: edit.objNum,
-      rect: edit.rect,
+      ...edit,
       contents: edit.oldContents,
     })
     const annotation = reference ? pdfDoc.context.lookupMaybe(reference, PDFDict) : null
     if (!annotation) continue
     annotation.set(PDFName.of('Contents'), PDFHexString.fromText(edit.contents))
+    annotation
+      .lookupMaybe(PDFName.of('Popup'), PDFDict)
+      ?.set(PDFName.of('Contents'), PDFHexString.fromText(edit.contents))
     annotation.set(PDFName.of('M'), PDFString.of(pdfDateString(Date.now())))
   }
   for (const s of request.stamps ?? []) {
@@ -895,9 +1160,12 @@ export async function applySaveRequest(
     if (!page) continue
     await addGeneratedStamp(pdfDoc, page, s)
   }
+  if (request.bookmarkEdits?.length)
+    applyBookmarkEdits(pdfDoc, request.bookmarkEdits, request.deletedPages)
+  if (request.attachmentEdits?.length) applyAttachmentEdits(pdfDoc, request.attachmentEdits)
   if (request.metadata) applyMetadata(pdfDoc, request.metadata)
   // Deletions go last, in descending order; earlier ops all address original page indices
-  for (const idx of [...(request.deletedPages ?? [])].sort((a, b) => b - a)) {
+  for (const idx of [...new Set(request.deletedPages ?? [])].sort((a, b) => b - a)) {
     if (idx >= 0 && idx < pdfDoc.getPageCount() && pdfDoc.getPageCount() > 1) pdfDoc.removePage(idx)
   }
   // Reorder last: pageOrder gives the new order of remaining-after-delete pages by original index.
@@ -906,11 +1174,22 @@ export async function applySaveRequest(
   const order = request.pageOrder
   if (order && order.length > 0) {
     const deletedSet = new Set(request.deletedPages ?? [])
-    const target = order
-      .filter((o) => !deletedSet.has(o))
-      .map((o) => pages[o])
-      .filter((p) => p !== undefined)
-    if (target.length === pdfDoc.getPageCount()) {
+    const surviving = order.filter((o) => !deletedSet.has(o))
+    if (surviving.length > 0) {
+      // a non-empty order must be a permutation of the pages that survive the
+      // deletion: with only the length checked, a duplicate index passed the
+      // guard and the rebuild replaced an omitted page with a copy of another
+      // one — real content gone, no failure indicated. The request fails
+      // instead of writing. An empty surviving list stays the guarded
+      // last-page skip (deleting every page keeps one no order can address).
+      const inRange = surviving.every((o) => Number.isInteger(o) && o >= 0 && o < pages.length)
+      const unique = new Set(surviving).size === surviving.length
+      if (!inRange || !unique || surviving.length !== pdfDoc.getPageCount()) {
+        throw new Error(
+          `pageOrder must be a permutation of the surviving pages (${pdfDoc.getPageCount()} of ${pages.length}); got [${order.join(', ')}]`,
+        )
+      }
+      const target = surviving.map((o) => pages[o]!)
       while (pdfDoc.getPageCount() > 0) pdfDoc.removePage(0)
       for (const p of target) pdfDoc.addPage(p)
     }
@@ -934,7 +1213,7 @@ export async function applySaveRequest(
   } catch (err) {
     // Form values beyond WinAnsi (e.g. CJK) make pdf-lib's appearance generation fail:
     // skip it and set NeedAppearances so viewers rebuild them (Acrobat/pdfjs both support this)
-    if (request.formValues.length === 0) throw err
+    if (request.formValues.length === 0 && !designing) throw err
     pdfDoc.getForm().acroForm.dict.set(PDFName.of('NeedAppearances'), PDFBool.True)
     return {
       bytes: await pdfDoc.save({ useObjectStreams: false, updateFieldAppearances: false }),

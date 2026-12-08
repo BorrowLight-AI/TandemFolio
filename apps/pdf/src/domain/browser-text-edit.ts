@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import { foldRadicals } from '../shared/radicals'
 import { readLiveEditorBundledFontAsset } from '@tandemfolio/host-bridge'
 import type {
@@ -57,7 +58,11 @@ function textObjectText(pdfium: BrowserPdfium, object: number, textPage: number)
   const pointer = pdfium._malloc(length)
   try {
     pdfium._FPDFTextObj_GetText(object, textPage, pointer, length)
-    return new TextDecoder('utf-16le').decode(pdfium.HEAPU8.subarray(pointer, pointer + length - 2))
+    const raw = new TextDecoder('utf-16le').decode(
+      pdfium.HEAPU8.subarray(pointer, pointer + length - 2),
+    )
+    // PDFium marks a hyphen folded across lines; this object owns only its glyph.
+    return raw.replaceAll('\u0002', '-').replaceAll('\ufffe', '-')
   } finally {
     pdfium._free(pointer)
   }
@@ -219,6 +224,27 @@ interface BrowserFontSpec {
   readonly standardFamily?: string
   readonly bold?: boolean
   readonly italic?: boolean
+}
+
+/** Preserve the native Standard 14 Latin face while rebuilding an edited text run. */
+function originalLatinFont(pdfium: BrowserPdfium, object: number): BrowserFontSpec | undefined {
+  const font = pdfium._FPDFTextObj_GetFont(object)
+  if (!font || pdfium._FPDFFont_GetIsEmbedded(font) !== 0) return undefined
+  const length = pdfium._FPDFFont_GetBaseFontName(font, 0, 0)
+  if (length <= 1 || length > 64) return undefined
+  const ptr = pdfium._malloc(length)
+  try {
+    pdfium._FPDFFont_GetBaseFontName(font, ptr, length)
+    const name = new TextDecoder().decode(pdfium.HEAPU8.subarray(ptr, ptr + length - 1))
+    const family = name.startsWith('Times-') ? 'times' : name.startsWith('Courier') ? 'courier' : 'helvetica'
+    const bold = name.includes('Bold')
+    const italic = name.includes('Italic') || name.includes('Oblique')
+    if (standardFontName(family, bold, italic) !== name) return undefined
+    const cssFamily = family === 'times' ? 'Times New Roman' : family === 'courier' ? 'Courier New' : 'Arial'
+    return { key: name, standardFamily: family, cssFamily, bold, italic }
+  } finally {
+    pdfium._free(ptr)
+  }
 }
 
 const fontBytes = new Map<string, Promise<Uint8Array>>()
@@ -588,12 +614,33 @@ interface TextSegment {
   readonly fontSize: number
 }
 
+function* visualCharacters(text: string) {
+  const rtlLetter = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff]/u
+  // PDFium paints from left to right. Only a single RTL run can be reordered
+  // without resolving mixed bidi levels. Keep style offsets in the input string.
+  const pureRtl =
+    rtlLetter.test(text) &&
+    !/\p{N}/u.test(text) &&
+    text.match(/\p{L}/gu)?.every((letter) => rtlLetter.test(letter))
+  const groups = pureRtl
+    ? Array.from(new Intl.Segmenter().segment(text)).reverse()
+    : [{ segment: text, index: 0 }]
+  for (const group of groups) {
+    let index = group.index
+    for (const character of group.segment) {
+      yield { character, index }
+      index += character.length
+    }
+  }
+}
+
 function textSegments(
   text: string,
   offset: number,
   input: {
     readonly color: [number, number, number]
     readonly colorRuns?: readonly { start: number; end: number; color: [number, number, number] }[]
+    readonly originalFont?: BrowserFontSpec
     readonly font?: string
     readonly bold?: boolean
     readonly italic?: boolean
@@ -610,8 +657,8 @@ function textSegments(
   },
 ): TextSegment[] {
   const output: TextSegment[] = []
-  let cursor = offset
-  for (const character of text) {
+  for (const { character, index } of visualCharacters(text)) {
+    const cursor = offset + index
     const style = input.styleRuns?.find(
       (candidate) => cursor >= candidate.start && cursor < candidate.end,
     )
@@ -626,7 +673,9 @@ function textSegments(
     }
     const fontSize = style?.size ?? input.fontSize
     const prior = output.at(-1)
-    const font = /^\s$/u.test(character) && prior ? prior.font : fontSpecForCharacter(character, fontInput)
+    const kept = !fontInput.font && fontInput.bold === undefined && fontInput.italic === undefined &&
+      /^[\x20-\x7e\xa0-\xff€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ]$/u.test(character) ? input.originalFont : undefined
+    const font = /^\s$/u.test(character) && prior ? prior.font : kept ?? fontSpecForCharacter(character, fontInput)
     if (
       prior &&
       prior.font.key === font.key &&
@@ -637,7 +686,6 @@ function textSegments(
     } else {
       output.push({ text: character, color, font, fontSize })
     }
-    cursor += character.length
   }
   return output
 }
@@ -662,6 +710,7 @@ async function createTextObjects(
     readonly text: string
     readonly fontSize: number
     readonly color: [number, number, number]
+    readonly originalFont?: BrowserFontSpec
     readonly font?: string
     readonly bold?: boolean
     readonly italic?: boolean
@@ -834,6 +883,7 @@ export function applyBrowserTextEdits(
               try {
                 created = await createTextObjects(pdfium, document, {
                   text: plan.newText,
+                  originalFont: originalLatinFont(pdfium, matches[0]!.object),
                   fontSize: edit.newFontSize ?? edit.fontSize,
                   color: edit.newColor ?? matches[0]!.color,
                   font: edit.newFont,

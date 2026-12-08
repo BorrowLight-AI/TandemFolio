@@ -1,16 +1,27 @@
-import type { DrawingInput } from '../shared/ipc'
+// Modified by TandemFolio contributors for comments attached to saved PDF text markups.
+import type { DrawingInput, SavedMarkupType } from '../shared/ipc'
 
 /** pdf.js AnnotationType.TEXT (sticky-note comments) */
 export const PDFJS_ANNOT_TEXT = 1
 
+/** pdf.js text-markup subtypes whose Contents can carry a comment. */
+export const PDFJS_MARKUP_TYPE_BY_ANNOT: Record<number, SavedMarkupType> = {
+  9: 'highlight',
+  10: 'underline',
+  11: 'squiggly',
+  12: 'strikeout',
+}
+
 export type NoteInput = Extract<DrawingInput, { kind: 'note' }>
 
-/** A note (Text) annotation already saved in the file (read via pdf.js getAnnotations) */
+/** A Text or commented text-markup annotation already saved in the file (read via pdf.js getAnnotations) */
 export interface SavedNoteAnnot {
   pageIndex: number
   /** PDF object number (pdf.js id "123R" → 123) */
   objNum: number
-  type: 'note'
+  type: 'note' | SavedMarkupType
+  /** Stable markup geometry; pdf.js may expand a synthesized appearance's rect. */
+  quadPoints?: number[]
   rect: [number, number, number, number]
   /** rgb 0-1; null when the annotation has no /C */
   color: [number, number, number] | null
@@ -41,6 +52,16 @@ export interface NoteThreadItem {
 export const savedNoteKey = (objNum: number): string => `S${objNum}`
 export const pendingNoteKey = (id: string): string => `P${id}`
 
+/**
+ * Days in `month` (0-based) of `year`, leap years included. setUTCFullYear rather
+ * than Date.UTC, which would fold years 0-99 into the 1900s.
+ */
+const daysInMonth = (year: number, month: number): number => {
+  const d = new Date(0)
+  d.setUTCFullYear(year, month + 1, 0)
+  return d.getUTCDate()
+}
+
 /** PDF date string (D:YYYYMMDDHHmmSS±hh'mm') → epoch ms; null when unparseable */
 export function parsePdfDate(s: string | null | undefined): number | null {
   if (!s) return null
@@ -56,7 +77,15 @@ export function parsePdfDate(s: string | null | undefined): number | null {
   const hour = Number(h ?? '0')
   const min = Number(mi ?? '0')
   const sec = Number(se ?? '0')
-  if (month < 0 || month > 11 || day < 1 || day > 31 || hour > 23 || min > 59 || sec > 59)
+  if (
+    month < 0 ||
+    month > 11 ||
+    day < 1 ||
+    day > daysInMonth(year, month) ||
+    hour > 23 ||
+    min > 59 ||
+    sec > 59
+  )
     return null
   let ms = Date.UTC(year, month, day, hour, min, sec)
   if (tzSign === '+' || tzSign === '-') {
@@ -73,6 +102,7 @@ export function parsePdfDate(s: string | null | undefined): number | null {
 export interface PdfJsAnnotData {
   id: string
   annotationType: number
+  quadPoints?: ArrayLike<number> | null
   rect: number[]
   color?: { [i: number]: number; length: number } | null
   titleObj?: { str: string } | null
@@ -85,12 +115,15 @@ export interface PdfJsAnnotData {
 }
 
 /**
- * pdf.js annotation → SavedNoteAnnot. Null for non-Text annots, hidden ones, annots
+ * pdf.js annotation → SavedNoteAnnot. Null for unsupported/empty markup comments, hidden annots, annots
  * not backed by an object ref (unaddressable for delete/reply), and /RT Group members
  * (grouping, not a reply — pdf.js already mirrors the parent's contents onto them).
  */
 export function toSavedNote(a: PdfJsAnnotData, pageIndex: number): SavedNoteAnnot | null {
-  if (a.annotationType !== PDFJS_ANNOT_TEXT || a.hidden) return null
+  if (a.hidden) return null
+  const markupType = PDFJS_MARKUP_TYPE_BY_ANNOT[a.annotationType]
+  const contents = a.contentsObj?.str ?? ''
+  if (a.annotationType !== PDFJS_ANNOT_TEXT && (!markupType || !contents.trim())) return null
   if (a.replyType === 'Group') return null
   const objNum = /^(\d+)R$/.exec(a.id)
   if (!objNum || !Array.isArray(a.rect) || a.rect.length !== 4) return null
@@ -102,11 +135,12 @@ export function toSavedNote(a: PdfJsAnnotData, pageIndex: number): SavedNoteAnno
   return {
     pageIndex,
     objNum: Number(objNum[1]),
-    type: 'note',
+    type: markupType ?? 'note',
+    ...(markupType && a.quadPoints?.length ? { quadPoints: Array.from(a.quadPoints) } : {}),
     rect: [a.rect[0]!, a.rect[1]!, a.rect[2]!, a.rect[3]!],
     color,
     author: a.titleObj?.str ?? '',
-    contents: a.contentsObj?.str ?? '',
+    contents,
     timeMs: parsePdfDate(a.creationDate) ?? parsePdfDate(a.modificationDate),
     inReplyTo: parent ? Number(parent[1]) : null,
   }
@@ -156,14 +190,19 @@ export function buildNoteThreads(
     }
   }
   // Cycle guard: attached items unreachable from any root are promoted to roots,
-  // detaching them from their (cyclic) parent so no item appears twice
+  // detaching them from their (cyclic) parent so no item appears twice.
+  // Explicit stack: a deep /IRT chain must not ride the renderer's call stack.
   const reachable = new Set<string>()
-  const visit = (item: NoteThreadItem) => {
-    if (reachable.has(item.key)) return
-    reachable.add(item.key)
-    for (const r of item.replies) visit(r)
+  const sweep = (seeds: readonly NoteThreadItem[]): void => {
+    const stack = [...seeds]
+    while (stack.length) {
+      const item = stack.pop()!
+      if (reachable.has(item.key)) continue
+      reachable.add(item.key)
+      for (const r of item.replies) stack.push(r)
+    }
   }
-  for (const r of roots) visit(r)
+  sweep(roots)
   for (const objNum of attached) {
     const item = savedItems.get(objNum)!
     if (reachable.has(item.key)) continue
@@ -171,7 +210,7 @@ export function buildNoteThreads(
       if (other !== item) other.replies = other.replies.filter((r) => r !== item)
     }
     roots.push(item)
-    visit(item)
+    sweep([item])
   }
 
   const pendingItems = new Map<string, NoteThreadItem>()
@@ -199,22 +238,30 @@ export function buildNoteThreads(
     else roots.push(item)
   }
 
-  const sortReplies = (item: NoteThreadItem) => {
+  // Explicit stack, matching the old recursion: every node is visited once and
+  // each reply list is sorted in place, so sibling order stays as sorted.
+  const sortStack: NoteThreadItem[] = [...roots]
+  while (sortStack.length) {
+    const item = sortStack.pop()!
     item.replies.sort(byTime)
-    for (const r of item.replies) sortReplies(r)
+    for (const r of item.replies) sortStack.push(r)
   }
-  for (const r of roots) sortReplies(r)
   return roots
 }
 
 /** DFS flatten of a thread (root first), with the depth of each item */
 export function flattenThread(root: NoteThreadItem): { item: NoteThreadItem; depth: number }[] {
   const out: { item: NoteThreadItem; depth: number }[] = []
-  const walk = (item: NoteThreadItem, depth: number) => {
-    out.push({ item, depth })
-    for (const r of item.replies) walk(r, depth + 1)
+  // Explicit stack, pushing replies in reverse so they pop in document order.
+  const stack: { item: NoteThreadItem; depth: number }[] = [{ item: root, depth: 0 }]
+  while (stack.length) {
+    const node = stack.pop()!
+    out.push(node)
+    const depth = node.depth + 1
+    for (let i = node.item.replies.length - 1; i >= 0; i--) {
+      stack.push({ item: node.item.replies[i]!, depth })
+    }
   }
-  walk(root, 0)
   return out
 }
 

@@ -1,16 +1,21 @@
+// Modified by TandemFolio contributors for comments attached to saved PDF text markups.
+import { isPdfLinkUrl } from '../../shared/link-target'
 import {
   validateJsonSchemaValue,
   type OperationExecutionErrorCode,
 } from '@tandemfolio/operation-contract'
 import type {
   AnnotDeleteInput,
+  BookmarkEdit,
   DrawingInput,
   FormValueInput,
+  FormFieldInput,
   ImageEditInput,
   MarkupInput,
   MetadataInput,
   NoteEditInput,
   NoteReplyTarget,
+  PdfAttachmentEdit,
   StaticFormFillRecord,
   TextEditInput,
   TextInsertInput,
@@ -18,6 +23,11 @@ import type {
 import type { HeaderFooterConfig, WatermarkConfig } from '../stamps'
 
 import { pdfOperationCatalog } from './catalog'
+import type { AttachmentRow } from '../attachment-catalog'
+import type { MeasureInput } from '../measure'
+import type { BatesConfig } from '../bates'
+import type {FormArrangement} from '../../shared/form-arrangement'
+import type {DesignChange, FieldChanges} from '../form-design'
 
 type PdfOperationDescriptor = (typeof pdfOperationCatalog.operations)[number]
 type PdfOperationId = PdfOperationDescriptor['id']
@@ -32,6 +42,36 @@ export interface PdfOperationCommand {
 }
 
 export interface PdfOperationServices {
+  readonly formDesign?: {
+    list(
+      offset: number,
+      limit: number,
+      pageIndex?: number,
+    ): { total: number; nextOffset: number | null; widgets: Record<string, unknown>[] }
+    arrange(ids: string[], mode: FormArrangement): Promise<number>
+    duplicate(ids: string[]): Promise<string[]>
+    detect(pageIndex?: number): Promise<string[]>
+    add(field: FormFieldInput): Promise<string>
+    change(changes: DesignChange[]): Promise<void>
+  }
+  readonly applyBates?: (config: BatesConfig) => Promise<{ count: number }>
+  readonly measure?: (input: MeasureInput, id?: string) => Promise<{ id: string; label: string }>
+  readonly attachments?: {
+    list(
+      offset: number,
+      limit: number,
+      includeRemoved: boolean,
+    ): Promise<{
+      attachments: AttachmentRow[]
+      total: number
+      nextOffset: number | null
+      editable: boolean
+    }>
+    edit(edit: PdfAttachmentEdit | { kind: 'restore'; name: string }): Promise<void>
+    export(name: string): Promise<{ fileName: string; size: number }>
+  }
+  readonly editBookmark?: (edit: BookmarkEdit) => void | Promise<void>
+  readonly openPrintDialog?: (range: string) => void | Promise<void>
   readonly createBlank?: (input: { readonly confirmReplace: boolean }) => Promise<{
     readonly fileName: string
     readonly pageCount: number
@@ -148,6 +188,32 @@ function drawingInput(value: Record<string, unknown>): DrawingInput | null {
   const pageIndex = value.pageIndex as number
   const color = value.color as [number, number, number] | undefined
   const width = value.width as number | undefined
+  if (kind === 'link' && Array.isArray(value.rect)) {
+    const rect = value.rect as [number, number, number, number]
+    if (
+      rect.length !== 4 ||
+      !rect.every(Number.isFinite) ||
+      rect[2] <= rect[0] ||
+      rect[3] <= rect[1]
+    )
+      return null
+    if (isPdfLinkUrl(value.url) && value.destPage === undefined)
+      return { kind, pageIndex, rect, url: value.url }
+    if (
+      value.url === undefined &&
+      typeof value.destPage === 'number' &&
+      Number.isInteger(value.destPage) &&
+      value.destPage > 0
+    )
+      return { kind, pageIndex, rect, destPage: value.destPage }
+    return null
+  }
+  if (kind === 'caret' && color && value.point) {
+    return { kind, pageIndex, color, point: value.point as [number, number] }
+  }
+  if (kind === 'polygon' && color && width !== undefined && Array.isArray(value.vertices)) {
+    return { kind, pageIndex, color, width, vertices: value.vertices as [number, number][] }
+  }
   if (kind === 'ink' && color && width !== undefined && Array.isArray(value.paths)) {
     const paths = value.paths as number[][]
     if (paths.every((path) => path.length % 2 === 0)) {
@@ -207,7 +273,160 @@ export type PdfOperationExecution =
   | { readonly handled: false }
   | ({ readonly handled: true; readonly operationId: PdfOperationId } & PdfOperationHandlerResult)
 
+function bookmarkHandler(kind: BookmarkEdit['kind']): PdfOperationHandler {
+  return async (args, services) => {
+    if (!services.editBookmark) return unavailable('The mounted PDF bookmark editor is unavailable.')
+    try {
+      await services.editBookmark({ ...args, kind } as BookmarkEdit)
+      return { ok:true, output: {updated:true} }
+    } catch (error) {
+      return unavailable(error instanceof Error ? error.message : 'The bookmark could not be edited.')
+    }
+  }
+}
+
+function attachmentHandler(
+  run: (
+    service: NonNullable<PdfOperationServices['attachments']>,
+    args: Record<string, unknown>,
+  ) => Promise<Record<string, unknown>>,
+): PdfOperationHandler {
+  return async (args, services) => {
+    if (!services.attachments)
+      return unavailable('The mounted PDF attachment panel is unavailable.')
+    try {
+      return { ok: true, output: await run(services.attachments, args) }
+    } catch (error) {
+      return unavailable(
+        error instanceof Error ? error.message : 'The PDF attachment operation failed.',
+      )
+    }
+  }
+}
+
+const measurementHandler: PdfOperationHandler = async (args, services) => {
+  if (!services.measure) return unavailable('The mounted PDF measurement tool is unavailable.')
+  try {
+    const { id, ...input } = args
+    return {
+      ok: true,
+      output: await services.measure(input as unknown as MeasureInput, id as string | undefined),
+    }
+  } catch (error) {
+    return unavailable(
+      error instanceof Error ? error.message : 'The distance could not be measured.',
+    )
+  }
+}
+
+function formDesignHandler(
+  action: (
+    service: NonNullable<PdfOperationServices['formDesign']>,
+    args: Record<string, unknown>,
+  ) => Promise<Record<string, unknown>> | Record<string, unknown>,
+): PdfOperationHandler {
+  return async (args, services) => {
+    if (!services.formDesign) return unavailable('The mounted PDF form designer is unavailable.')
+    try {
+      return { ok: true, output: await action(services.formDesign, args) }
+    } catch (error) {
+      return unavailable(
+        error instanceof Error ? error.message : 'The PDF form design operation failed.',
+      )
+    }
+  }
+}
+
 const handlers = {
+  'pdf.form.arrange_fields': formDesignHandler(async (s,args) => ({count:await s.arrange(args.ids as string[],args.mode as FormArrangement)})),
+  'pdf.form.duplicate_fields': formDesignHandler(async (s,args) => ({ids:await s.duplicate(args.ids as string[])})),
+  'pdf.form.detect_fields': formDesignHandler(async (s,args) => ({ids:await s.detect(args.pageIndex as number | undefined)})),
+  'pdf.form.list_widgets': formDesignHandler((s, args) =>
+    s.list(
+      Number(args.offset ?? 0),
+      Number(args.limit ?? 32),
+      args.pageIndex as number | undefined,
+    ),
+  ),
+  'pdf.form.add_field': formDesignHandler(async (s, args) => ({
+    id: await s.add(args as unknown as FormFieldInput),
+  })),
+  'pdf.form.update_field': formDesignHandler(async (s, args) => {
+    if (!Object.keys(args.changes as object).length)
+      throw new Error('Supply at least one widget property.')
+    await s.change([{ id: args.id as string, changes: args.changes as FieldChanges }])
+    return { updated: true }
+  }),
+  'pdf.form.remove_field': formDesignHandler(async (s, args) => {
+    await s.change([{ id: args.id as string, remove: true }])
+    return { updated: true }
+  }),
+  'pdf.form.set_widget_rects': formDesignHandler(async (s, args) => {
+    const widgets = args.widgets as { id: string; rect: FormFieldInput['rect'] }[]
+    await s.change(widgets.map(({ id, rect }) => ({ id, changes: { rect } })))
+    return { updated: true }
+  }),
+  'pdf.document.apply_bates': async (args, services) => {
+    if (!services.applyBates) return unavailable('The mounted PDF numbering tool is unavailable.')
+    try {
+      return {
+        ok: true,
+        output: await services.applyBates({
+          prefix: '',
+          start: 1,
+          digits: 6,
+          fontSize: 10,
+          color: [0.1, 0.1, 0.12],
+          position: 'bottom-right',
+          firstPage: 1,
+          lastPage: null,
+          ...args,
+        }),
+      }
+    } catch (error) {
+      return unavailable(error instanceof Error ? error.message : 'The PDF could not be numbered.')
+    }
+  },
+  'pdf.measure.add': measurementHandler,
+  'pdf.measure.update': measurementHandler,
+  'pdf.attachment.list': attachmentHandler((service, args) =>
+    service.list(Number(args.offset ?? 0), Number(args.limit ?? 32), args.includeRemoved === true),
+  ),
+  'pdf.attachment.export': attachmentHandler((service, args) =>
+    service.export(args.name as string),
+  ),
+  'pdf.attachment.add': () =>
+    unavailable('The local attachment must first be staged by the session broker.'),
+  'pdf.attachment.add_staged': async (args, services) => {
+    if (!isArrayBuffer(args.data) || args.data.byteLength !== args.size) {
+      return {
+        ok: false,
+        error: 'invalid_arguments',
+        message: 'The attachment byte length does not match its staged descriptor.',
+      }
+    }
+    const data = new Uint8Array(args.data)
+    return attachmentHandler(async (service) => {
+      await service.edit({
+        kind: 'add',
+        name: args.name as string,
+        description: args.description as string | undefined,
+        data,
+      })
+      return { updated: true }
+    })(args, services)
+  },
+  'pdf.attachment.remove': attachmentHandler(async (service, args) => {
+    await service.edit({ kind: 'remove', name: args.name as string })
+    return { updated: true }
+  }),
+  'pdf.attachment.restore': attachmentHandler(async (service, args) => {
+    await service.edit({ kind: 'restore', name: args.name as string })
+    return { updated: true }
+  }),
+  'pdf.bookmark.add': bookmarkHandler('add'),
+  'pdf.bookmark.rename': bookmarkHandler('rename'),
+  'pdf.bookmark.delete': bookmarkHandler('delete'),
   'pdf.document.create_blank': async (arguments_, services) => {
     if (!services.createBlank) return unavailable('The PDF blank-document factory is not ready.')
     try {
@@ -231,6 +450,7 @@ const handlers = {
       pageIndex: arguments_.pageIndex as number,
       objNum: arguments_.objNum as number,
       subtype: arguments_.subtype as AnnotDeleteInput['subtype'],
+      ...(arguments_.quadPoints ? { quadPoints: arguments_.quadPoints as number[] } : {}),
       rect: arguments_.rect as [number, number, number, number],
       contents: arguments_.contents as string | undefined,
     }
@@ -295,7 +515,7 @@ const handlers = {
       'The pending PDF drawing could not be updated.',
     )
   },
-  'pdf.form.set_value': (arguments_, services) => {
+  'pdf.form.set_value': async (arguments_, services) => {
     const kind = arguments_.kind as FormValueInput['kind']
     if (kind === 'checkbox' ? typeof arguments_.checked !== 'boolean' : typeof arguments_.value !== 'string') {
       return {
@@ -311,12 +531,13 @@ const handlers = {
         ? { checked: arguments_.checked as boolean }
         : { value: arguments_.value as string }),
     }
-    return executeMutation(
-      services.setFormValue ? () => services.setFormValue!(value) : undefined,
-      { field: value.name },
-      'The mounted PDF form controller is not ready.',
-      'The PDF form field could not be updated.',
-    )
+    if (!services.setFormValue) return unavailable('The mounted PDF form controller is not ready.')
+    try {
+      await services.setFormValue(value)
+      return { ok: true, output: { field: value.name } }
+    } catch (error) {
+      return unavailable(error instanceof Error ? error.message : 'The PDF form field could not be updated.')
+    }
   },
   'pdf.history.redo': (_arguments, services) =>
     executeMutation(
@@ -650,6 +871,11 @@ const handlers = {
         message: 'The staged PDF could not be loaded.',
       }
     }
+  },
+  'pdf.document.open_print_dialog': async (args, services) => {
+    if (!services.openPrintDialog) throw new Error('No PDF editor is mounted.')
+    await services.openPrintDialog((args.range as string | undefined) ?? 'all')
+    return { ok: true, output: { opened: true } }
   },
   'pdf.document.save': async (_arguments, services) => {
     try {

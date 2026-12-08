@@ -1,8 +1,9 @@
+/* Modified by TandemFolio contributors for single-document PDF editing. */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, PointerEvent as ReactPointerEvent, ReactElement } from 'react'
 import { cssRgb } from './DrawLayer'
 import type { TFunc } from './i18n/locale'
-import type { SavedSignature, SignatureData, SignatureStrokes } from '../shared/ipc'
+import { isSignatureData, type SavedSignature, type SignatureData, type SignatureStrokes } from '../shared/ipc'
 
 export type { SignatureData, SignatureStrokes }
 
@@ -240,6 +241,7 @@ export function SignatureDialog({
 
   /** New signature confirmed: persist it for reuse (unless opted out), then hand off to placement */
   const finish = (sig: SignatureData) => {
+    if (!isSignatureData(sig)) return
     if (saveForReuse) window.pdfApi.addSavedSignature(sig).catch(() => {})
     onConfirm(sig)
   }

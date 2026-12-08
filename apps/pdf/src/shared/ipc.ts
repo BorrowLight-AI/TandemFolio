@@ -39,6 +39,27 @@ export type SignatureData =
   | ({ kind: 'strokes' } & SignatureStrokes)
   | { kind: 'image'; image: string; width: number; height: number }
 
+/** Validate signature data from browser storage as well as new drawing input. */
+export function isSignatureData(value: unknown): value is SignatureData {
+  if (typeof value !== 'object' || value === null) return false
+  const sig = value as Record<string, unknown>
+  const positive = (v: unknown): boolean => typeof v === 'number' && Number.isFinite(v) && v > 0
+  if (!positive(sig.width) || !positive(sig.height)) return false
+  if (sig.kind === 'image') return typeof sig.image === 'string' && sig.image.length > 0
+  return (
+    sig.kind === 'strokes' &&
+    Array.isArray(sig.paths) &&
+    sig.paths.length > 0 &&
+    sig.paths.every(
+      (path: unknown) =>
+        Array.isArray(path) &&
+        path.length >= 4 &&
+        path.length % 2 === 0 &&
+        path.every(Number.isFinite),
+    )
+  )
+}
+
 export interface SavedSignature {
   id: string
   createdAt: number
@@ -47,7 +68,8 @@ export interface SavedSignature {
 
 export type UiTheme = 'light' | 'dark' | 'system'
 
-export type MarkupType = 'highlight' | 'underline' | 'strikeout'
+export type MarkupType = 'highlight' | 'underline' | 'strikeout' | 'squiggly'
+export type SavedMarkupType = MarkupType
 
 /** A text markup to write; quads are 4-point groups in PDF coords (y up) [x1,yTop,x2,yTop,x1,yBottom,x2,yBottom] */
 export interface MarkupInput {
@@ -64,7 +86,8 @@ export interface AnnotDeleteInput {
   pageIndex: number
   /** PDF object number (pdf.js annotation id "123R" → 123) */
   objNum: number
-  subtype: MarkupType | 'note'
+  subtype: SavedMarkupType | 'note' | 'caret' | 'polygon'
+  quadPoints?: number[]
   /** Annotation /Rect in PDF user space, for fallback matching */
   rect: [number, number, number, number]
   /** Required for exact comment-thread member identity. */
@@ -72,12 +95,16 @@ export interface AnnotDeleteInput {
 }
 
 export interface NoteReplyTarget {
+  subtype?: SavedMarkupType | 'note'
+  quadPoints?: number[]
   objNum: number
   rect: [number, number, number, number]
   contents: string
 }
 
 export interface NoteEditInput {
+  subtype?: SavedMarkupType | 'note'
+  quadPoints?: number[]
   pageIndex: number
   objNum: number
   rect: [number, number, number, number]
@@ -103,8 +130,22 @@ export type DrawingInput =
     })
   | (DrawBase & { kind: 'rect'; rect: [number, number, number, number] })
   | (DrawBase & { kind: 'ellipse'; rect: [number, number, number, number] })
+  | {
+      /** Hyperlink placed by the user; written as a Link annotation */
+      kind: 'link'
+      pageIndex: number
+      /** PDF user space [x1,y1,x2,y2] */
+      rect: [number, number, number, number]
+      /** External target (http/https/mailto/…); exactly one of url / destPage is set */
+      url?: string
+      /** In-document jump: 1-based page number */
+      destPage?: number
+    }
+  | { kind: 'caret'; pageIndex: number; point: [number, number]; color: [number, number, number] }
+  | (DrawBase & { kind: 'polygon'; vertices: [number, number][] })
   | (DrawBase & { kind: 'line'; from: [number, number]; to: [number, number] })
   | (DrawBase & { kind: 'arrow'; from: [number, number]; to: [number, number] })
+  | (DrawBase & { kind: 'measure'; from: [number, number]; to: [number, number]; label: string; scale?: { unitsPerPt: number; unit: string } })
   | {
       /** Image signature/stamp placed by the user; written as a Stamp annotation */
       kind: 'image'
@@ -372,13 +413,60 @@ export interface FormValueInput {
   checked?: boolean
 }
 
+export type BookmarkEdit =
+  | { kind: 'add'; title: string; pageIndex: number }
+  | { kind: 'rename'; path: number[]; title: string; expectedTitle?: string }
+  | { kind: 'delete'; path: number[]; expectedTitle?: string }
+
+export type FormFieldKind = 'text' | 'checkbox' | 'radio' | 'choice' | 'signature'
+
+/** A new AcroForm field authored in Form Design; becomes a real widget on save. PDF user space, y up. */
+export interface FormFieldInput {
+  name: string
+  kind: FormFieldKind
+  pageIndex: number
+  rect: [number, number, number, number]
+  readOnly?: boolean
+  required?: boolean
+  /** text only */
+  multiLine?: boolean
+  /** text only; 0 or absent = no limit */
+  maxLen?: number
+  /** text only; absent = auto size */
+  fontSize?: number
+  textAlignment?: 'left' | 'center' | 'right'
+  /** text: initial value; choice: selected option; checkbox/radio: initial state */
+  value?: string
+  checked?: boolean
+  /** radio only: this button's export value; buttons sharing a name form one group */
+  exportValue?: string
+  /** choice only */
+  options?: string[]
+  /** text only: Acrobat AFDate format (e.g. yyyy-mm-dd) installs date format/keystroke actions */
+  dateFormat?: string
+}
+
+/** Design-time change to an AcroForm widget already in the file, addressed by its pdf.js annotation id (object ref). */
+export interface FormWidgetEditInput {
+  widgetId: string
+  pageIndex: number
+  originalRect: [number, number, number, number]
+  fieldName: string
+  rect?: [number, number, number, number]
+  readOnly?: boolean
+  required?: boolean
+  remove?: boolean
+}
 
 export type PdfAttachmentEdit =
   | { kind: 'add'; name: string; data: Uint8Array; description?: string }
   | { kind: 'remove'; name: string }
 
 export interface SavePdfRequest {
+  bookmarkEdits?: BookmarkEdit[]
   attachmentEdits?: PdfAttachmentEdit[]
+  formFields?: FormFieldInput[]
+  formWidgetEdits?: FormWidgetEditInput[]
   path: string
   /**
    * Save As destination. When set, `path` is only read (source bytes) and the edited PDF
@@ -546,9 +634,10 @@ export interface PdfDocumentHistoryState {
 
 export type PdfDocumentHistoryResult = { ok: true } | { ok: false; error: string }
 
-/** Export pages as PNG: renderer rasterizes the bitmaps, main process shows a dialog and writes to disk */
+/** Export page images using the browser host download path */
 export interface ExportImagesRequest {
-  /** base64 PNGs (without the data: prefix), in page order */
+  format?: 'png' | 'jpg'
+  /** Base64 page images (without the data URL prefix), in page order. */
   images: string[]
   /** 1-based page numbers, same length as images, used for file names */
   pageNumbers: number[]

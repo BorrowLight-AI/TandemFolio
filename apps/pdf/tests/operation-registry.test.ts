@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import { describe, expect, it, vi } from 'vitest'
 import {
   validateJsonSchemaValue,
@@ -15,7 +16,22 @@ import { executePdfOperation, pdfOperationHandlerIds } from '../src/renderer/ope
 
 function controller(overrides: Partial<PdfCommunityController> = {}): PdfCommunityController {
   return {
+    formDesign: {
+      list: () => ({ total: 0, nextOffset: null, widgets: [] }),
+      arrange: async () => 0, duplicate: async () => [], detect: async () => [],
+      add: async () => 'field',
+      change: async () => undefined,
+    },
+    applyBates: async () => ({ count: 1 }),
+    measure: async () => ({ id: 'line', label: '1.00 m' }),
+    attachments: {
+      list: async () => ({ attachments: [], total: 0, nextOffset: null, editable: true }),
+      edit: async () => undefined,
+      export: async (name) => ({ fileName: name, size: 0 }),
+    },
+    openPrintDialog: () => undefined,
     addDrawing: async () => 'drawing-id',
+    editBookmark: async () => undefined,
     addImageEdit: async () => 'image-id',
     addMarkup: async () => 'markup-id',
     addTextInsert: async () => 'text-insert-id',
@@ -42,6 +58,16 @@ function controller(overrides: Partial<PdfCommunityController> = {}): PdfCommuni
 }
 
 describe('PDF operation registry', () => {
+  it.each([
+    ['add', { title: 'Chapter', pageIndex: 1 }],
+    ['rename', { path: [0, 2], title: 'Appendix' }],
+    ['delete', { path: [0] }],
+  ] as const)('routes bookmark %s to the mounted document', async (kind, input) => {
+    const editBookmark = vi.fn(async () => undefined)
+    expect(await executePdfOperation({operation: 'pdf.bookmark.' + kind, arguments: input}, {editBookmark})).toMatchObject({ok:true})
+    expect(editBookmark).toHaveBeenCalledWith({kind, ...input})
+  })
+
   it('maps every retained state-changing producer to an implemented Registry operation', () => {
     expect(pdfRetainedProducerBaseline.length).toBeGreaterThan(20)
     expect(validatePdfRetainedProducerBaseline()).toEqual([])
@@ -76,6 +102,33 @@ describe('PDF operation registry', () => {
       output: { updated: 42 },
     })
     expect(updateSavedNote).toHaveBeenCalledWith(edit)
+  })
+
+  it('sends a native squiggly underline through the existing markup operation', async () => {
+    const addMarkup = vi.fn(async () => 'wave-id')
+    const input = { pageIndex: 0, type: 'squiggly', color: [0, 0.5, 0], quads: [[10, 80, 60, 80, 10, 68, 60, 68]] }
+    await expect(executePdfOperation({ operation: 'pdf.markup.add', arguments: input }, { addMarkup })).resolves.toMatchObject({ok: true})
+    expect(addMarkup).toHaveBeenCalledWith(input)
+  })
+
+  it('passes a marked-up comment’s exact geometry through edit, reply and delete commands', async () => {
+    const target = {
+      objNum: 14, rect: [10, 20, 30, 40], subtype: 'squiggly',
+      quadPoints: [10, 40, 30, 40, 10, 20, 30, 20],
+    }
+    const edit = { ...target, pageIndex: 0, oldContents: 'Old', contents: 'New' }
+    const updateSavedNote = vi.fn(async () => undefined)
+    await expect(executePdfOperation({ operation: 'pdf.note.update_saved', arguments: edit }, { updateSavedNote })).resolves.toMatchObject({ok:true})
+    expect(updateSavedNote).toHaveBeenCalledWith(edit)
+    const deletion = { ...target, pageIndex: 0, contents: 'Old' }
+    const deleteSavedAnnotation = vi.fn(async () => undefined)
+    await expect(executePdfOperation({ operation: 'pdf.annotation.delete_saved', arguments: deletion }, { deleteSavedAnnotation })).resolves.toMatchObject({ok:true})
+    expect(deleteSavedAnnotation).toHaveBeenCalledWith(deletion)
+    const reply = { kind: 'note', pageIndex: 0, color: [1, 1, 0], at: [10, 40], contents: 'Reply',
+      replyToSaved: { ...target, contents: 'Old' } }
+    const addDrawing = vi.fn(async () => 'r')
+    await expect(executePdfOperation({ operation: 'pdf.drawing.add', arguments: reply }, { addDrawing })).resolves.toMatchObject({ok:true})
+    expect(addDrawing).toHaveBeenCalledWith(reply)
   })
 
   it('routes a saved-comment reply through the regular drawing command seam', async () => {
@@ -205,16 +258,16 @@ describe('PDF operation registry', () => {
     expect(replaceText).toHaveBeenCalledWith(input)
   })
 
-  it('owns the complete retained PDF mutation surface as 29 public and three internal operations', () => {
-    expect(pdfOperationCatalog.operations).toHaveLength(32)
+  it('registers all public PDF operations and keeps file hydration internal', () => {
+    expect(pdfOperationCatalog.operations).toHaveLength(53)
     expect(
       pdfOperationCatalog.operations.filter((operation) => operation.visibility === 'agent'),
-    ).toHaveLength(29)
+    ).toHaveLength(49)
     expect(
       pdfOperationCatalog.operations
         .filter((operation) => operation.visibility === 'internal')
         .map((operation) => operation.id),
-    ).toEqual(['pdf.page.insert_staged', 'pdf.page.replace_staged', 'pdf.document.load_staged'])
+    ).toEqual(['pdf.attachment.add_staged', 'pdf.page.insert_staged', 'pdf.page.replace_staged', 'pdf.document.load_staged'])
   })
 
   it('routes retained final-state families through the mounted controller', async () => {
@@ -638,4 +691,41 @@ describe('PDF operation registry', () => {
     })
     expect(history).toEqual([])
   })
+})
+
+it('opens the mounted print range dialog with an explicit page selection', async () => {
+  const openPrintDialog = vi.fn()
+  const bridge = createPdfCommunityCommandBridge()
+  bridge.register(controller({ openPrintDialog }))
+  await expect(bridge.execute('pdf.document.open_print_dialog', { range: '1-3,5' })).resolves.toMatchObject({
+    ok: true, output: { opened: true },
+  })
+  expect(openPrintDialog).toHaveBeenCalledWith('1-3,5')
+})
+
+it('adds a PDF link with exactly one target through the native drawing controller', async () => {
+  const addDrawing = vi.fn(async () => 'link')
+  const box = { kind: 'link', pageIndex: 0, rect: [5, 10, 55, 20] }
+  for (const target of [{ url: 'https://example.com/a' }, { destPage: 2 }]) {
+    const args = { ...box, ...target }
+    await expect(executePdfOperation({ operation: 'pdf.drawing.add', arguments: args }, { addDrawing }))
+      .resolves.toMatchObject({ ok: true, output: { id: 'link' } })
+    expect(addDrawing).toHaveBeenLastCalledWith(args)
+  }
+  for (const target of [{}, { url: 'plain text' }, { destPage: 0 }, { url: 'https://example.com', destPage: 1 }]) {
+    await expect(executePdfOperation({ operation: 'pdf.drawing.add', arguments: { ...box, ...target } }, { addDrawing }))
+      .resolves.toMatchObject({ ok: false })
+  }
+  expect(addDrawing).toHaveBeenCalledTimes(2)
+})
+
+it('places proofreader carets and closed polygons through the mounted drawing history', async () => {
+  const addDrawing = vi.fn(async () => 'shape')
+  const create = (args: Record<string, unknown>) => executePdfOperation({
+    operation: 'pdf.drawing.add', arguments: { pageIndex: 0, color: [1, 0, 0], ...args },
+  }, { addDrawing })
+  expect(await create({ kind: 'caret', point: [15, 25] })).toMatchObject({ ok: true })
+  expect(await create({ kind: 'polygon', width: 2, vertices: [[10, 20], [40, 30], [15, 50]] })).toMatchObject({ ok: true })
+  expect(await create({ kind: 'polygon', width: 2, vertices: [[10, 20], [40, 30]] })).toMatchObject({ ok: false })
+  expect(addDrawing).toHaveBeenCalledTimes(2)
 })

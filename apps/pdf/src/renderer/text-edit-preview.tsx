@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import { Fragment } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { pdfRectToCss, pdfToView } from './annotations'
@@ -42,7 +43,13 @@ export const hexTo255 = (hex: string): [number, number, number] => [
   parseInt(hex.slice(5, 7), 16),
 ]
 export const rgb255ToHex = (c: readonly [number, number, number]): string =>
-  `#${c.map((v) => v.toString(16).padStart(2, '0')).join('')}`
+  `#${c
+    .map((v) =>
+      Math.max(0, Math.min(255, Math.round(v)))
+        .toString(16)
+        .padStart(2, '0'),
+    )
+    .join('')}`
 
 /** Committed IPC style runs → encoded-key runs over newText (the draft/preview form) */
 export const styleRunsToKeyRuns = (
@@ -332,6 +339,17 @@ export interface TextDraft {
       (where the preview sits) while rect itself stays the save-time match key */
   moveBy?: [number, number]
 }
+
+export const draftOwnedEditIds = (
+  d: Pick<TextDraft, 'editId' | 'foldedIds'> | null,
+): ReadonlySet<string> =>
+  new Set(d ? [d.editId, ...(d.foldedIds ?? [])].filter((id) => id !== undefined) : [])
+
+export const previewsTextEdit = (
+  te: LocalTextEdit,
+  pageIndex: number,
+  draftOwned: ReadonlySet<string>,
+): boolean => te.input.pageIndex === pageIndex && !draftOwned.has(te.id)
 
 /** Seed a fresh draft's colors from the open probe's report of what the document
     already draws: the run's base ink (display-only) plus earlier saved selection

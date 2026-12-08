@@ -1,9 +1,11 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import { describe, expect, it } from 'vitest'
-import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName } from 'pdf-lib'
+import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFString, PDFName, degrees } from 'pdf-lib'
 import {
   applySaveRequest,
   extractPagesBytes,
   insertPdfBytes,
+  mergePagesBytes,
   readStaticFormFills,
 } from '../src/domain/save-pdf'
 import { VISUAL_SIGNATURE_CONTENT_PREFIX } from '../src/shared/ipc'
@@ -139,11 +141,243 @@ describe('static form fill metadata', () => {
 })
 
 describe('applySaveRequest', () => {
+  it('embeds a named, described attachment that an independent PDF reader can extract byte for byte', async () => {
+    const contents = Uint8Array.of(0, 10, 120, 128, 255)
+    const bytes = await apply(
+      await makePdf([[300, 400]]),
+      request({
+        attachmentEdits: [
+          { kind: 'add', name: '报价 (一).bin', data: contents, description: '原始数据' },
+        ],
+      }),
+    )
+    const task = getDocument({ data: bytes.slice() })
+    const reopened = await task.promise
+    try {
+      const files = await reopened.getAttachments()
+      const saved = files?.get('报价 (一).bin')
+      expect(saved?.filename).toBe('报价 (一).bin')
+      expect(saved?.description).toBe('原始数据')
+      expect(
+        Array.from(saved?.content ?? (await reopened.getAttachmentContent('报价 (一).bin')) ?? []),
+      ).toEqual([...contents])
+    } finally {
+      await task.destroy()
+    }
+  })
+  it('removes the named file and its catalog association without disturbing destinations or another associated file', async () => {
+    const source = await PDFDocument.create()
+    source.addPage()
+    await source.attach(Uint8Array.of(1), 'report.txt')
+    await source.attach(Uint8Array.of(2), 'keep.txt')
+    await source.flush()
+    const names = source.catalog.lookup(PDFName.of('Names'), PDFDict)
+    names.set(PDFName.of('Dests'), source.context.obj({ Names: [] }))
+    const entries = names
+      .lookup(PDFName.of('EmbeddedFiles'), PDFDict)
+      .lookup(PDFName.of('Names'), PDFArray)
+    entries.set(0, PDFString.of('catalog-key'))
+    const bytes = await apply(
+      await source.save(),
+      request({ attachmentEdits: [{ kind: 'remove', name: 'catalog-key' }] }),
+    )
+    const result = await PDFDocument.load(bytes)
+    const associations = result.catalog.lookup(PDFName.of('AF'), PDFArray)
+    expect(associations.size()).toBe(1)
+    expect(associations.lookup(0, PDFDict).lookup(PDFName.of('UF'), PDFHexString).decodeText()).toBe(
+      'keep.txt',
+    )
+    const retained = result.catalog.lookup(PDFName.of('Names'), PDFDict)
+    expect(retained.has(PDFName.of('Dests'))).toBe(true)
+    const pairs = retained
+      .lookup(PDFName.of('EmbeddedFiles'), PDFDict)
+      .lookup(PDFName.of('Names'), PDFArray)
+    expect(pairs.size()).toBe(2)
+    expect(pairs.lookup(0, PDFHexString).decodeText()).toBe('keep.txt')
+  })
+  it('reads nested attachment names and exports their bytes while refusing an edit that would flatten the tree', async () => {
+    const source = await PDFDocument.create()
+    source.addPage()
+    await source.attach(Uint8Array.of(9, 3), 'nested.bin')
+    await source.flush()
+    const names = source.catalog.lookup(PDFName.of('Names'), PDFDict)
+    const leaf = names.lookup(PDFName.of('EmbeddedFiles'), PDFDict)
+    const key = PDFHexString.fromText('nested.bin')
+    leaf.set(PDFName.of('Limits'), source.context.obj([key, key]))
+    names.set(
+      PDFName.of('EmbeddedFiles'),
+      source.context.obj({ Kids: [source.context.register(leaf)] }),
+    )
+    const bytes = await source.save()
+    const task = getDocument({ data: bytes.slice() })
+    try {
+      const doc = await task.promise
+      const { attachmentCatalog } = await import('../src/renderer/attachment-catalog')
+      const catalog = await attachmentCatalog(doc)
+      expect(catalog.rows).toMatchObject([{ name: 'nested.bin' }])
+      expect(catalog.editError).toMatch(/hierarchical/)
+      expect(Array.from((await doc.getAttachmentContent('nested.bin')) ?? [])).toEqual([9, 3])
+      await expect(
+        apply(bytes, request({ attachmentEdits: [{ kind: 'remove', name: 'nested.bin' }] })),
+      ).rejects.toThrow(/hierarchical/)
+    } finally {
+      await task.destroy()
+    }
+  })
   it('applies page rotation deltas on top of the existing rotation', async () => {
     const bytes = await makePdf([[100, 100]])
     const saved = await apply(bytes, request({ rotations: [{ pageIndex: 0, delta: 90 }] }))
     const out = await PDFDocument.load(saved)
     expect(out.getPage(0).getRotation().angle).toBe(90)
+  })
+
+  it('saves a measured distance as a native line with its labelled appearance and endpoints', async () => {
+    const bytes = await apply(
+      await makePdf([[300, 300]]),
+      request({
+        drawings: [
+          {
+            kind: 'measure',
+            pageIndex: 0,
+            from: [10, 20],
+            to: [110, 20],
+            label: '2.50 m',
+            color: [0, 0.3, 0.8],
+            width: 1.5,
+          },
+        ],
+      }),
+    )
+    const task = getDocument({ data: bytes.slice() })
+    try {
+      const p = await (await task.promise).getPage(1)
+      const [line] = await p.getAnnotations()
+      expect(line).toMatchObject({
+        subtype: 'Line',
+        lineCoordinates: [10, 20, 110, 20],
+        contentsObj: { str: '2.50 m' },
+      })
+      const { OPS } = await import('pdfjs-dist/legacy/build/pdf.mjs')
+      const ops = await p.getOperatorList()
+      const index = ops.fnArray.indexOf(OPS.showText)
+      expect(index).toBeGreaterThanOrEqual(0)
+      expect(
+        ops.argsArray[index]![0].map((glyph: { unicode: string }) => glyph.unicode).join(''),
+      ).toBe('2.50 m')
+    } finally {
+      await task.destroy()
+    }
+  })
+
+  it('authors native AcroForm fields on a rotated page alongside existing filled widgets', async () => {
+    const source = await PDFDocument.create()
+    const page = source.addPage([400, 300])
+    page.setRotation(degrees(90))
+    const old = source.getForm().createTextField('Existing')
+    old.addToPage(page, { x: 10, y: 12, width: 50, height: 18 })
+    old.setText('preserve me')
+    const rect: [number, number, number, number] = [20, 30, 130, 50]
+    const fields = [
+      {
+        kind: 'text',
+        name: 'Person',
+        pageIndex: 0,
+        rect,
+        required: true,
+        multiLine: true,
+        value: 'Taylor',
+      },
+      {
+        kind: 'text',
+        name: 'SignedOn',
+        pageIndex: 0,
+        rect: [140, 30, 260, 50],
+        dateFormat: 'yyyy-mm-dd',
+      },
+      { kind: 'checkbox', name: 'Approved', pageIndex: 0, rect: [20, 60, 34, 74], checked: true },
+      { kind: 'radio', name: 'Decision', exportValue: 'yes', pageIndex: 0, rect: [20, 85, 34, 99] },
+      {
+        kind: 'radio',
+        name: 'Decision',
+        exportValue: 'no',
+        pageIndex: 0,
+        rect: [44, 85, 58, 99],
+        checked: true,
+      },
+      {
+        kind: 'choice',
+        name: 'Office',
+        pageIndex: 0,
+        rect: [20, 115, 120, 137],
+        options: ['West', 'East'],
+        value: 'East',
+      },
+      { kind: 'signature', name: 'SignHere', pageIndex: 0, rect: [20, 170, 180, 204] },
+    ] satisfies NonNullable<SavePdfRequest['formFields']>
+    const bytes = await apply(await source.save(), request({ formFields: fields }))
+    const reopened = await PDFDocument.load(bytes)
+    const form = reopened.getForm()
+    expect(form.getTextField('Existing').getText()).toBe('preserve me')
+    const text = form.getTextField('Person')
+    expect([text.getText(), text.isRequired(), text.isMultiline()]).toEqual(['Taylor', true, true])
+    expect(text.acroField.getWidgets()[0]!.getRectangle()).toEqual({
+      x: 20,
+      y: 30,
+      width: 110,
+      height: 20,
+    })
+    expect(form.getCheckBox('Approved').isChecked()).toBe(true)
+    expect(form.getRadioGroup('Decision').getOptions()).toEqual(['yes', 'no'])
+    expect(form.getRadioGroup('Decision').getSelected()).toBe('no')
+    expect(form.getDropdown('Office').getSelected()).toEqual(['East'])
+    expect(form.getSignature('SignHere').getName()).toBe('SignHere')
+    const actions = form.getTextField('SignedOn').acroField.dict.lookup(PDFName.of('AA'), PDFDict)
+    for (const [key, fn] of [
+      ['F', 'Format'],
+      ['K', 'Keystroke'],
+    ]) {
+      expect(
+        actions.lookup(PDFName.of(key!), PDFDict).lookup(PDFName.of('JS'), PDFString).decodeText(),
+      ).toBe('AFDate_' + fn + 'Ex("yyyy-mm-dd");')
+    }
+    const task = getDocument({ data: bytes.slice() })
+    try {
+      const annots = await (await (await task.promise).getPage(1)).getAnnotations()
+      expect(annots.filter((a) => a.subtype === 'Widget')).toHaveLength(8)
+      expect(annots.find((a) => a.fieldName === 'SignedOn')?.actions?.Format).toContain(
+        'AFDate_FormatEx("yyyy-mm-dd");',
+      )
+    } finally {
+      await task.destroy()
+    }
+  })
+  it('removes one saved radio widget while preserving the remaining option and selected value', async () => {
+    const source = await PDFDocument.create()
+    const p = source.addPage([300, 300])
+    const radio = source.getForm().createRadioGroup('Choice')
+    radio.addOptionToPage('old', p, { x: 10, y: 20, width: 15, height: 15 })
+    radio.addOptionToPage('retain', p, { x: 35, y: 20, width: 15, height: 15 })
+    radio.select('retain')
+    const first = radio.acroField.getWidgets()[0]!
+    const { x, y, width, height } = first.getRectangle()
+    const ref = source.context.getObjectRef(first.dict)!
+    const saved = await apply(
+      await source.save(),
+      request({
+        formWidgetEdits: [
+          {
+            widgetId: ref.objectNumber + 'R',
+            fieldName: 'Choice',
+            originalRect: [x, y, x + width, y + height],
+            pageIndex: 0,
+            remove: true,
+          },
+        ],
+      }),
+    )
+    const result = (await PDFDocument.load(saved)).getForm().getRadioGroup('Choice')
+    expect(result.getOptions()).toEqual(['retain'])
+    expect(result.getSelected()).toBe('retain')
   })
 
   it('writes markup annotations with an appearance stream', async () => {
@@ -174,6 +408,18 @@ describe('applySaveRequest', () => {
     for (const a of annots) {
       expect(a.lookup(PDFName.of('AP'), PDFDict).has(PDFName.of('N'))).toBe(true)
     }
+  })
+
+  it.each([0, 90, 180, 270])('reopens a native wavy underline with a curved appearance at %i degrees', async (rotation) => {
+    const bytes = await makePdf([[612, 792]])
+    const saved = await apply(bytes, request({
+      rotations: [{ pageIndex: 0, delta: rotation }],
+      markups: [{ pageIndex: 0, type: 'squiggly', color: [0, 0.5, 0], quads: [[10, 80, 60, 80, 10, 68, 60, 68]] }],
+    }))
+    const [annotation] = pageAnnots(await PDFDocument.load(saved), 0)
+    expect(subtypeOf(annotation!)).toBe('Squiggly')
+    const appearance = annotation!.lookup(PDFName.of('AP'), PDFDict).lookup(PDFName.of('N'))!
+    expect(appearance.toString()).toMatch(/ c\n/)
   })
 
   it('writes note and shape drawing annotations', async () => {
@@ -457,4 +703,238 @@ describe('applySaveRequest', () => {
     const needAppearances = out.getForm().acroForm.dict.get(PDFName.of('NeedAppearances'))
     expect(String(needAppearances)).toBe('true')
   })
+})
+
+it('extracts each selected page once, in its first selected position', async () => {
+  const bytes = await makePdf([
+    [100, 150],
+    [200, 150],
+    [300, 150],
+  ])
+  const output = await PDFDocument.load(await extractPagesBytes(bytes, [2, 0, 2]))
+  expect(output.getPages().map((page) => page.getWidth())).toEqual([300, 100])
+})
+
+it('deletes each original page only once when a saved request repeats its index', async () => {
+  const bytes = await makePdf([
+    [100, 150],
+    [200, 150],
+    [300, 150],
+  ])
+  const output = await PDFDocument.load(await apply(bytes, request({ deletedPages: [1, 1] })))
+  expect(output.getPages().map((page) => page.getWidth())).toEqual([100, 300])
+})
+
+it('rejects page orders that duplicate or omit a surviving original page', async () => {
+  const bytes = await makePdf([
+    [100, 150],
+    [200, 150],
+    [300, 150],
+  ])
+  for (const pageOrder of [[2, 2], [0], [0, 4]]) {
+    await expect(
+      applySaveRequest(bytes, request({ deletedPages: [1], pageOrder })),
+    ).rejects.toThrow(/permutation/i)
+  }
+})
+
+it('keeps valid native highlights when another markup has incomplete geometry or color', async () => {
+  const quad = [10, 100, 60, 100, 10, 88, 60, 88]
+  const mark = {
+    pageIndex: 0,
+    type: 'highlight' as const,
+    color: [1, 1, 0] as [number, number, number],
+    quads: [quad],
+  }
+  const mixed = [
+    mark,
+    { ...mark, quads: [] },
+    { ...mark, quads: [[1, 2]] },
+    { ...mark, color: [2, 0, 0] as [number, number, number] },
+  ]
+  const output = await PDFDocument.load(
+    await apply(await makePdf([[612, 792]]), request({ markups: mixed })),
+  )
+  expect(pageAnnots(output, 0).map(subtypeOf)).toEqual(['Highlight'])
+})
+
+it('writes a sticky note with its appearance and a linked popup readable by other viewers', async () => {
+  const out = await PDFDocument.load(
+    await apply(
+      await makePdf([[612, 792]]),
+      request({
+        drawings: [
+          {
+            kind: 'note',
+            pageIndex: 0,
+            at: [600, 720],
+            color: [1, 1, 0],
+            contents: 'Review',
+            author: 'Sam',
+          },
+        ],
+      }),
+    ),
+  )
+  const [note] = pageAnnots(out, 0)
+  expect(note!.lookup(PDFName.of('AP'), PDFDict).has(PDFName.of('N'))).toBe(true)
+  const popup = note!.lookup(PDFName.of('Popup'), PDFDict)
+  expect(popup.lookup(PDFName.of('Parent'))).toBe(note)
+  expect(popup.lookup(PDFName.of('Contents'), PDFHexString).decodeText()).toBe('Review')
+  expect(popup.lookup(PDFName.of('Rect'), PDFArray).asRectangle().x).toBeLessThan(600)
+})
+
+describe('link annotations', () => {
+  it('writes a web link the read path (pdf.js) surfaces as url', async () => {
+    const bytes = await makePdf([
+      [612, 792],
+      [612, 792],
+    ])
+    const saved = await apply(
+      bytes,
+      request({
+        drawings: [
+          { kind: 'link', pageIndex: 0, rect: [50, 700, 250, 720], url: 'https://example.com' },
+        ],
+      }),
+    )
+    const doc = await PDFDocument.load(saved)
+    const annots = pageAnnots(doc, 0)
+    expect(annots).toHaveLength(1)
+    expect(subtypeOf(annots[0]!)).toBe('Link')
+    const action = annots[0]!.lookup(PDFName.of('A'), PDFDict)
+    expect(action.lookup(PDFName.of('S'), PDFName).decodeText()).toBe('URI')
+    expect(action.lookup(PDFName.of('URI'), PDFString).decodeText()).toBe('https://example.com')
+    const loadingTask = getDocument({ data: saved.slice() })
+    try {
+      const pdfJsDoc = await loadingTask.promise
+      const annos = await (await pdfJsDoc.getPage(1)).getAnnotations()
+      const links = annos.filter((a) => a.subtype === 'Link')
+      expect(links).toHaveLength(1)
+      // pdf.js normalizes the URL (bare host gains its trailing slash)
+      expect(links[0]!.url).toBe('https://example.com/')
+    } finally {
+      await loadingTask.destroy()
+    }
+  })
+
+  it('writes an in-document jump as a /Dest page array, dropped for missing pages', async () => {
+    const bytes = await makePdf([
+      [612, 792],
+      [612, 792],
+    ])
+    const saved = await apply(
+      bytes,
+      request({
+        drawings: [
+          { kind: 'link', pageIndex: 0, rect: [50, 700, 250, 720], destPage: 2 },
+          // a dest beyond the document is silently dropped, like every other
+          // drawing addressing a missing page
+          { kind: 'link', pageIndex: 0, rect: [50, 100, 250, 120], destPage: 9 },
+        ],
+      }),
+    )
+    const doc = await PDFDocument.load(saved)
+    const annots = pageAnnots(doc, 0)
+    expect(annots).toHaveLength(1)
+    const dest = annots[0]!.lookup(PDFName.of('Dest'), PDFArray)
+    // lookup() would dereference the page ref into its object; get() keeps the ref
+    expect(dest.get(0).toString()).toBe(doc.getPage(1).ref.toString())
+    expect(dest.lookup(1, PDFName).decodeText()).toBe('XYZ')
+  })
+})
+
+it('keeps rotated text in its visible N-up cell after saving and reopening', async () => {
+  const source = await PDFDocument.create()
+  const page = source.addPage([100, 200])
+  page.setRotation(degrees(90))
+  page.drawText('N-up', { x: 10, y: 20, size: 10 })
+  const bytes = await mergePagesBytes(await source.save(), {
+    perSheet: 2,
+    direction: 'horizontal',
+    separator: false,
+  })
+  const loadingTask = getDocument({ data: bytes.slice() })
+  const reopened = await loadingTask.promise
+  try {
+    const sheet = await reopened.getPage(1)
+    expect(sheet.view).toEqual([0, 0, 100, 200])
+    const text = (await sheet.getTextContent()).items.find(
+      (item) => 'str' in item && item.str === 'N-up',
+    )
+    expect(text).toBeDefined()
+    if (!text || !('transform' in text)) throw new Error('Missing imposed text')
+    expect(text.transform[1]).toBeCloseTo(-2.5)
+    expect(text.transform[4]).toBeCloseTo(5)
+    expect(text.transform[5]).toBeCloseTo(110)
+  } finally {
+    await loadingTask.destroy()
+  }
+})
+
+it('reopens native caret and polygon review marks with printable appearances', async () => {
+  const bytes = await apply(
+    await makePdf([[200, 300]]),
+    request({
+      drawings: [
+        { kind: 'caret', pageIndex: 0, point: [20, 22], color: [1, 0, 0] },
+        {
+          kind: 'polygon',
+          pageIndex: 0,
+          vertices: [
+            [10, 30],
+            [25, 70],
+            [95, 30],
+          ],
+          width: 2,
+          color: [0, 0, 1],
+        },
+      ],
+    }),
+  )
+  const annotations = pageAnnots(await PDFDocument.load(bytes), 0)
+  expect(annotations.map(subtypeOf)).toEqual(['Caret', 'Polygon'])
+  for (const annotation of annotations)
+    expect(annotation.lookup(PDFName.of('AP'), PDFDict).has(PDFName.of('N'))).toBe(true)
+  const loading = getDocument({ data: bytes.slice() })
+  try {
+    const page = await (await loading.promise).getPage(1)
+    const saved = await page.getAnnotations()
+    expect(saved.map((annotation) => annotation.subtype)).toEqual(['Caret', 'Polygon'])
+  } finally {
+    await loading.destroy()
+  }
+})
+
+it('selects a reopened polygon for deletion without removing the adjoining caret', async () => {
+  const { loadSavedAnnots, savedAnnotationTarget } =
+    await import('../src/renderer/annotation-catalog')
+  const source = await apply(
+    await makePdf([[200, 300]]),
+    request({
+      drawings: [
+        { kind: 'caret', pageIndex: 0, point: [20, 22], color: [1, 0, 0] },
+        {
+          kind: 'polygon',
+          pageIndex: 0,
+          vertices: [
+            [10, 30],
+            [25, 70],
+            [95, 30],
+          ],
+          width: 2,
+          color: [0, 0, 1],
+        },
+      ],
+    }),
+  )
+  const task = getDocument({ data: source.slice() })
+  try {
+    const marks = (await loadSavedAnnots(await task.promise, 0)).markups
+    expect(marks.map((mark) => mark.type)).toEqual(['caret', 'polygon'])
+    const saved = await apply(source, request({ annotDeletes: [savedAnnotationTarget(marks[1]!)] }))
+    expect(pageAnnots(await PDFDocument.load(saved), 0).map(subtypeOf)).toEqual(['Caret'])
+  } finally {
+    await task.destroy()
+  }
 })

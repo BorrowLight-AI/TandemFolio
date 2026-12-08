@@ -7,7 +7,7 @@ import { writeSafeStorageItem } from '@tandemfolio/host-bridge'
 import { AnnotationMode, TextLayer, getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 import * as pdfjsWorker from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs'
-import { loadSavedAnnots } from './annotation-catalog'
+import { findSavedAnnotation, loadSavedAnnots, savedAnnotationTarget } from './annotation-catalog'
 import {
   MARKUP_COLORS,
   geomDispSize,
@@ -25,13 +25,17 @@ import { ColorPickerPopover } from './ColorPicker'
 import type { DrawTool, LocalDrawing, SavedNotePin } from './DrawLayer'
 import { NoteMarginColumn } from './NoteMargin'
 import type { NoteMarginDraft, NoteMarginThread } from './NoteMargin'
-import { buildNoteThreads, flattenThread, pendingNoteKey, threadSubtree } from './note-threads'
+import { buildNoteThreads, findThreadRoot, flattenThread, pendingNoteKey, savedNoteKey, threadSubtree } from './note-threads'
 import type { NoteInput, NoteThreadItem, SavedNoteAnnot } from './note-threads'
 import { FormLayer } from './FormLayer'
+import { FormDesignLayer, FormFieldProps, designWidgetId, type FormDesignTool } from './FormDesignLayer'
+import { arrangements, type FormArrangement } from '../shared/form-arrangement'
+import { arrangeFormFields } from './form-arrange'
+import { emptyFormDesign, duplicateFormFields, projectFormDesign, remainingFormDesign, validateField, type DesignChange } from './form-design'
+import { normalizeDateInput } from './date-format'
 import {
   buildFormCatalog,
   documentFormFeatures,
-  hasXfaMarker,
   visibleFormWidgets,
   type FormCatalog,
   type FormField,
@@ -43,15 +47,24 @@ import { CropDialog, CutoutDialog } from './ImageDialogs'
 import { cropRect, flipPixels, multiplyAlpha } from './image-bake'
 import type { CropFractions } from './image-bake'
 import type { PixelImage } from './cutout'
-import { navAction } from './keyNav'
+import { navAction, shouldHandleDocumentUndo } from './keyNav'
 import { rowOfVisIdx, spreadRows, stepPage } from './spread'
 import { captureViewState, loadViewState, saveViewState } from './view-state'
 import type { PdfViewState } from './view-state'
 import { LinkLayer } from './LinkLayer'
+import { applyBookmarkEdit, remainingBookmarkEdits } from '../shared/bookmark-edits'
+import { CommentsPanel, type CommentEntry } from './CommentsPanel'
 import { OutlinePanel } from './OutlinePanel'
+import { AttachmentsPanel } from './AttachmentsPanel'
+import { MeasureScaleDialog } from './MeasureScaleDialog'
+import { BatesDialog } from './BatesDialog'
+import { buildBatesInserts, validateBates, type BatesConfig } from './bates'
+import { formatLength, parseCalibration, type MeasureInput, type MeasureScale } from './measure'
+import { attachmentCatalog, attachmentRows, downloadAttachment } from './attachment-catalog'
 import type { OutlineNode } from './OutlinePanel'
 import { printPdf } from './print'
 import { PasswordDialog } from './PasswordDialog'
+import { LinkDialog, type LinkDraft } from './LinkDialog'
 import { PropertiesDialog } from './PropertiesDialog'
 import { SignatureDialog, fileToCanvas } from './SignatureDialog'
 import type { SignatureData } from './SignatureDialog'
@@ -96,9 +109,12 @@ import { PDF_OPEN_EVENT } from './host/browser-pdf-api'
 import type { PdfCommunityCommandBridge } from './host/community-command-bridge'
 import { EDIT_FONTS } from '../shared/ipc'
 import type {
-  AnnotDeleteInput,
+  BookmarkEdit,
+  PdfAttachmentEdit,
   DrawingInput,
   FormValueInput,
+  FormFieldInput,
+  FormWidgetEditInput,
   ImageEditFailure,
   ImageEditInput,
   ImageLayer,
@@ -130,6 +146,8 @@ import {
   parsePageRanges,
 } from './view-config'
 import type { PageSize, FitMode } from './view-config'
+import { probePageGeometry } from './page-probe'
+import { loadPdfForView } from './open-document'
 import { useVisibleSet, PdfPage, MarkupOverlay } from './PdfPage'
 import { PdfThumb, ThumbPendingOverlay } from './PdfThumb'
 import type { ThumbMenu } from './PdfThumb'
@@ -150,6 +168,8 @@ import {
   inflateCss,
   textInsertPreviewStyle,
   textEditPreviewParts,
+  draftOwnedEditIds,
+  previewsTextEdit,
   textEditPreviewContent,
   seedDraftColors,
 } from './text-edit-preview'
@@ -161,16 +181,24 @@ import type {
   LocalAnnotDelete,
   LocalNoteEdit,
   EditSnapshot,
+  FormDesignState,
   SavedSnapshot,
   AnnotSelection,
 } from './edit-state'
 import {
+  Icon,
   IconThumbs,
+  IconMeasure,
+  IconFieldText, IconFieldCheckbox, IconFieldRadio, IconFieldChoice, IconFieldDate, IconFieldSignature,
+  IconBates,
   IconHighlight,
   IconUnderline,
+  IconSquiggly,
   IconStrike,
   IconEditText,
   IconInk,
+  IconCaret,
+  IconPolygon,
   IconRect,
   IconEllipse,
   IconArrow,
@@ -185,6 +213,7 @@ import {
   IconExportImg,
   IconInsertImage,
   IconEditImage,
+  IconLink,
   IconNight,
   IconSpread,
   IconSinglePage,
@@ -208,6 +237,7 @@ import {
   IconFitWidth,
   IconFitPage,
   IconOutline,
+  IconComments,
   IconDrawColor,
   RbCaret,
   IconSearch,
@@ -231,6 +261,9 @@ import {
 ;(globalThis as typeof globalThis & { pdfjsWorker?: unknown }).pdfjsWorker = pdfjsWorker
 
 const DRAW_TOOLS = [
+  { tool: 'measure' as const, icon: IconMeasure, key: 'drawMeasure' as const },
+  { tool: 'caret' as const, icon: IconCaret, key: 'drawCaret' as const },
+  { tool: 'polygon' as const, icon: IconPolygon, key: 'drawPolygon' as const },
   { tool: 'ink' as const, icon: IconInk, key: 'drawInk' as const },
   { tool: 'rect' as const, icon: IconRect, key: 'drawRect' as const },
   { tool: 'ellipse' as const, icon: IconEllipse, key: 'drawEllipse' as const },
@@ -245,8 +278,11 @@ const RIBBON_TABS = [
   { id: 'edit', labelKey: 'ribbonTabEdit' },
   { id: 'page', labelKey: 'ribbonTabPage' },
   { id: 'view', labelKey: 'ribbonTabView' },
+  { id: 'formDesign', labelKey: 'ribbonTabFormDesign' },
 ] as const
 type RibbonTab = (typeof RIBBON_TABS)[number]['id'] | 'fillForm'
+
+const arrangementLabels = {'left': 'formDesignAlignLeft', 'centerH': 'formDesignAlignCenterH', 'right': 'formDesignAlignRight', 'top': 'formDesignAlignTop', 'centerV': 'formDesignAlignCenterV', 'bottom': 'formDesignAlignBottom', 'distributeH': 'formDesignDistributeH', 'distributeV': 'formDesignDistributeV', 'sameWidth': 'formDesignSameWidth', 'sameHeight': 'formDesignSameHeight', 'sameSize': 'formDesignSameSize'} as const
 
 export default function App({
   active = true,
@@ -264,11 +300,12 @@ export default function App({
     'loading',
   )
   const [sizes, setSizes] = useState<PageSize[]>([])
+  const [failedPages, setFailedPages] = useState(new Map<number, string>())
   const [baseRots, setBaseRots] = useState<number[]>([])
   const [scale, setScale] = useState(1)
   const [currentPage, setCurrentPage] = useState(1)
   const [pageInput, setPageInput] = useState('1')
-  const [sidebar, setSidebar] = useState<'thumbs' | 'outline' | null>('thumbs')
+  const [sidebar, setSidebar] = useState<'thumbs' | 'outline' | 'comments' | 'attachments' | null>('thumbs')
   const [sidebarW, setSidebarW] = useState(loadSidebarW)
   /** raster width for thumbnails — only updated when a drag ends (re-rastering every frame would jank) */
   const [thumbRasterW, setThumbRasterW] = useState(() => loadSidebarW() - SIDEBAR_CHROME)
@@ -312,6 +349,16 @@ export default function App({
   const [spread, setSpread] = useState<1 | 2>(1)
   const [nightMode, setNightMode] = useState(false)
   const [outline, setOutline] = useState<OutlineNode[] | null>(null)
+  const [bookmarkEdits, setBookmarkEdits] = useState<BookmarkEdit[]>([])
+  const [attachmentEdits, setAttachmentEdits] = useState<PdfAttachmentEdit[]>([])
+  const attachmentState = useRef({doc, edits: attachmentEdits})
+  attachmentState.current = {doc, edits: attachmentEdits}
+  const shownOutline = useMemo(() => {
+    if (!outline) return null
+    return bookmarkEdits.reduce<OutlineNode[]>((tree, edit) =>
+      applyBookmarkEdit(tree, edit, (title, addedPageIndex) => ({ title, addedPageIndex })), outline)
+  }, [outline, bookmarkEdits])
+
   const [markups, setMarkups] = useState<LocalMarkup[]>([])
   /** Pending deletions of markup annotations already saved in the file */
   const [annotDeletes, setAnnotDeletes] = useState<LocalAnnotDelete[]>([])
@@ -331,6 +378,9 @@ export default function App({
   const [highlightColorOpen, setHighlightColorOpen] = useState(false)
   const [drawings, setDrawings] = useState<LocalDrawing[]>([])
   const [drawTool, setDrawTool] = useState<DrawTool | null>(null)
+  const measureScale = useRef<MeasureScale | null>(null)
+  const [referenceLine, setReferenceLine] = useState<MeasureInput | null>(null)
+  const [recalibrate, setRecalibrate] = useState(false)
   const [textEdits, setTextEdits] = useState<LocalTextEdit[]>([])
   const [textInserts, setTextInserts] = useState<LocalTextInsert[]>([])
   const [pendingTextInsert, setPendingTextInsert] = useState<Omit<
@@ -347,6 +397,7 @@ export default function App({
   }, [pendingTextInsert])
   const [editTextMode, setEditTextMode] = useState(false)
   const [textDraft, setTextDraft] = useState<TextDraft | null>(null)
+  const draftOwnedIds = useMemo(() => draftOwnedEditIds(textDraft), [textDraft?.editId, textDraft?.foldedIds])
   /** Current draft for async callbacks (block-probe fallback runs after renders) */
   const textDraftRef = useRef<TextDraft | null>(null)
   textDraftRef.current = textDraft
@@ -611,6 +662,7 @@ export default function App({
   const [order, setOrder] = useState<number[] | null>(null)
   const [metadata, setMetadata] = useState<MetadataInput | null>(null)
   const [stampDlg, setStampDlg] = useState(false)
+  const [batesDialog, setBatesDialog] = useState(false)
   const [propsDlg, setPropsDlg] = useState(false)
   const [fileSize, setFileSize] = useState(0)
   const [dragFrom, setDragFrom] = useState<number | null>(null)
@@ -621,7 +673,30 @@ export default function App({
   /** A /Sig widget selected from the form layer; confirmed signatures fit this rect directly. */
   const [signatureTarget, setSignatureTarget] = useState<FormWidget | null>(null)
   const [exporting, setExporting] = useState(false)
-  const [formCatalog, setFormCatalog] = useState<FormCatalog | null>(null)
+  const [savedFormCatalog, setFormCatalog] = useState<FormCatalog | null>(null)
+  const [formDesign, setFormDesign] = useState<FormDesignState>(emptyFormDesign)
+  const design = useMemo(
+    () => projectFormDesign(savedFormCatalog, formDesign),
+    [savedFormCatalog, formDesign],
+  )
+  const formCatalog = design.catalog
+  const [designTool, setDesignTool] = useState<FormDesignTool | null>(null)
+  const [{ ids: designSelection, newFieldId }, updateDesignSelection] = useState<{
+    ids: string[]
+    newFieldId?: string
+  }>({ ids: [] })
+  const setDesignSelection = (ids: string[] | ((previous: string[]) => string[]), newFieldId?: string) =>
+    updateDesignSelection((previous) => ({
+      ids: typeof ids === 'function' ? ids(previous.ids) : ids,
+      newFieldId,
+    }))
+  const [keepDesignTool, setKeepDesignTool] = useState(false)
+  const [detectingFields,setDetectingFields] = useState(false)
+  const detectingRef = useRef(false)
+  const [designPreview, setDesignPreview] = useState(false)
+  const radioGroup = useRef('')
+  const selectedDesign =
+    designSelection.length === 1 ? design.fields.get(designSelection[0]!) : undefined
   const [formHasXfa, setFormHasXfa] = useState(false)
   const [documentEncrypted, setDocumentEncrypted] = useState(false)
   const [activeFormWidgetId, setActiveFormWidgetId] = useState<string | null>(null)
@@ -653,6 +728,8 @@ export default function App({
   const savedOnceRef = useRef(false)
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
+  const [matchCase, setMatchCase] = useState(false)
+  const [wholeWord, setWholeWord] = useState(false)
   const [searchMatches, setSearchMatches] = useState<SearchMatch[]>([])
   const [searchCur, setSearchCur] = useState(0)
   const [printing, setPrinting] = useState(false)
@@ -678,6 +755,10 @@ export default function App({
   const [replaceInvalid, setReplaceInvalid] = useState(false)
   const [pageSizeDlg, setPageSizeDlg] = useState(false)
   const [splitPagesDlg, setSplitPagesDlg] = useState(false)
+  const [printDlg, setPrintDlg] = useState(false)
+  const [printMode, setPrintMode] = useState<'all' | 'current' | 'custom'>('all')
+  const [printInput, setPrintInput] = useState('')
+  const [printInvalid, setPrintInvalid] = useState(false)
   /** Page-crop dialog: rendered page bitmap + which page it shows */
   const [pageCropDlg, setPageCropDlg] = useState<{ png: string; origIdx: number } | null>(null)
   const [cropAllPages, setCropAllPages] = useState(false)
@@ -719,7 +800,7 @@ export default function App({
   const pageGeom = useCallback(
     (origIdx: number): PageGeom => {
       const s = sizes[origIdx]!
-      return { pw: s.width, ph: s.height, rot: (baseRots[origIdx] ?? 0) + rotDelta(origIdx) }
+      return { pw: s.width, ph: s.height, x0:s.x0, y0:s.y0, userUnit:s.userUnit, rot: (baseRots[origIdx] ?? 0) + rotDelta(origIdx) }
     },
     [sizes, baseRots, rotDelta],
   )
@@ -791,19 +872,19 @@ export default function App({
     ) => {
       const data = await window.pdfApi.readFile(path)
       const bytes = new Uint8Array(data)
-      setFormHasXfa(hasXfaMarker(bytes))
+      if (!previous) measureScale.current = null
+      setReferenceLine(null)
+      setRecalibrate(false)
       if (!saved) {
         setFormCatalog(null)
         setSavedStaticFormFills([])
         setActiveFormWidgetId(null)
         formControlRefs.current.clear()
       }
-      const loaded = await getDocument({
-        data: bytes,
-        password: passwordRef.current,
-        ...DOC_OPTS,
-      }).promise
-      const metadata = await loaded.getMetadata()
+      const loaded = await loadPdfForView(bytes, passwordRef.current).promise
+      const [metadata, fileOutline] = await Promise.all([
+        loaded.getMetadata(), loaded.getOutline().then(items => (items ?? []) as OutlineNode[], () => null),
+      ])
       const documentInfo = metadata.info as {
         EncryptFilterName?: string | null
         IsXFAPresent?: boolean
@@ -811,34 +892,25 @@ export default function App({
       const formFeatures = documentFormFeatures(documentInfo, bytes)
       setFormHasXfa(formFeatures.hasXfa)
       setDocumentEncrypted(formFeatures.encrypted)
-      const all: PageSize[] = []
-      const rots: number[] = []
-      for (let i = 1; i <= loaded.numPages; i++) {
-        const page = await loaded.getPage(i)
-        // Unrotated size; display size is derived by geom from the total rotation
-        const vp = page.getViewport({ scale: 1, rotation: 0 })
-        all.push({ width: vp.width, height: vp.height })
-        rots.push(page.rotate ?? 0)
-      }
-      try {
-        setFormCatalog(await buildFormCatalog(loaded))
-      } catch {
-        setFormCatalog({ widgets: [], fields: new Map(), byPage: new Map() })
-      }
+      const probe = await probePageGeometry(loaded)
+      const failures = new Map(probe.failures.map(({ page, message }) => [page, message]))
+      const loadedForms = await buildFormCatalog(loaded).catch(():FormCatalog => ({ widgets: [], fields: new Map(), byPage: new Map() }))
+      setFormCatalog(loadedForms)
       try {
         setSavedStaticFormFills(await window.pdfApi.listStaticFormFills(path))
       } catch {
         setSavedStaticFormFills([])
       }
-      setSizes(all)
-      setBaseRots(rots)
+      setSizes(probe.pages)
+      setBaseRots(probe.pages.map((page) => page.rotate))
+      setFailedPages(failures)
       let renderedPages: Promise<void> | null = null
       if (saved && waitForPageNos.length > 0) {
         postSaveRenderWaitRef.current?.finish()
         renderedPages = new Promise<void>((resolve) => {
           const wait = {
             doc: loaded,
-            pending: new Set(waitForPageNos.filter((pageNo) => pageNo <= loaded.numPages)),
+            pending: new Set(waitForPageNos.filter((pageNo) => pageNo <= loaded.numPages && !failures.has(pageNo))),
             finishScheduled: false,
             finish: () => {},
           }
@@ -852,9 +924,17 @@ export default function App({
           if (wait.pending.size === 0) wait.finish()
         })
       }
+      setAttachmentEdits(previous => saved ? previous.filter(edit => !saved.attachmentEdits.has(edit)) : [])
+      setFormDesign(previous => saved ? remainingFormDesign(previous, saved.formDesign, saved.pageMap, loadedForms) : emptyFormDesign)
+      setDesignSelection([])
+      setDesignTool(null)
+      if (!previous) { radioGroup.current=''; setDesignPreview(false) }
       setDoc(loaded)
       if (renderedPages) await renderedPages
+      setOutline(fileOutline)
       if (!saved) {
+        setLinkDraft(null)
+        setBookmarkEdits([])
         setMarkups([])
         setAnnotDeletes([])
         setNoteEdits([])
@@ -876,6 +956,7 @@ export default function App({
         // write was in flight stay pending, with page indices remapped through the
         // saved deletions/reorder (a page missing from pageMap is gone from the file).
         const remap = saved.pageMap
+        setBookmarkEdits(previous => remainingBookmarkEdits(previous, saved.bookmarkEdits, remap))
         setMarkups((prev) =>
           prev.flatMap((mk) => {
             if (saved.markupIds.has(mk.id)) return []
@@ -913,6 +994,10 @@ export default function App({
             if (saved.drawingIds.has(dr.id)) return []
             const ni = remap.get(dr.input.pageIndex)
             if (ni === undefined) return []
+            if (dr.input.kind === 'link' && dr.input.destPage !== undefined) {
+              const dest = remap.get(dr.input.destPage - 1)
+              return dest === undefined ? [] : [{ ...dr, input: { ...dr.input, pageIndex: ni, destPage: dest + 1 } }]
+            }
             return [
               ni === dr.input.pageIndex ? dr : { ...dr, input: { ...dr.input, pageIndex: ni } },
             ]
@@ -1009,10 +1094,6 @@ export default function App({
       } catch {
         setDocumentHistory({ canUndo: false, canRedo: false })
       }
-      void loaded.getOutline().then(
-        (o) => setOutline(o && o.length > 0 ? (o as OutlineNode[]) : null),
-        () => setOutline(null),
-      )
       // pdfjs-dist 6.x removed PDFDocumentProxy.destroy(); go through the loading task
       if (previous) void previous.loadingTask.destroy()
     },
@@ -1389,6 +1470,9 @@ export default function App({
   }, [imageEdits, savedStaticFormFills])
 
   const dirty =
+    formDesign.fields.length > 0 || formDesign.widgets.length > 0 ||
+    attachmentEdits.length > 0 ||
+    bookmarkEdits.length > 0 ||
     markups.length > 0 ||
     annotDeletes.length > 0 ||
     noteEdits.length > 0 ||
@@ -1432,6 +1516,9 @@ export default function App({
   // ── Undo/redo: push a full snapshot before each change; consecutive input on the same form field coalesces into one step ──
 
   const snapshot = (): EditSnapshot => ({
+    formDesign,
+    attachmentEdits: attachmentState.current.edits,
+    bookmarkEdits,
     markups,
     annotDeletes,
     noteEdits,
@@ -1451,7 +1538,8 @@ export default function App({
     recoveryVersionRef.current += 1
     if (coalesceKey && coalesceKeyRef.current === coalesceKey) return
     coalesceKeyRef.current = coalesceKey ?? null
-    setUndoStack((prev) => [...prev.slice(-49), snapshot()])
+    const before = snapshot()
+    setUndoStack((prev) => [...prev.slice(-49), before])
     setRedoStack([])
   }
 
@@ -1461,6 +1549,10 @@ export default function App({
   pushUndoRef.current = pushUndo
 
   const applySnapshot = (s: EditSnapshot) => {
+    setFormDesign(s.formDesign)
+    attachmentState.current.edits = s.attachmentEdits
+    setAttachmentEdits(s.attachmentEdits)
+    setBookmarkEdits(s.bookmarkEdits)
     setMarkups(s.markups)
     setAnnotDeletes(s.annotDeletes)
     setNoteEdits(s.noteEdits)
@@ -1495,7 +1587,8 @@ export default function App({
       return
     }
     recoveryVersionRef.current += 1
-    setRedoStack((r) => [...r, snapshot()])
+    const before = snapshot()
+    setRedoStack((r) => [...r, before])
     setUndoStack((u) => u.slice(0, -1))
     applySnapshot(top)
     coalesceKeyRef.current = null
@@ -1514,7 +1607,8 @@ export default function App({
       return
     }
     recoveryVersionRef.current += 1
-    setUndoStack((u) => [...u, snapshot()])
+    const before = snapshot()
+    setUndoStack((u) => [...u, before])
     setRedoStack((r) => r.slice(0, -1))
     applySnapshot(top)
     coalesceKeyRef.current = null
@@ -1622,7 +1716,7 @@ export default function App({
     const timer = setTimeout(() => {
       void getSearchIndex()?.then((idx) => {
         if (cancelled) return
-        setSearchMatches(searchInIndex(idx, searchQuery.trim()))
+        setSearchMatches(searchInIndex(idx, searchQuery.trim(), { matchCase, wholeWord }))
         setSearchCur(0)
       })
     }, 200)
@@ -1630,7 +1724,7 @@ export default function App({
       cancelled = true
       clearTimeout(timer)
     }
-  }, [searchOpen, searchQuery, getSearchIndex])
+  }, [searchOpen, searchQuery, matchCase, wholeWord, getSearchIndex])
 
   /** Pages with unsaved deletion are excluded from match navigation */
   const activeMatches = useMemo(
@@ -1790,7 +1884,7 @@ export default function App({
   const activeMarkupTypes = useMemo(() => {
     const active = new Set<MarkupType>()
     if (!selPopup) return active
-    for (const type of ['highlight', 'underline', 'strikeout'] as const) {
+    for (const type of ['highlight', 'underline', 'squiggly', 'strikeout'] as const) {
       if ([...selPopup.quads].every(([origIdx, quads]) => markupMatching(origIdx, type, quads)))
         active.add(type)
     }
@@ -1882,14 +1976,22 @@ export default function App({
       const m = onPage[i]!
       if (hitQuads(m.quads)) return select({ kind: 'markup', id: m.id, ...at })
     }
-    if (readOnly) return
     // Markup annotations already saved in the file (skipping ones pending deletion)
     const pendingDeleted = new Set(annotDeletes.map((d) => d.annot.objNum))
     const saved = savedMarkups.get(origIdx) ?? []
     for (let i = saved.length - 1; i >= 0; i--) {
       const a = saved[i]!
       if (pendingDeleted.has(a.objNum) || !hitQuads(a.quads)) continue
-      return select({ kind: 'savedMarkup', annot: a, ...at })
+      const thread = findThreadRoot(noteThreadsOn(origIdx), savedNoteKey(a.objNum))
+      if (thread) {
+        e.stopPropagation()
+        setSelected(null)
+        setNoteDraft(null)
+        setActiveNote({ origIdx, rootKey: thread.key })
+        return
+      }
+      if (!readOnly) select({ kind: 'savedMarkup', annot: a, ...at })
+      return
     }
   }
 
@@ -1902,6 +2004,10 @@ export default function App({
         if (d.id !== id) return d
         const input = d.input
         switch (input.kind) {
+          case 'caret':
+            return { ...d, input: { ...input, point: [input.point[0] + dx, input.point[1] + dy] as [number, number] } }
+          case 'polygon':
+            return { ...d, input: { ...input, vertices: input.vertices.map(([x, y]): [number, number] => [x + dx, y + dy]) } }
           case 'ink':
             return {
               ...d,
@@ -1912,6 +2018,7 @@ export default function App({
             }
           case 'rect':
           case 'ellipse':
+          case 'link':
           case 'image':
             return {
               ...d,
@@ -1927,6 +2034,7 @@ export default function App({
             }
           case 'line':
           case 'arrow':
+          case 'measure':
             return {
               ...d,
               input: {
@@ -2971,18 +3079,17 @@ export default function App({
     edits: LocalTextEdit[] = textEdits,
     noteFlush?: { drawings: LocalDrawing[]; noteEdits: LocalNoteEdit[] },
   ) => ({
+    ...(formDesign.fields.length ? {formFields:formDesign.fields.filter(f => !deleted.has(f.input.pageIndex)).map(f=>f.input)} : {}),
+    ...(formDesign.widgets.length ? {formWidgetEdits:formDesign.widgets} : {}),
+    ...(attachmentEdits.length ? {attachmentEdits} : {}),
+    ...(bookmarkEdits.length ? {bookmarkEdits} : {}),
     markups: markups.map(({ id: _id, ...rest }) => rest),
-    annotDeletes: annotDeletes.map((d): AnnotDeleteInput => ({
-      pageIndex: d.annot.pageIndex,
-      objNum: d.annot.objNum,
-      subtype: d.annot.type,
-      rect: d.annot.rect,
-      // A note thread's comments all share the root's rect; contents disambiguates
-      ...(d.annot.type === 'note' ? { contents: d.annot.contents } : {}),
-    })),
+    annotDeletes: annotDeletes.map(({ annot }) => savedAnnotationTarget(annot)),
     noteEdits: (noteFlush?.noteEdits ?? noteEdits).map((e): NoteEditInput => ({
       pageIndex: e.annot.pageIndex,
       objNum: e.annot.objNum,
+      subtype: e.annot.type,
+      quadPoints: e.annot.quadPoints,
       rect: e.annot.rect,
       oldContents: e.annot.contents,
       contents: e.contents,
@@ -3006,6 +3113,9 @@ export default function App({
   /** objNum → /Contents the in-flight save is writing via noteEdits. appliedNoteEdit
       consults it so a re-edit during the write compares against what the file is about
       to say, not the pre-save text (dropping on the wrong compare loses the edit). */
+  const inFlightBookmarksRef = useRef<BookmarkEdit[]>([])
+  const inFlightAttachmentsRef = useRef(new Set<PdfAttachmentEdit>())
+  const inFlightFormDesign = useRef(emptyFormDesign)
   const inFlightNoteWritesRef = useRef<Map<number, string>>(new Map())
   /** The in-flight save's page remap (old original index → index in the saved file);
       Save As addresses late note edits through it once that save has rewritten pages */
@@ -3042,6 +3152,9 @@ export default function App({
     // What this save writes — the post-save reload subtracts exactly this, keeping
     // any edits the user makes while the write is in flight
     const snapshot: SavedSnapshot = {
+      formDesign,
+      attachmentEdits: new Set(attachmentEdits),
+      bookmarkEdits,
       markupIds: new Set(markups.map((mk) => mk.id)),
       annotDeleteIds: new Set(annotDeletes.map((d) => d.id)),
       noteEditIds: new Set(noteFlush.noteEdits.map((e) => e.id)),
@@ -3056,6 +3169,9 @@ export default function App({
       metadata,
       pageMap: new Map(visList.map((origIdx, i) => [origIdx, i])),
     }
+    inFlightBookmarksRef.current = snapshot.bookmarkEdits
+    inFlightAttachmentsRef.current = snapshot.attachmentEdits
+    inFlightFormDesign.current = snapshot.formDesign
     inFlightNoteWritesRef.current = snapshot.noteEditWritten
     inFlightPageMapRef.current = snapshot.pageMap
     const run = (async (): Promise<boolean> => {
@@ -3098,6 +3214,9 @@ export default function App({
     const tracked = run.finally(() => {
       if (saveInFlightRef.current === tracked) {
         saveInFlightRef.current = null
+        inFlightBookmarksRef.current = []
+        inFlightAttachmentsRef.current = new Set()
+        inFlightFormDesign.current = emptyFormDesign
         inFlightNoteWritesRef.current = new Map()
         inFlightPageMapRef.current = null
       }
@@ -3138,6 +3257,9 @@ export default function App({
     const inFlight = saveInFlightRef.current
     // What that save is writing per note, and its page remap — captured now, the
     // refs clear when it lands
+    const inFlightBookmarks = inFlightBookmarksRef.current
+    const inFlightAttachments = inFlightAttachmentsRef.current
+    const writtenDesign = inFlightFormDesign.current
     const inFlightWrites = new Map(inFlightNoteWritesRef.current)
     const inFlightPageMap = inFlightPageMapRef.current ? new Map(inFlightPageMapRef.current) : null
     const flushed = inFlight ? await inFlight.catch(() => false) : false
@@ -3157,6 +3279,8 @@ export default function App({
               {
                 pageIndex: ni,
                 objNum: e.annot.objNum,
+                subtype: e.annot.type,
+                quadPoints: e.annot.quadPoints,
                 rect: e.annot.rect,
                 oldContents: inFlightWrites.get(e.annot.objNum) ?? e.annot.contents,
                 contents: e.contents,
@@ -3164,6 +3288,7 @@ export default function App({
             ]
           })
       : []
+    const lateDesign = flushed && inFlightPageMap ? remainingFormDesign(formDesign, writtenDesign, inFlightPageMap) : emptyFormDesign
     const edits = flushed
       ? {
           markups: [],
@@ -3175,6 +3300,9 @@ export default function App({
           textInserts: [],
           imageEdits: [],
           ...(lateNoteEdits.length > 0 ? { noteEdits: lateNoteEdits } : {}),
+          ...(inFlightPageMap ? { bookmarkEdits: remainingBookmarkEdits(bookmarkEdits, inFlightBookmarks, inFlightPageMap) } : {}),
+          attachmentEdits: attachmentEdits.filter(edit => !inFlightAttachments.has(edit)),
+          formFields: lateDesign.fields.map(f=>f.input), formWidgetEdits: lateDesign.widgets,
         }
       : editsPayload(draftEdits, noteFlush)
     setSaveState('saving')
@@ -3268,16 +3396,331 @@ export default function App({
     pushUndo()
     setDeleted((prev) => new Set(prev).add(origIdx))
     setMarkups((prev) => prev.filter((m) => m.pageIndex !== origIdx))
-    setDrawings((prev) => prev.filter((d) => d.input.pageIndex !== origIdx))
+    setDrawings((prev) => prev.filter((d) => d.input.pageIndex !== origIdx && !(d.input.kind === 'link' && d.input.destPage === origIdx + 1)))
   }
 
   // ── Drawing annotations ──
 
   const newId = () => `d${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
 
-  const commitDrawing = (origIdx: number, input: DrawingInput) => {
+  const assertDesignPage = (pageIndex: number, rect?: FormFieldInput['rect']) => {
+    if (
+      !doc ||
+      status !== 'ready' ||
+      readOnly ||
+      formHasXfa ||
+      !sizes[pageIndex] ||
+      failedPages.has(pageIndex + 1) ||
+      deleted.has(pageIndex)
+    ) {
+      throw new Error('This PDF page is unavailable for form design.')
+    }
+    if (!rect) return
+    const { pw, ph, x0 = 0, y0 = 0, userUnit = 1 } = pageGeom(pageIndex)
+    const [x, y, right, top] = rect
+    if (
+      !rect.every(Number.isFinite) ||
+      right - x <= 1 ||
+      top - y <= 1 ||
+      x < x0 - 0.01 ||
+      y < y0 - 0.01 ||
+      right > x0 + pw / userUnit + 0.01 ||
+      top > y0 + ph / userUnit + 0.01
+    ) {
+      throw new Error('The widget rectangle must fit inside the visible page.')
+    }
+  }
+  const addDesignFields = (inputs: FormFieldInput[]) => {
+    if (!inputs.length) return []
+    const additions = inputs.map(input => {
+      assertDesignPage(input.pageIndex, input.rect)
+      validateField(input, formCatalog)
+      return { id: newId(), input }
+    })
+    pushUndoRef.current()
+    setFormDesign(previous => ({ ...previous, fields: [...previous.fields, ...additions] }))
+    return additions.map(field => field.id)
+  }
+  const addDesignField = (input: FormFieldInput) => addDesignFields([input])[0]!
+  const changeDesignFields = (changes: DesignChange[], coalesceKey?: string) => {
+    if (!changes.length || new Set(changes.map((c) => c.id)).size !== changes.length)
+      throw new Error('Select distinct form widgets.')
+    const draftFields = new Map(formDesign.fields.map((f) => [f.id, f]))
+    const widgetEdits = new Map(formDesign.widgets.map((w) => [w.widgetId, w]))
+    const clearedValues = new Set<string>()
+    for (const change of changes) {
+      const target = design.fields.get(change.id)
+      if (!target) throw new Error('Unknown PDF widget: ' + change.id)
+      const patch = 'changes' in change ? change.changes : undefined
+      assertDesignPage(target.pageIndex, patch?.rect)
+      const widgetId = designWidgetId(change.id)
+      const original = savedFormCatalog?.widgets.find((w) => w.id === widgetId)
+      if (original?.signed || signedFormWidgetIds.has(widgetId ?? change.id))
+        throw new Error(t('formDesignSignedLocked'))
+      if (
+        inFlightFormDesign.current.fields.some((f) => f.id === change.id) ||
+        inFlightFormDesign.current.widgets.some((w) => w.widgetId === widgetId)
+      ) {
+        throw new Error('This widget is being saved. Refresh its identifier after the save.')
+      }
+      if (target.pending) {
+        if (patch) {
+          const next = { ...target.pending.input, ...patch }
+          validateField(next, formCatalog, change.id)
+          draftFields.set(change.id, { id: change.id, input: next })
+        } else draftFields.delete(change.id)
+      } else {
+        if (!original || !widgetId) throw new Error('The saved PDF widget has changed.')
+        if (
+          patch &&
+          Object.keys(patch).some((key) => !['rect', 'required', 'readOnly'].includes(key))
+        ) {
+          throw new Error('A saved widget supports geometry and field flag changes.')
+        }
+        const edit: FormWidgetEditInput = widgetEdits.get(widgetId) ?? {
+          widgetId,
+          fieldName: original.fieldName,
+          pageIndex: original.pageIndex,
+          originalRect: original.rect,
+        }
+        widgetEdits.delete(widgetId)
+        widgetEdits.set(widgetId, patch ? { ...edit, ...patch } : { ...edit, remove: true })
+      }
+      if (!patch || (patch.name && patch.name !== target.name)) clearedValues.add(target.name)
+    }
+    const next = { fields: [...draftFields.values()], widgets: [...widgetEdits.values()] }
+    const after = clearedValues.size ? projectFormDesign(savedFormCatalog, next).catalog : undefined
+    pushUndo(coalesceKey)
+    setFormDesign(next)
+    if (clearedValues.size)
+      setFormEdits((previous) => {
+        const values = new Map(previous)
+        for (const name of clearedValues) {
+          const field = after?.fields.get(name),
+            current = values.get(name)
+          if (
+            !field ||
+            (current?.kind === 'radio' && current.value && !field.options.includes(current.value))
+          )
+            values.delete(name)
+        }
+        return values
+      })
+  }
+  const selectedFields = (ids: string[]) => {
+    if (!ids.length || new Set(ids).size !== ids.length) throw new Error('Select distinct PDF widgets.')
+    return ids.map(id => {
+      const field = design.fields.get(id)
+      if (!field) throw new Error('Unknown PDF widget: ' + id)
+      assertDesignPage(field.pageIndex)
+      const widgetId = designWidgetId(id) ?? id
+      if (signedFormWidgetIds.has(widgetId) || formCatalog?.widgets.find(w => w.id === widgetId)?.signed)
+        throw new Error(t('formDesignSignedLocked'))
+      return field
+    })
+  }
+  const arrangeFields = (ids: string[], arrangement: FormArrangement) => {
+    const fields = selectedFields(ids)
+    const minimum = arrangement.startsWith('distribute') ? 3 : 2
+    const counts = new Map<number,number>()
+    for (const field of fields) counts.set(field.pageIndex,(counts.get(field.pageIndex) ?? 0)+1)
+    if (![...counts.values()].some(n => n >= minimum)) throw new Error('Select enough widgets on one page for this arrangement.')
+    const changes = arrangeFormFields(fields,arrangement,pageGeom)
+    if (changes.length) changeDesignFields(changes)
+    return changes.length
+  }
+  const duplicateFields = (ids: string[]) => {
+    const copies = addDesignFields(duplicateFormFields(selectedFields(ids),formCatalog,pageGeom))
+    setDesignSelection(copies)
+    return copies
+  }
+  const scanSnapshot = {doc,design,visList,sizes,readOnly,formHasXfa}
+  const scanRef = useRef(scanSnapshot)
+  scanRef.current = scanSnapshot
+  const detectFields = async (pageIndex?: number) => {
+    if (!doc || detectingRef.current) throw new Error('The PDF is unavailable or a scan is already running.')
+    detectingRef.current = true
+    setDetectingFields(true)
+    try {
+      const { collectDetectInput, detectFormFields } = await import('./form-detect')
+      const taken = new Set(formCatalog?.fields.keys())
+      const found: FormFieldInput[] = []
+      for (const index of pageIndex === undefined ? visList : [pageIndex]) {
+        assertDesignPage(index)
+        const page = await doc.getPage(index+1)
+        const {items,shapes} = await collectDetectInput(page)
+        const current = scanRef.current
+        if (current.doc !== doc || current.design !== design || current.visList !== visList || current.sizes !== sizes ||
+            current.readOnly || current.formHasXfa) throw new Error('The PDF changed while detecting fields. Run detection again.')
+        const [x,y,right,top] = page.view
+        const fields = detectFormFields({pageIndex:index, pageBox:[x!,y!,right!,top!],items,shapes,
+          occupied: (formCatalog?.byPage.get(index) ?? []).map(w => w.rect), taken})
+        for (const field of fields.slice(0,300-found.length)) { taken.add(field.name); found.push(field) }
+        if (found.length === 300) break
+      }
+      const ids = addDesignFields(found)
+      if (ids.length) { setDesignTool(null); setDesignSelection(ids) }
+      return ids
+    } finally {
+      detectingRef.current = false
+      setDetectingFields(false)
+    }
+  }
+  const placeDesignField = (
+    tool: FormDesignTool,
+    pageIndex: number,
+    rect: FormFieldInput['rect'],
+    keep: boolean,
+  ) => {
+    let n = 1
+    while (formCatalog?.fields.has(tool + '_' + n)) n++
+    const kind = tool === 'date' ? 'text' : tool
+    let name = tool + '_' + n
+    let exportValue: string | undefined
+    if (kind === 'radio') {
+      if (formCatalog?.fields.get(radioGroup.current)?.kind === 'radio') name = radioGroup.current
+      radioGroup.current = name
+      let option = 1
+      while (formCatalog?.fields.get(name)?.options.includes('option_' + option)) option++
+      exportValue = 'option_' + option
+    }
+    const id = addDesignField({
+      name,
+      kind,
+      pageIndex,
+      rect,
+      ...(exportValue ? { exportValue } : {}),
+      ...(tool === 'date' ? { dateFormat: 'yyyy-mm-dd' } : {}),
+      ...(kind === 'choice' ? { options: ['Option 1', 'Option 2'] } : {}),
+    })
+    setDesignSelection([id], id)
+    if (!keep && !keepDesignTool) setDesignTool(null)
+  }
+  const runDesign = (action: () => void) => {
+    try {
+      action()
+      return true
+    } catch (error) {
+      opFailed(error instanceof Error ? error.message : String(error))
+      return false
+    }
+  }
+  const setWidgetValue = (value: FormValueInput) => {
+    const field = formCatalog?.fields.get(value.name)
+    if (!field || field.kind !== value.kind || field.readOnly || readOnly)
+      throw new Error('Unknown or read-only PDF form field: ' + value.name)
+    if (
+      (field.kind === 'choice' || field.kind === 'radio') &&
+      value.value &&
+      !field.options.includes(value.value)
+    )
+      throw new Error('The field does not contain the selected option.')
+    if (value.kind === 'text') {
+      const widget = formCatalog?.widgets.find(
+        (w) => w.fieldName === value.name && w.kind === 'text',
+      )
+      if (widget?.dateFormat) {
+        const date = normalizeDateInput(value.value ?? '', widget.dateFormat)
+        if (date === null) throw new Error(t('formDateInvalid', { format: widget.dateFormat }))
+        value = { ...value, value: date }
+      }
+    }
+    pushUndo('form:' + value.name)
+    setFormEdits((previous) => new Map(previous).set(value.name, value))
+  }
+
+  const [linkDraft, setLinkDraft] = useState<LinkDraft | null>(null)
+  const addDrawing = (input: DrawingInput) => {
+    const id = newId()
     pushUndo()
-    setDrawings((prev) => [...prev, { id: newId(), input: { ...input, pageIndex: origIdx } }])
+    setDrawings(previous => [...previous, { id, input }])
+    return id
+  }
+  const distanceInPoints = (input: MeasureInput) =>
+    Math.hypot(input.to[0] - input.from[0], input.to[1] - input.from[1]) *
+    (sizes[input.pageIndex]?.userUnit ?? 1)
+  const applyBates = (config: BatesConfig) => {
+    if (!doc || status !== 'ready' || readOnly)
+      throw new Error('The PDF is unavailable for numbering.')
+    const error = validateBates(config)
+    if (error) throw new Error(t(error))
+    const selected = visList.slice(config.firstPage - 1, config.lastPage ?? visList.length)
+    if (!selected.length || selected.some((index) => failedPages.has(index + 1)))
+      throw new Error(t('batesErrRange'))
+    if (!Number.isSafeInteger(config.start + selected.length - 1))
+      throw new Error(t('batesErrStart'))
+    const inserts = buildBatesInserts(
+      visList.map((index) => {
+        const g = pageGeom(index)
+        return {
+          width: g.pw,
+          height: g.ph,
+          rotate: g.rot,
+          x0: g.x0,
+          y0: g.y0,
+          userUnit: g.userUnit,
+        }
+      }),
+      config,
+      (text, size) => measureTextWidth(text, `${size}px Arial, sans-serif`),
+    ).map((input) => ({ id: newId(), input: { ...input, pageIndex: visList[input.pageIndex]! } }))
+    pushUndo()
+    setTextInserts((previous) => [...previous, ...inserts])
+    return { count: inserts.length }
+  }
+  const recordMeasurement = (input: MeasureInput, id?: string, referenceScale?: MeasureScale) => {
+    if (
+      !doc ||
+      status !== 'ready' ||
+      readOnly ||
+      !sizes[input.pageIndex] ||
+      deleted.has(input.pageIndex) ||
+      failedPages.has(input.pageIndex + 1)
+    ) {
+      throw new Error('The PDF page is unavailable for measurement.')
+    }
+    const previous = id ? drawings.find((item) => item.id === id)?.input : undefined
+    if (id && previous?.kind !== 'measure') throw new Error('Unknown pending PDF measurement.')
+    const points = distanceInPoints(input)
+    const scale = input.calibration
+      ? parseCalibration(String(input.calibration.length), input.calibration.unit, points)
+      : (referenceScale ??
+        (previous?.kind === 'measure' ? previous.scale : undefined) ??
+        measureScale.current)
+    if (!scale || !points || !Number.isFinite(points / scale.unitsPerPt))
+      throw new Error('A positive reference distance and unit are required.')
+    const label = formatLength(points, scale)
+    const old = previous?.kind === 'measure' ? previous : undefined
+    const line: DrawingInput = {
+      kind: 'measure',
+      pageIndex: input.pageIndex,
+      from: input.from,
+      to: input.to,
+      color: input.color ?? old?.color ?? drawColor,
+      width: input.width ?? old?.width ?? STROKE_WIDTH,
+      label,
+      scale,
+    }
+    if (input.calibration || referenceScale) measureScale.current = scale
+    if (id) {
+      pushUndo()
+      setDrawings((items) => items.map((item) => (item.id === id ? { id, input: line } : item)))
+    } else id = addDrawing(line)
+    return { id, label }
+  }
+  const commitDrawing = (origIdx: number, input: DrawingInput) => {
+    if (input.kind === 'link') setLinkDraft({ pageIndex: origIdx, rect: input.rect })
+    else if (input.kind === 'measure') {
+      const line = { ...input, pageIndex: origIdx }
+      if (!measureScale.current || recalibrate) setReferenceLine(line)
+      else {
+        try {
+          recordMeasurement(line)
+        } catch (error) {
+          opFailed(String(error))
+        }
+      }
+    } else addDrawing({ ...input, pageIndex: origIdx })
   }
 
   /** Render stamps in current page order; page numbers depend on visList, so both preview and save compute fresh */
@@ -3359,8 +3802,12 @@ export default function App({
     } else {
       const paths = sig.paths.map((p) => {
         const out: number[] = []
-        for (let i = 0; i < p.length; i += 2) {
-          out.push(...viewToPdf(geom, left + p[i]! * k, top + p[i + 1]! * k))
+        // walk whole pairs only: a trailing odd or non-finite value would emit NaN
+        for (let i = 0; i + 1 < p.length; i += 2) {
+          const x = p[i]!
+          const y = p[i + 1]!
+          if (!Number.isFinite(x) || !Number.isFinite(y)) continue
+          out.push(...viewToPdf(geom, left + x * k, top + y * k))
         }
         return out
       })
@@ -4125,6 +4572,66 @@ export default function App({
     setSelected(null)
   }
 
+  const currentAttachments = async () => {
+    if (!doc || status !== 'ready') throw new Error('No PDF document is open.')
+    const catalog = await attachmentCatalog(doc)
+    if (attachmentState.current.doc !== doc)
+      throw new Error('The open PDF changed while reading its attachments.')
+    const edits = attachmentState.current.edits
+    return { doc, catalog, edits, rows: attachmentRows(catalog, edits) }
+  }
+
+  const editAttachment = async (edit: PdfAttachmentEdit | { kind: 'restore'; name: string }) => {
+    const { catalog, doc: source } = await currentAttachments()
+    if (attachmentState.current.doc !== source)
+      throw new Error('The open PDF changed while editing its attachments.')
+    const edits = attachmentState.current.edits
+    if (readOnly) throw new Error('This PDF is read-only.')
+    if (catalog.editError) throw new Error(catalog.editError)
+    const row = attachmentRows(catalog, edits).get(edit.name)
+    const last = [...edits].reverse().find((item) => item.name === edit.name)
+    let next: PdfAttachmentEdit[]
+    if (edit.kind === 'restore') {
+      if (row?.state !== 'removed' || last?.kind !== 'remove')
+        throw new Error('No removal is pending for this attachment.')
+      if (inFlightAttachmentsRef.current.has(last))
+        throw new Error('The removal is already being saved.')
+      next = edits.filter((item) => item !== last)
+    } else if (edit.kind === 'remove') {
+      if (!row || row.state === 'removed') throw new Error('Attachment not found: ' + edit.name)
+      next =
+        last?.kind === 'add' && !inFlightAttachmentsRef.current.has(last)
+          ? edits.filter((item) => item !== last)
+          : [...edits, edit]
+    } else {
+      if (!edit.name || (row && row.state !== 'removed'))
+        throw new Error('Attachment name already used: ' + edit.name)
+      next = [...edits, edit]
+    }
+    pushUndoRef.current()
+    attachmentState.current.edits = next
+    setAttachmentEdits(next)
+  }
+
+  const exportAttachment = async (name: string) => {
+    const { doc: source, rows, edits } = await currentAttachments()
+    const row = rows.get(name)
+    if (!row || row.state === 'removed') throw new Error('Attachment not found: ' + name)
+    return downloadAttachment(source, row, edits)
+  }
+
+  const editBookmark = (edit: BookmarkEdit) => {
+    if (!shownOutline || readOnly) throw new Error('The PDF outline is unavailable for editing.')
+    if (saveInFlightRef.current && deleted.size)
+      throw new Error('The PDF page deletion is being saved. Retry the bookmark edit after save.')
+    if (edit.kind === 'add' && (!Number.isInteger(edit.pageIndex) || !visList.includes(edit.pageIndex)))
+      throw new Error('The bookmark page does not exist.')
+    // Validate the path against the visible, pending tree before adding an undo unit.
+    applyBookmarkEdit(shownOutline, edit, (title, addedPageIndex) => ({title, addedPageIndex}))
+    pushUndo()
+    setBookmarkEdits(previous => [...previous, edit])
+  }
+
   useEffect(() => {
     if (!commandBridge) return
     const afterRender = () =>
@@ -4136,6 +4643,13 @@ export default function App({
         throw new Error(`Unknown PDF page: ${pageIndex}`)
       }
       if (deleted.has(pageIndex)) throw new Error(`PDF page ${pageIndex} is pending deletion.`)
+    }
+    const pageAnnotations = async (pageIndex: number) => {
+      const notes = savedNotes.get(pageIndex)
+      const markups = savedMarkups.get(pageIndex)
+      if (notes && markups) return { notes, markups }
+      if (!doc) throw new Error('The mounted PDF is no longer available.')
+      return loadSavedAnnots(doc, pageIndex)
     }
     const hasPending = (
       kind: 'markup' | 'drawing' | 'textEdit' | 'textInsert' | 'imageEdit',
@@ -4152,6 +4666,86 @@ export default function App({
               : imageEdits.some((entry) => entry.id === id)
 
     return commandBridge.register({
+      formDesign: {
+        list: (offset, limit, pageIndex) => {
+          if (!doc || status !== 'ready') throw new Error('No PDF document is open.')
+          const rows = [...design.fields.values()].filter(
+            (f) => !deleted.has(f.pageIndex) && (pageIndex === undefined || f.pageIndex === pageIndex),
+          )
+          const end = Math.min(offset + limit, rows.length)
+          const byId = new Map(formCatalog?.widgets.map((widget) => [widget.id, widget]))
+          const widgets = rows.slice(offset, end).map((f) => {
+            const field = formCatalog?.fields.get(f.name)
+            const widget = byId.get(designWidgetId(f.id) ?? f.id)
+            return {
+              id: f.id,
+              name: f.name,
+              kind: f.kind,
+              pageIndex: f.pageIndex,
+              rect: f.rect,
+              required: !!field?.required,
+              readOnly: !!field?.readOnly,
+              existing: f.existing,
+              ...(field?.options.length ? { options: field.options } : {}),
+              ...(widget?.dateFormat ? { dateFormat: widget.dateFormat } : {}),
+              ...(widget?.kind === 'radio' ? { exportValue: widget.buttonValue } : {}),
+              ...(widget?.kind === 'signature'
+                ? { signed: widget.signed || signedFormWidgetIds.has(widget.id) }
+                : {}),
+            }
+          })
+          return { widgets, total: rows.length, nextOffset: end < rows.length ? end : null }
+        },
+        arrange: async (ids,mode) => { const count = arrangeFields(ids,mode); await afterRender(); return count },
+        duplicate: async ids => { const result = duplicateFields(ids); await afterRender(); return result },
+        detect: async index => { const result = await detectFields(index); await afterRender(); return result },
+        add: async (input) => {
+          const id = addDesignField(input)
+          await afterRender()
+          return id
+        },
+        change: async (changes) => {
+          changeDesignFields(changes)
+          await afterRender()
+        },
+      },
+      applyBates: async (config) => {
+        const result = applyBates(config)
+        await afterRender()
+        return result
+      },
+      measure: async (input, id) => {
+        const result = recordMeasurement(input, id)
+        await afterRender()
+        return result
+      },
+      attachments: {
+        list: async (offset, limit, includeRemoved) => {
+          const { catalog, rows } = await currentAttachments()
+          const visible = [...rows.values()].filter((row) => includeRemoved || row.state !== 'removed')
+          const end = Math.min(offset + limit, visible.length)
+          return {
+            attachments: visible.slice(offset, end),
+            total: visible.length,
+            nextOffset: end < visible.length ? end : null,
+            editable: !readOnly && !catalog.editError,
+          }
+        },
+        edit: async (edit) => {
+          await editAttachment(edit)
+          await afterRender()
+        },
+        export: exportAttachment,
+      },
+      editBookmark: async edit => { editBookmark(edit); await afterRender() },
+      openPrintDialog: async (range) => {
+        if (!doc) throw new Error('No PDF document is open.')
+        if (range !== 'all' && range !== 'current' && !parsePageRanges(range, pageCount)) {
+          throw new Error('Invalid PDF print page range.')
+        }
+        openPrintDlg(range)
+        await afterRender()
+      },
       recoveryVersion: () => recoveryVersionRef.current,
       recoverySnapshot: async (force) => {
         if ((!force && !dirty) || !filePath) return null
@@ -4163,9 +4757,14 @@ export default function App({
       },
       addDrawing: async (drawing) => {
         assertPage(drawing.pageIndex)
-        const id = newId()
-        pushUndo()
-        setDrawings((previous) => [...previous, { id, input: drawing }])
+        if (drawing.kind === 'link' && drawing.destPage !== undefined) assertPage(drawing.destPage - 1)
+        if (drawing.kind === 'note' && drawing.replyToSaved) {
+          const { notes } = await pageAnnotations(drawing.pageIndex)
+          const parent = drawing.replyToSaved
+          if (!findSavedAnnotation(notes, { ...parent, pageIndex: drawing.pageIndex, subtype: parent.subtype ?? 'note' }))
+            throw new Error('The saved PDF comment is no longer available.')
+        }
+        const id = addDrawing(drawing)
         await afterRender()
         return id
       },
@@ -4218,14 +4817,8 @@ export default function App({
       },
       deleteSavedAnnotation: async (deletion) => {
         assertPage(deletion.pageIndex)
-        const annot =
-          deletion.subtype === 'note'
-            ? (savedNotes.get(deletion.pageIndex) ?? []).find(
-                (entry) => entry.objNum === deletion.objNum,
-              )
-            : (savedMarkups.get(deletion.pageIndex) ?? []).find(
-                (entry) => entry.objNum === deletion.objNum,
-              )
+        const page = await pageAnnotations(deletion.pageIndex)
+        const annot = findSavedAnnotation(page.notes, deletion) ?? findSavedAnnotation(page.markups, deletion)
         if (!annot) throw new Error('The saved PDF annotation is no longer available.')
         pushUndo()
         setAnnotDeletes((previous) => [
@@ -4236,9 +4829,8 @@ export default function App({
       },
       updateSavedNote: async (edit) => {
         assertPage(edit.pageIndex)
-        const annot = (savedNotes.get(edit.pageIndex) ?? []).find(
-          (entry) => entry.objNum === edit.objNum,
-        )
+        const { notes } = await pageAnnotations(edit.pageIndex)
+        const annot = findSavedAnnotation(notes, { ...edit, subtype: edit.subtype ?? 'note', contents: edit.oldContents })
         if (!annot) throw new Error('The saved PDF comment is no longer available.')
         pushUndo()
         setNoteEdits((previous) => [
@@ -4272,11 +4864,7 @@ export default function App({
       },
       save: () => save(),
       setFormValue: async (value) => {
-        if (formCatalog && !formCatalog.fields.has(value.name)) {
-          throw new Error(`Unknown PDF form field: ${value.name}`)
-        }
-        pushUndo(`form:${value.name}`)
-        setFormEdits((previous) => new Map(previous).set(value.name, value))
+        setWidgetValue(value)
         await afterRender()
       },
       setMetadata: async (nextMetadata) => {
@@ -4371,6 +4959,7 @@ export default function App({
       },
       updateDrawing: async (id, drawing) => {
         assertPage(drawing.pageIndex)
+        if (drawing.kind === 'link' && drawing.destPage !== undefined) assertPage(drawing.destPage - 1)
         if (!drawings.some((entry) => entry.id === id)) {
           throw new Error(`Unknown pending PDF drawing: ${id}`)
         }
@@ -4474,13 +5063,7 @@ export default function App({
       const dpr = Math.min(window.devicePixelRatio || 1, 2)
       const pxWidth = Math.min(Math.ceil(clip.width * scale * dpr), 2800)
       const rotIdx = ((Math.round(rotDelta(pageIndex) / 90) % 4) + 4) % 4
-      const excludedAnnots = job.annots.map((a): AnnotDeleteInput => ({
-        pageIndex: a.pageIndex,
-        objNum: a.objNum,
-        subtype: a.type,
-        rect: a.rect,
-        ...(a.type === 'note' ? { contents: a.contents } : {}),
-      }))
+      const excludedAnnots = job.annots.map(savedAnnotationTarget)
       const annotKey = excludedAnnots
         .map((a) => `${a.objNum}:${a.subtype}:${imageRectKey(a.rect)}`)
         .join(',')
@@ -4513,8 +5096,8 @@ export default function App({
     }
   }, [livePreviewRects, scale, pageGeom, rotDelta, filePath])
 
-  /** Export PNG: current page or all visible pages, 150dpi equivalent */
-  const exportImages = (allPages: boolean) =>
+  /** Rasterize current or visible pages at 150 dpi. */
+  const exportImages = (allPages: boolean, format: 'png' | 'jpg' = 'png') =>
     flushThen(async () => {
       if (!doc || exporting) return
       setExporting(true)
@@ -4532,12 +5115,13 @@ export default function App({
           canvas.width = Math.floor(viewport.width)
           canvas.height = Math.floor(viewport.height)
           await page.render({ canvas, viewport }).promise
-          images.push(canvas.toDataURL('image/png').split(',')[1] ?? '')
+          images.push(canvas.toDataURL(format === 'jpg' ? 'image/jpeg' : 'image/png', 0.92).split(',')[1] ?? '')
           pageNumbers.push(visList.indexOf(origIdx) + 1)
         }
         canvas.width = 0
         canvas.height = 0
         const result = await window.pdfApi.exportImages({
+          format,
           images,
           pageNumbers,
           baseName: fileName.replace(/\.pdf$/i, ''),
@@ -4611,10 +5195,29 @@ export default function App({
   const noteThreadsOn = (origIdx: number): NoteThreadItem[] =>
     threadsFromSaved(origIdx, savedNotes.get(origIdx) ?? [])
 
+  const [commentEntries, setCommentEntries] = useState<CommentEntry[] | null>(null)
+  useEffect(() => {
+    setCommentEntries(null)
+    if (sidebar !== 'comments' || status !== 'ready' || !doc) return
+    let active = true
+    void (async () => {
+      const entries: CommentEntry[] = []
+      for (const [index, origIdx] of visList.entries()) {
+        const notes = savedNotes.get(origIdx) ?? (await loadSavedAnnots(doc, origIdx)).notes
+        if (!active) return
+        for (const root of threadsFromSaved(origIdx, notes)) {
+          entries.push({ origIdx, pageNo: index + 1, root })
+        }
+      }
+      if (active) setCommentEntries(entries)
+    })()
+    return () => { active = false }
+  }, [sidebar, status, doc, visList, savedNotes, drawings, annotDeletes, noteEdits])
+
   /** Root pins DrawLayer renders for saved threads (pending roots render from drawings) */
   const savedNotePins = (origIdx: number): SavedNotePin[] =>
     noteThreadsOn(origIdx).flatMap((root) =>
-      root.saved
+      root.saved?.type === 'note'
         ? [{ key: root.key, at: root.at, color: root.color, contents: root.contents }]
         : [],
     )
@@ -4640,6 +5243,8 @@ export default function App({
             ? {
                 replyToSaved: {
                   objNum: root.saved.objNum,
+                  subtype: root.saved.type,
+                  quadPoints: root.saved.quadPoints,
                   rect: root.saved.rect,
                   contents: root.saved.contents,
                 },
@@ -4975,11 +5580,19 @@ export default function App({
     })
   }
 
+  const openPrintDlg = (range = 'all') => {
+    const mode = range === 'all' || range === 'current' ? range : 'custom'
+    setPrintMode(mode)
+    setPrintInput(mode === 'custom' ? range : String(currentPage))
+    setPrintInvalid(false)
+    setPrintDlg(true)
+  }
+
   /** Print: save first (markups/forms/page ops all into the file), then reload from the file to render, avoiding a destroyed old doc */
   // Synchronous re-entry guard: the menu accelerator and the renderer's own ⌘P can both
   // fire, and the `printing` state only updates after the async flush has started
   const printBusyRef = useRef(false)
-  const printDoc = async () => {
+  const printDoc = async (pages?: number[]) => {
     if (printBusyRef.current) return
     printBusyRef.current = true
     try {
@@ -4989,7 +5602,7 @@ export default function App({
           const data = await window.pdfApi.readFile(filePath)
           const pdoc = await getDocument({ data: new Uint8Array(data), ...DOC_OPTS }).promise
           try {
-            await printPdf(pdoc)
+            await printPdf(pdoc, pages)
           } finally {
             void pdoc.loadingTask.destroy()
           }
@@ -5002,6 +5615,27 @@ export default function App({
     } finally {
       printBusyRef.current = false
     }
+  }
+
+  /** Print dialog confirm: visible page numbers → 1-based file pages */
+  const confirmPrint = () => {
+    if (printMode === 'all') {
+      setPrintDlg(false)
+      void printDoc()
+      return
+    }
+    if (printMode === 'current') {
+      setPrintDlg(false)
+      void printDoc([currentPage])
+      return
+    }
+    const pages = parsePageRanges(printInput, pageCount)
+    if (!pages || pages.length === 0) {
+      setPrintInvalid(true)
+      return
+    }
+    setPrintDlg(false)
+    void printDoc(pages)
   }
 
   /** Internal destination of a Link annotation → jump to that page */
@@ -5087,7 +5721,7 @@ export default function App({
 
   // Shell menu Print → same flow as the ribbon button / ⌘P
   useEffect(() => {
-    return window.pdfApi.onPrintRequest(() => void printDoc())
+    return window.pdfApi.onPrintRequest(openPrintDlg)
   })
 
   // Shortcuts: ⌘S/⌘F/⌘P/⌘±/⌘0 + page navigation (only ⌘ combos kept while an input control is focused)
@@ -5100,6 +5734,7 @@ export default function App({
           target.tagName === 'TEXTAREA' ||
           target.tagName === 'SELECT' ||
           target.isContentEditable)
+      if (!shouldHandleDocumentUndo(e.target, e.key, e.metaKey || e.ctrlKey)) return
       if (e.metaKey || e.ctrlKey) {
         const k = e.key.toLowerCase()
         if (k === 's') {
@@ -5114,7 +5749,7 @@ export default function App({
           openSearch()
         } else if (k === 'p' && !e.shiftKey) {
           e.preventDefault()
-          void printDoc()
+          openPrintDlg()
         } else if (e.key === '=' || e.key === '+') {
           e.preventDefault()
           zoomIn()
@@ -5293,6 +5928,17 @@ export default function App({
             <IconUnderline />
           </span>
           {t('underline')}
+        </button>
+        <button
+          className="rb-big"
+          disabled={readOnly}
+          data-tip={t('squiggly')}
+          onClick={() => applyMarkup('squiggly')}
+        >
+          <span className="rb-big-icon">
+            <IconSquiggly />
+          </span>
+          <span>{t('squiggly')}</span>
         </button>
         <button
           className="rb-big"
@@ -5483,13 +6129,23 @@ export default function App({
         </button>
         <button
           className={`rb-big${sidebar === 'outline' ? ' active' : ''}`}
-          disabled={!outline}
+          disabled={!shownOutline || (readOnly && !shownOutline.length)}
           onClick={() => setSidebar((v) => (v === 'outline' ? null : 'outline'))}
         >
           <span className="rb-big-icon">
             <IconOutline />
           </span>
           {t('outline')}
+        </button>
+        <button className={`rb-big${sidebar === 'comments' ? ' active' : ''}`}
+          onClick={() => setSidebar(v => v === 'comments' ? null : 'comments')}>
+          <span className="rb-big-icon"><IconComments /></span>
+          {t('commentsPanel')}
+        </button>
+        <button className={`rb-big${sidebar === 'attachments' ? ' active' : ''}`}
+          aria-pressed={sidebar === 'attachments'} onClick={() => setSidebar(v => v === 'attachments' ? null : 'attachments')}>
+          <span className="rb-big-icon"><Icon><path d="m8 13 6.5-6.5a2.1 2.1 0 0 1 3 3l-8 8a4 4 0 0 1-5.7-5.6l8.7-8.7a5.5 5.5 0 0 1 7.8 7.8l-9 9" /></Icon></span>
+          {t('attachments')}
         </button>
         {searchBtn}
         <button
@@ -5578,6 +6234,15 @@ export default function App({
             </span>
           )}
           {saveState === 'saved' && <span className="tb-save-ok">{t('savedOk')}</span>}
+          {failedPages.size > 0 && (
+            <span className="tb-form-warning" role="status">
+              {t('unreadablePages', {
+                pages:
+                  [...failedPages.keys()].slice(0, 3).join(', ') +
+                  (failedPages.size > 3 ? '…' : ''),
+              })}
+            </span>
+          )}
           {formHasXfa && (
             <span className="tb-form-warning" data-tip={t('formXfaWarning')}>
               XFA
@@ -5606,7 +6271,7 @@ export default function App({
                     className="rb-big"
                     data-tip={`${t('print')} (${platformShortcuts('⌘P')})`}
                     disabled={printing}
-                    onClick={() => void printDoc()}
+                    onClick={() => openPrintDlg()}
                   >
                     <span className="rb-big-icon">
                       <IconPrint />
@@ -5623,6 +6288,17 @@ export default function App({
                       <IconExportImg />
                     </span>
                     {exporting ? t('exporting') : t('exportImages')}
+                  </button>
+                  <button
+                    className="rb-big"
+                    data-tip={t('exportImagesAllJpg')}
+                    disabled={exporting}
+                    onClick={() => void exportImages(true, 'jpg')}
+                  >
+                    <span className="rb-big-icon">
+                      <IconExportImg />
+                    </span>
+                    {exporting ? t('exporting') : t('exportImagesJpg')}
                   </button>
                   <button
                     className="rb-big"
@@ -5656,7 +6332,8 @@ export default function App({
                         setPendingTextInsert(null)
                         setImagePick(null)
                         setEditImageMode(false)
-                        setDrawTool((v) => (v === tool ? null : tool))
+                        if (tool === 'measure' && drawTool === 'measure') setRecalibrate(true)
+                        else { setRecalibrate(false); setDrawTool((v) => (v === tool ? null : tool)) }
                       }}
                     >
                       <span className="rb-big-icon">
@@ -5746,6 +6423,25 @@ export default function App({
                       <IconEditImage />
                     </span>
                     {t('editImage')}
+                  </button>
+                  <button
+                    className={`rb-big${drawTool === 'link' ? ' active' : ''}`}
+                    disabled={readOnly}
+                    data-tip={t('editLinkHint')}
+                    onClick={() => {
+                      setEditTextMode(false)
+                      setTextDraft(null)
+                      setPendingTextInsert(null)
+                      setPendingSign(null)
+                      setImagePick(null)
+                      setEditImageMode(false)
+                      setDrawTool((tool) => (tool === 'link' ? null : 'link'))
+                    }}
+                  >
+                    <span className="rb-big-icon">
+                      <IconLink />
+                    </span>
+                    <span>{t('editLink')}</span>
                   </button>
                 </div>
               </div>
@@ -5895,10 +6591,84 @@ export default function App({
               </div>
             </>
           )}
+          {ribbonTab === 'formDesign' && (
+            <div className="ribbon-group">
+              <div className="ribbon-group-items">
+                {(
+                  [
+                    ['text', IconFieldText, 'formDesignText'],
+                    ['date', IconFieldDate, 'formDesignDate'],
+                    ['checkbox', IconFieldCheckbox, 'formDesignCheckbox'],
+                    ['radio', IconFieldRadio, 'formDesignRadio'],
+                    ['choice', IconFieldChoice, 'formDesignChoice'],
+                    ['signature', IconFieldSignature, 'formDesignSignature'],
+                  ] as const
+                ).map(([tool, FieldIcon, label]) => (
+                  <button
+                    key={tool}
+                    className={`rb-big${designTool === tool ? ' active' : ''}`}
+                    disabled={readOnly || formHasXfa}
+                    aria-pressed={designTool === tool}
+                    onClick={() => {
+                      setDrawTool(null)
+                      setEditTextMode(false)
+                      setEditImageMode(false)
+                      setPendingTextInsert(null)
+                      setPendingSign(null)
+                      setImagePick(null)
+                      setDesignSelection([])
+                      setDesignPreview(false)
+                      setDesignTool((previous) => (previous === tool ? null : tool))
+                    }}
+                  >
+                    <span className="rb-big-icon">
+                      <FieldIcon />
+                    </span>
+                    {t(label)}
+                  </button>
+                ))}
+                <button
+                  className="pdf-modal-btn"
+                  aria-pressed={keepDesignTool}
+                  onClick={() => setKeepDesignTool(!keepDesignTool)}
+                >
+                  {t('formDesignKeepTool')}
+                </button>
+                <button
+                  className="pdf-modal-btn"
+                  aria-pressed={designPreview}
+                  onClick={() => {
+                    setDesignPreview(!designPreview)
+                    setDesignTool(null)
+                    setDesignSelection([])
+                  }}
+                >
+                  {t('formDesignPreview')}
+                </button>
+                <select className="rb-small" value="" aria-label={t('formDesignArrange')} title={t('formDesignArrangeHint')}
+                  disabled={designSelection.length < 2 || readOnly || formHasXfa || designPreview}
+                  onChange={e => runDesign(() => arrangeFields(designSelection,e.target.value as FormArrangement))}>
+                  <option value="" disabled>{t('formDesignArrange')}</option>
+                  {arrangements.map(mode => <option key={mode} value={mode} disabled={mode.startsWith('distribute') && designSelection.length < 3}>
+                    {t(arrangementLabels[mode])}</option>)}
+                </select>
+                <button className="rb-small" disabled={!designSelection.length || readOnly || formHasXfa || designPreview}
+                  onClick={() => runDesign(() => duplicateFields(designSelection))}>{t('formDesignDuplicate')}</button>
+                <button className="rb-small" disabled={detectingFields || readOnly || formHasXfa || designPreview}
+                  title={t('formDesignDetectHint')} onClick={() => {
+                    void detectFields().then(ids => showNotice(ids.length ? t('formDesignDetected',{count:ids.length}) : t('formDesignDetectedNone')),
+                      err => opFailed(String(err instanceof Error ? err.message : err)))
+                  }}>{t(detectingFields ? 'formDesignDetecting' : 'formDesignDetect')}</button>
+              </div>
+            </div>
+          )}
           {ribbonTab === 'page' && (
             <>
               <div className="ribbon-group">
                 <div className="ribbon-group-items">
+                  <button className="rb-big" disabled={readOnly || !pageCount} onClick={() => setBatesDialog(true)}>
+                    <span className="rb-big-icon"><IconBates/></span>{t('bates')}
+                  </button>
                   <button
                     className="rb-big"
                     disabled={curOrigIdx < 0 || readOnly}
@@ -6087,9 +6857,60 @@ export default function App({
       <div className="app-main">
         <div className="app-content">
           <div className="pdf-body">
-            {sidebar === 'outline' && outline && (
+            {sidebar === 'attachments' && doc && (
               <div className="pdf-thumbs pdf-outline-pane" style={{ width: sidebarW }}>
-                <OutlinePanel outline={outline} onGoToDest={(dest) => void goToDest(dest)} />
+                <AttachmentsPanel
+                  t={t}
+                  doc={doc}
+                  edits={attachmentEdits}
+                  readOnly={readOnly}
+                  onError={opFailed}
+                  onAdd={async (file) => {
+                    await editAttachment({
+                      kind: 'add',
+                      name: file.name,
+                      data: new Uint8Array(await file.arrayBuffer()),
+                    })
+                  }}
+                  onExport={exportAttachment}
+                  onToggle={(kind, name) => editAttachment({ kind, name })}
+                />
+              </div>
+            )}
+            {sidebar === 'outline' && shownOutline && (
+              <div className="pdf-thumbs pdf-outline-pane" style={{ width: sidebarW }}>
+                <OutlinePanel
+                  key={filePath}
+                  outline={shownOutline}
+                  onGoToDest={(dest) => void goToDest(dest)}
+                  currentPageIndex={curOrigIdx}
+                  readOnly={readOnly || (saveState === 'saving' && deleted.size > 0)}
+                  onGoToPage={(index) => {
+                    const n = visList.indexOf(index)
+                    if (n >= 0) scrollToPage(n + 1)
+                  }}
+                  onEdit={(edit) => {
+                    try {
+                      editBookmark(edit)
+                    } catch (error) {
+                      opFailed(String(error))
+                    }
+                  }}
+                />
+              </div>
+            )}
+            {sidebar === 'comments' && (
+              <div className="pdf-thumbs pdf-outline-pane" style={{ width: sidebarW }}>
+                <CommentsPanel
+                  t={t}
+                  entries={commentEntries ?? []}
+                  loading={commentEntries === null}
+                  onOpen={({ origIdx, pageNo, root }) => {
+                    scrollToPage(pageNo)
+                    setNoteDraft(null)
+                    setActiveNote({ origIdx, rootKey: root.key })
+                  }}
+                />
               </div>
             )}
             {sidebar === 'thumbs' && (
@@ -6149,7 +6970,7 @@ export default function App({
                           doc={doc}
                           pageNo={origIdx + 1}
                           rotationDelta={rotDelta(origIdx)}
-                          visible={visibleThumbs.has(v)}
+                          visible={visibleThumbs.has(v) && !failedPages.has(origIdx + 1)}
                           rasterW={thumbRasterW}
                         />
                         {/* Pending erase ops patch the thumb too, so it tracks the canvas */}
@@ -6208,7 +7029,9 @@ export default function App({
                 })}
               </div>
             )}
-            {(sidebar === 'thumbs' || (sidebar === 'outline' && !!outline)) && (
+            {(sidebar === 'attachments' || sidebar === 'thumbs' ||
+              sidebar === 'comments' ||
+              (sidebar === 'outline' && !!shownOutline)) && (
               <div className="pdf-side-resizer" onPointerDown={startSidebarResize} />
             )}
             <div
@@ -6293,6 +7116,22 @@ export default function App({
                   <div key={r} ref={setRowRef(r)} data-idx={r} className="pdf-row">
                     {row.map((origIdx) => {
                       const size = dispSize(origIdx)
+                      if (failedPages.has(origIdx + 1)) {
+                        return (
+                          <div
+                            key={origIdx}
+                            className="pdf-page pdf-page-broken"
+                            style={{
+                              width: Math.floor(size.width * scale),
+                              height: Math.floor(size.height * scale),
+                            }}
+                            role="status"
+                          >
+                            <span>{t('unreadablePage', { page: origIdx + 1 })}</span>
+                            <small>{failedPages.get(origIdx + 1)}</small>
+                          </div>
+                        )
+                      }
                       const geom = pageGeom(origIdx)
                       return (
                         <div
@@ -6652,7 +7491,7 @@ export default function App({
                                 })}
                               {/* Pending text edits: cover the original run and preview the replacement */}
                               {textEdits
-                                .filter((te) => te.input.pageIndex === origIdx)
+                                .filter((te) => previewsTextEdit(te, origIdx, draftOwnedIds))
                                 .map((te) => {
                                   const { style, coverStyle } = textEditPreviewParts(
                                     te,
@@ -7320,6 +8159,81 @@ export default function App({
                                 scale={scale}
                                 onGoToDest={(dest) => void goToDest(dest)}
                               />
+                              {ribbonTab === 'formDesign' && !designPreview && !readOnly && !formHasXfa && (
+                                <>
+                                  <FormDesignLayer
+                                    tool={designTool}
+                                    geom={geom}
+                                    scale={scale}
+                                    pageWidth={size.width}
+                                    pageHeight={size.height}
+                                    fields={[...design.fields.values()].filter((f) => f.pageIndex === origIdx)}
+                                    selectedIds={new Set(designSelection)}
+                                    onCreate={(tool, rect, keep) =>
+                                      runDesign(() => placeDesignField(tool, origIdx, rect, keep))
+                                    }
+                                    onSelect={(ids, mode) =>
+                                      setDesignSelection((previous) =>
+                                        mode === 'replace'
+                                          ? ids
+                                          : [
+                                              ...previous.filter((id) => !ids.includes(id)),
+                                              ...ids.filter((id) => !previous.includes(id)),
+                                            ],
+                                      )
+                                    }
+                                    onRects={(items) =>
+                                      runDesign(() =>
+                                        changeDesignFields(items.map(({ id, rect }) => ({ id, changes: { rect } }))),
+                                      )
+                                    }
+                                    onContextMenu={(_event, id) => setDesignSelection(id ? [id] : [])}
+                                  />
+                                  {selectedDesign?.pageIndex === origIdx &&
+                                    (() => {
+                                      const f = selectedDesign
+                                      const box = pdfRectToCss(geom, f.rect, scale)
+                                      return (
+                                        <FormFieldProps
+                                          key={f.id}
+                                          field={f}
+                                          isNew={newFieldId === f.id}
+                                          style={{ left: box.left, top: box.top + box.height + 6 }}
+                                          labels={{
+                                            required: t('formDesignRequired'),
+                                            multiLine: t('formDesignMultiLine'),
+                                            defaultValue: t('formDesignDefaultValue'),
+                                            defaultChecked: t('formDesignDefaultChecked'),
+                                            remove: t('formDesignDelete'),
+                                            done: t('formDesignDone'),
+                                            cancel: t('formDesignCancel'),
+                                            existingHint: t('formDesignExistingHint'),
+                                            exportValue: t('formDesignExportValue'),
+                                            radioGroupHint: t('formDesignRadioGroupHint'),
+                                            options: t('formDesignOptions'),
+                                            dateFormat: t('formDesignDateFormat'),
+                                          }}
+                                          onPatch={(changes, key) =>
+                                            runDesign(() => changeDesignFields([{ id: f.id, changes }], key))
+                                          }
+                                          onDelete={() =>
+                                            runDesign(() => {
+                                              changeDesignFields([{ id: f.id, remove: true }])
+                                              setDesignSelection([])
+                                            })
+                                          }
+                                          onDone={() => setDesignSelection([])}
+                                          onCancel={() =>
+                                            runDesign(() => {
+                                              if (newFieldId === f.id) changeDesignFields([{ id: f.id, remove: true }])
+                                              setDesignSelection([])
+                                            })
+                                          }
+                                        />
+                                      )
+                                    })()}
+                                </>
+                              )}
                               <FormLayer
                                 widgets={formCatalog?.byPage.get(origIdx) ?? []}
                                 geom={geom}
@@ -7329,16 +8243,14 @@ export default function App({
                                 activeWidgetId={activeFormWidgetId}
                                 signedWidgetIds={signedFormWidgetIds}
                                 signatureLabel={t('formSignField')}
+                                datePickLabel={t('formDatePick')} dateInvalidLabel={format=>t('formDateInvalid',{format})}
                                 registerControl={registerFormControl}
                                 onFocus={(widget) => {
                                   setActiveFormWidgetId(widget.id)
-                                  setRibbonTab('fillForm')
+                                  if (ribbonTab!=='formDesign') setRibbonTab('fillForm')
                                 }}
                                 onSignature={(widget) => openSignatureDialog(widget)}
-                                onEdit={(v2) => {
-                                  pushUndo(`form:${v2.name}`)
-                                  setFormEdits((prev) => new Map(prev).set(v2.name, v2))
-                                }}
+                                onEdit={value=>runDesign(()=>setWidgetValue(value))}
                               />
                             </>
                           )}
@@ -7403,6 +8315,26 @@ export default function App({
                     else if (e.key === 'Escape') closeSearch()
                   }}
                 />
+                <button
+                  type="button"
+                  className="rb-icon pdf-search-option"
+                  aria-label={t('searchMatchCase')}
+                  data-tip={t('searchMatchCase')}
+                  aria-pressed={matchCase}
+                  onClick={() => setMatchCase(!matchCase)}
+                >
+                  Aa
+                </button>
+                <button
+                  type="button"
+                  className="rb-icon pdf-search-option"
+                  aria-label={t('searchWholeWord')}
+                  data-tip={t('searchWholeWord')}
+                  aria-pressed={wholeWord}
+                  onClick={() => setWholeWord(!wholeWord)}
+                >
+                  <u>ab</u>
+                </button>
                 <span className="pdf-search-count">
                   {searchQuery.trim()
                     ? activeMatches.length > 0
@@ -7472,6 +8404,30 @@ export default function App({
                       onClick={() => applyMarkup('underline')}
                     >
                       <span className="sel-swatch sel-swatch-ul">U</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={activeMarkupTypes.has('squiggly') ? 'is-active' : undefined}
+                      data-tip={
+                        activeMarkupTypes.has('squiggly') ? t('removeMarkup') : t('squiggly')
+                      }
+                      aria-label={
+                        activeMarkupTypes.has('squiggly') ? t('removeMarkup') : t('squiggly')
+                      }
+                      onClick={() => applyMarkup('squiggly')}
+                    >
+                      {/* Swatch painted inline from the palette so it always matches the applied color */}
+                      <span className="sel-swatch">
+                        <svg width="14" height="10" viewBox="0 0 28 10" fill="none" aria-hidden>
+                          <polyline
+                            points="1,5 4.5,1.5 8,8.5 11.5,1.5 15,8.5 18.5,1.5 22,8.5 25.5,5"
+                            stroke={cssRgb(MARKUP_COLORS.squiggly)}
+                            strokeWidth="2.2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                      </span>
                     </button>
                     <button
                       type="button"
@@ -7698,8 +8654,62 @@ export default function App({
                 </button>
               </div>
             )}
+            {batesDialog && (
+              <BatesDialog
+                t={t}
+                pageCount={pageCount}
+                onClose={() => setBatesDialog(false)}
+                onApply={(config) => {
+                  try {
+                    const { count } = applyBates(config)
+                    setBatesDialog(false)
+                    showNotice(t('batesApplied', { count }))
+                  } catch (error) {
+                    opFailed(String(error))
+                  }
+                }}
+              />
+            )}
+            {referenceLine && (
+              <MeasureScaleDialog
+                t={t}
+                drawnPts={distanceInPoints(referenceLine)}
+                onApply={(unitsPerPt, unit) => {
+                  try {
+                    recordMeasurement(referenceLine, undefined, { unitsPerPt, unit })
+                  } catch (error) {
+                    opFailed(String(error))
+                  }
+                  setReferenceLine(null)
+                  setRecalibrate(false)
+                }}
+                onClose={() => {
+                  setReferenceLine(null)
+                  setRecalibrate(false)
+                }}
+              />
+            )}
             {stampDlg && (
               <StampDialog t={t} onCancel={() => setStampDlg(false)} onApply={applyStamps} />
+            )}
+            {linkDraft && (
+              <LinkDialog
+                t={t}
+                pageCount={visList.length}
+                onCancel={() => setLinkDraft(null)}
+                onApply={(target) => {
+                  if (visList.includes(linkDraft.pageIndex)) {
+                    if ('url' in target) addDrawing({ ...linkDraft, kind: 'link', url: target.url })
+                    else {
+                      const dest = visList[target.destPage - 1]
+                      if (dest !== undefined)
+                        addDrawing({ ...linkDraft, kind: 'link', destPage: dest + 1 })
+                    }
+                  }
+                  setLinkDraft(null)
+                  setDrawTool(null)
+                }}
+              />
             )}
             {imageDialog?.kind === 'crop' && (
               <CropDialog
@@ -7909,6 +8919,66 @@ export default function App({
                     </button>
                     <button className="pdf-modal-btn primary" onClick={confirmSplit}>
                       {t('ok')}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+            {printDlg && (
+              <div className="pdf-modal-mask" onClick={() => setPrintDlg(false)}>
+                <div className="pdf-modal" onClick={(e) => e.stopPropagation()}>
+                  <div className="pdf-modal-title">{t('print')}</div>
+                  <label className="pdf-modal-row">
+                    <input
+                      type="radio"
+                      name="print-range"
+                      checked={printMode === 'all'}
+                      onChange={() => setPrintMode('all')}
+                    />
+                    <span>{t('printRangeAll')}</span>
+                  </label>
+                  <label className="pdf-modal-row">
+                    <input
+                      type="radio"
+                      name="print-range"
+                      checked={printMode === 'current'}
+                      onChange={() => setPrintMode('current')}
+                    />
+                    <span>
+                      {t('printRangeCurrent')} ({currentPage})
+                    </span>
+                  </label>
+                  <label className="pdf-modal-row">
+                    <input
+                      type="radio"
+                      name="print-range"
+                      checked={printMode === 'custom'}
+                      onChange={() => setPrintMode('custom')}
+                    />
+                    <span>{t('printRangeCustom')}</span>
+                  </label>
+                  {printMode === 'custom' && (
+                    <input
+                      className={`pdf-modal-input${printInvalid ? ' invalid' : ''}`}
+                      value={printInput}
+                      placeholder={t('printRangeHint')}
+                      autoFocus
+                      onChange={(e) => {
+                        setPrintInput(e.target.value)
+                        setPrintInvalid(false)
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') confirmPrint()
+                        else if (e.key === 'Escape') setPrintDlg(false)
+                      }}
+                    />
+                  )}
+                  <div className="pdf-modal-actions">
+                    <button className="pdf-modal-btn" onClick={() => setPrintDlg(false)}>
+                      {t('cancel')}
+                    </button>
+                    <button className="pdf-modal-btn primary" onClick={confirmPrint}>
+                      {t('print')}
                     </button>
                   </div>
                 </div>

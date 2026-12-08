@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import { init } from '@embedpdf/pdfium'
 import pdfiumWasmGzip from 'virtual:pdfium-wasm-gzip'
 
@@ -60,12 +61,7 @@ export interface BrowserPdfium {
   ): void
   _FPDFPageObj_Destroy(object: number): void
   _FPDFPageObj_NewImageObj(document: number): number
-  _FPDFImageObj_SetBitmap(
-    pages: number,
-    count: number,
-    object: number,
-    bitmap: number,
-  ): number
+  _FPDFImageObj_SetBitmap(pages: number, count: number, object: number, bitmap: number): number
   _FPDFImageObj_GetRenderedBitmap(document: number, page: number, object: number): number
   _FPDFBitmap_CreateEx(
     width: number,
@@ -104,6 +100,9 @@ export interface BrowserPdfium {
   _FPDFText_CountChars(textPage: number): number
   _FPDFText_GetTextObject(textPage: number, index: number): number
   _FPDFTextObj_GetText(object: number, textPage: number, buffer: number, length: number): number
+  _FPDFTextObj_GetFont(object: number): number
+  _FPDFFont_GetBaseFontName(font: number, buffer: number, length: number): number
+  _FPDFFont_GetIsEmbedded(font: number): number
   _FPDFTextObj_GetFontSize(object: number, size: number): number
   _FPDFText_LoadFont(
     document: number,

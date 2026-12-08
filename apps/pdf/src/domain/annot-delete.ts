@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for comments attached to saved PDF text markups.
 import {
   PDFArray,
   PDFDict,
@@ -8,45 +9,48 @@ import {
   PDFRef,
   PDFString,
 } from 'pdf-lib'
-import type { AnnotDeleteInput, MarkupType } from '../shared/ipc'
+import { annotationGeometryMatches } from '../shared/annotation-geometry'
+import type { AnnotDeleteInput } from '../shared/ipc'
 
 const SUBTYPE: Record<AnnotDeleteInput['subtype'], string> = {
   highlight: 'Highlight',
   underline: 'Underline',
   strikeout: 'StrikeOut',
+  squiggly: 'Squiggly',
   note: 'Text',
+  caret: 'Caret',
+  polygon: 'Polygon',
 }
-const RECT_TOLERANCE = 2
-
-function normalized(rect: readonly number[]): readonly number[] {
-  return [
-    Math.min(rect[0] ?? 0, rect[2] ?? 0),
-    Math.min(rect[1] ?? 0, rect[3] ?? 0),
-    Math.max(rect[0] ?? 0, rect[2] ?? 0),
-    Math.max(rect[1] ?? 0, rect[3] ?? 0),
-  ]
-}
-
-function rectsClose(left: readonly number[], right: readonly number[]): boolean {
-  const a = normalized(left)
-  const b = normalized(right)
-  return a.every((value, index) => Math.abs(value - (b[index] ?? 0)) <= RECT_TOLERANCE)
-}
+type AnnotationTarget = Omit<AnnotDeleteInput, 'pageIndex'>
 
 function annotationIdentity(
   document: PDFDocument,
   annotations: PDFArray,
   index: number,
-): { objectNumber: number | null; subtype: string; rect: number[]; contents: string } | null {
+): {
+  objectNumber: number | null
+  subtype: string
+  rect: number[]
+  quadPoints?: number[]
+  contents: string
+} | null {
   const raw = annotations.get(index)
   const annotation = annotations.lookupMaybe(index, PDFDict)
   if (!annotation) return null
   const subtype = annotation.lookupMaybe(PDFName.of('Subtype'), PDFName)?.decodeText()
   const rect = annotation.lookupMaybe(PDFName.of('Rect'), PDFArray)
   if (!subtype || !rect) return null
+  const quads = annotation.lookupMaybe(PDFName.of('QuadPoints'), PDFArray)
   return {
     objectNumber: raw instanceof PDFRef ? raw.objectNumber : null,
     subtype,
+    ...(quads
+      ? {
+          quadPoints: quads
+            .asArray()
+            .map((entry) => document.context.lookup(entry, PDFNumber).asNumber()),
+        }
+      : {}),
     rect: rect.asArray().map((entry) => document.context.lookup(entry, PDFNumber).asNumber()),
     contents: (() => {
       const value = annotation.lookup(PDFName.of('Contents'))
@@ -57,18 +61,11 @@ function annotationIdentity(
 
 function identityMatches(
   identity: NonNullable<ReturnType<typeof annotationIdentity>>,
-  deletion: AnnotDeleteInput,
+  deletion: AnnotationTarget,
 ): boolean {
-  const rectMatches =
-    deletion.subtype === 'note'
-      ? Math.abs(Math.min(identity.rect[0]!, identity.rect[2]!) - Math.min(deletion.rect[0], deletion.rect[2])) <=
-          RECT_TOLERANCE &&
-        Math.abs(Math.max(identity.rect[1]!, identity.rect[3]!) - Math.max(deletion.rect[1], deletion.rect[3])) <=
-          RECT_TOLERANCE
-      : rectsClose(identity.rect, deletion.rect)
   return (
     identity.subtype === SUBTYPE[deletion.subtype] &&
-    rectMatches &&
+    annotationGeometryMatches(identity, deletion, deletion.subtype) &&
     (deletion.contents === undefined || identity.contents === deletion.contents)
   )
 }
@@ -76,9 +73,8 @@ function identityMatches(
 function matchingIndex(
   document: PDFDocument,
   annotations: PDFArray,
-  deletion: AnnotDeleteInput,
+  deletion: AnnotationTarget,
 ): number | null {
-  const expectedSubtype = SUBTYPE[deletion.subtype]
   const identities = Array.from({ length: annotations.size() }, (_, index) => ({
     index,
     identity: annotationIdentity(document, annotations, index),
@@ -88,12 +84,21 @@ function matchingIndex(
       identity?.objectNumber === deletion.objNum && identityMatches(identity, deletion),
   )
   if (guardedObject) return guardedObject.index
-  return (
-    identities.find(
-      ({ identity }) =>
-        identity !== null && identityMatches(identity, deletion),
-    )?.index ?? null
+  const matches = identities.filter(
+    ({ identity }) => identity !== null && identityMatches(identity, deletion),
   )
+  return matches.length === 1 ? matches[0]!.index : null
+}
+
+/** Locate a saved comment for an in-place edit or a reply using the same identity as deletion. */
+export function findSavedAnnotationRef(
+  document: PDFDocument,
+  annotations: PDFArray,
+  target: AnnotationTarget,
+): PDFRef | null {
+  const index = matchingIndex(document, annotations, target)
+  const reference = index === null ? null : annotations.get(index)
+  return reference instanceof PDFRef ? reference : null
 }
 
 export async function applyAnnotDeletes(

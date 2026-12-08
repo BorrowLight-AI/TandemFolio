@@ -513,3 +513,7 @@ Markdown exports structured Word footnotes and numbered A4 PNG pages from the mo
 ## December PDF embedded files
 
 Ported native embedded-file listing, additions, removals, pending-removal cancellation and exact attachment downloads. Both editing surfaces share the mounted PDF history, recovery and writer. Unit tests examine the name tree and associated-file references. Chromium verifies real staged bytes and mixed UI/MCP undo, downloads and save/reopen. The stdio test covers session ownership and idempotent replay. [Migration evidence](upstream-2026-12-pdf.md#嵌入文件)
+
+## December PDF measurements, numbering and forms
+
+The annotation ribbon and typed PDF operations share calibrated line creation and updates. Save emits Line annotations with endpoints, reading and appearance. The Page ribbon and `pdf.document.apply_bates` add searchable sequential labels in visible page order through the existing native text writer and one undo step. The Form Design ribbon and five typed widget operations share the pending form state, undo and recovery. New widgets and edits to saved widgets are written as native AcroForm fields. Date controls use the existing fill path. The mounted host also hydrates staged page replacements through the same session channel as insertions. [Supported geometry, field types and checks](upstream-2026-12-pdf.md#比例量距与连续编号)

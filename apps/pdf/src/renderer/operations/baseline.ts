@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for comments attached to saved PDF text markups.
 import { pdfOperationCatalog } from './catalog'
 
 export type PdfRetainedProducerDisposition =
@@ -20,6 +21,11 @@ export interface PdfRetainedProducer {
  * non-document output such as print/export and `view-only` for navigation state.
  */
 export const pdfRetainedProducerBaseline = [
+  {producer:'AcroForm widget design',disposition:'registry',operationIds:['pdf.form.add_field','pdf.form.update_field','pdf.form.remove_field','pdf.form.list_widgets','pdf.form.set_widget_rects','pdf.form.arrange_fields','pdf.form.duplicate_fields','pdf.form.detect_fields']},
+  { producer:'Bates numbering', disposition:'registry', operationIds:['pdf.document.apply_bates'] },
+  { producer:'calibrated measurement lines', disposition:'registry', operationIds:['pdf.measure.add','pdf.measure.update','pdf.pending.delete'] },
+  { producer:'embedded file panel', disposition:'registry', operationIds:['pdf.attachment.list','pdf.attachment.add','pdf.attachment.add_staged','pdf.attachment.remove','pdf.attachment.restore','pdf.attachment.export'] },
+  { producer:'outline bookmark editing', disposition:'registry', operationIds:['pdf.bookmark.add','pdf.bookmark.rename','pdf.bookmark.delete'] },
   {
     producer: 'blank document creation',
     disposition: 'registry',
@@ -56,9 +62,9 @@ export const pdfRetainedProducerBaseline = [
     operationIds: ['pdf.drawing.add'],
   },
   {
-    producer: 'saved note comment edit',
+    producer: 'saved sticky-note and text-markup comment edit',
     disposition: 'registry',
-    operationIds: ['pdf.note.update_saved'],
+    operationIds: ['pdf.note.update_saved', 'pdf.drawing.add', 'pdf.annotation.delete_saved'],
   },
   {
     producer: 'drawing move/resize',
@@ -166,7 +172,12 @@ export const pdfRetainedProducerBaseline = [
     operationIds: ['pdf.page.set_size'],
   },
   {
-    producer: 'save as/export images/extract/print',
+    producer: 'print range dialog',
+    disposition: 'registry',
+    operationIds: ['pdf.document.open_print_dialog'],
+  },
+  {
+    producer: 'save as/export images/extract',
     disposition: 'host-effect',
     operationIds: [],
   },

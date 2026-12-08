@@ -1,6 +1,7 @@
 // Modified by TandemFolio contributors. See docs/migration/provenance.md.
 import { expect, test, type Page } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
+import { PDFDocument } from 'pdf-lib'
 import { nativeDiagramFixture } from '../../packages/pptx-engine/tests/fixtures/native-diagram'
 import { inspectNativeDiagram, openPptx } from '../../packages/pptx-engine/src/index'
 import { buildTextboxParagraphXml, parseDocx } from '../../packages/docx-engine/src/index'
@@ -83,6 +84,53 @@ test('migration-start Markdown saves reusable block links and restores the local
   await expect(
     page.frameLocator('#editor-frame').getByRole('combobox', { name: '文档主题' }),
   ).toHaveValue('newsprint')
+})
+
+test('migration-start PDF detects printed fields, duplicates and arranges with one undo each, and reopens AcroForm', async ({
+  page,
+}) => {
+  const { frame, run, save } = await mounted(page, 'pdf')
+  const fixture = await PDFDocument.create(),
+    sheet = fixture.addPage([420, 300])
+  sheet.drawText('Name: __________', { x: 22, y: 244, size: 12 })
+  sheet.drawRectangle({ x: 30, y: 160, width: 12, height: 12, borderWidth: 1 })
+  sheet.drawText('Consent', { x: 48, y: 160, size: 11 })
+  const input = frame.locator('input[type=file][accept*=".pdf"]')
+  const open = async (buffer: Buffer) => {
+    await input.setInputFiles({ name: 'Printed.pdf', mimeType: 'application/pdf', buffer })
+    await expect(frame.locator('.pdf-page-content canvas').first()).toBeVisible()
+  }
+  await open(Buffer.from(await fixture.save()))
+  await frame.getByRole('button', { name: '表单设计', exact: true }).click()
+  await frame.getByRole('button', { name: '自动识别', exact: true }).click()
+  type Row = { id: string; name: string; kind: string; rect: number[] }
+  const widgets = async () => (await run('pdf.form.list_widgets')).widgets as Row[]
+  await expect.poll(async () => (await widgets()).length).toBe(2)
+  const initial = await widgets()
+  expect(initial.map((f) => f.kind).sort()).toEqual(['checkbox', 'text'])
+  expect((await run('pdf.form.detect_fields', { pageIndex: 0 })).ids).toEqual([])
+  await frame.getByRole('button', { name: '创建副本' }).click()
+  await expect.poll(async () => (await widgets()).length).toBe(4)
+  await run('pdf.history.undo')
+  expect(await widgets()).toEqual(initial)
+  const copies = (await run('pdf.form.duplicate_fields', { ids: initial.map((f) => f.id) }))
+    .ids as string[]
+  expect(copies).toHaveLength(2)
+  const before = await widgets()
+  await frame.getByRole('combobox', { name: '排列' }).selectOption('left')
+  expect(
+    new Set((await widgets()).filter((f) => copies.includes(f.id)).map((f) => f.rect[0])).size,
+  ).toBe(1)
+  await run('pdf.history.undo')
+  expect(await widgets()).toEqual(before)
+  await run('pdf.form.arrange_fields', { ids: copies, mode: 'sameWidth' })
+  const bytes = await save()
+  const stored = await PDFDocument.load(bytes)
+  expect(stored.getForm().getFields()).toHaveLength(4)
+  await open(bytes)
+  await expect.poll(async () => (await widgets()).length).toBe(4)
+  const duplicates = (await widgets()).filter((f) => f.name.endsWith('_1'))
+  expect(new Set(duplicates.map((f) => f.rect[2]! - f.rect[0]!)).size).toBe(1)
 })
 
 test('migration-start PowerPoint design panel and MCP edit the same native diagram', async ({

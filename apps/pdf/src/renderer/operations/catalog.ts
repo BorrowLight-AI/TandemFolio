@@ -1,3 +1,5 @@
+// Modified by TandemFolio contributors for comments attached to saved PDF text markups.
+import { arrangements } from '../../shared/form-arrangement'
 import type { OperationCatalog } from '@tandemfolio/operation-contract'
 
 const coordinateSchema = { type: 'number', minimum: -10_000_000, maximum: 10_000_000 } as const
@@ -34,13 +36,121 @@ const idOutputSchema = {
   required: ['id'],
   additionalProperties: false,
 } as const
+const bookmarkPath = { type: 'array', minItems: 1, maxItems: 64, items: { type: 'integer', minimum: 0, maximum: 999_999 } } as const
+const bookmarkTitle = { type: 'string', minLength: 1, maxLength: 4096 } as const
+const bookmarkDescriptor = {
+  format: 'pdf', family: 'bookmark', visibility: 'agent',
+  outputSchema: { type: 'object', properties: { updated: { type: 'boolean', enum: [true] } }, required: ['updated'], additionalProperties:false },
+  context: ['document'], effects: ['document'], mutates:true, undoable:true, atomic:true, compatibilityAliases:[],
+} as const
+const attachmentName = { type: 'string', minLength: 1, maxLength: 32768 } as const
+const attachmentSize = { type: 'integer', minimum: 0 } as const
+const attachmentDescription = { type: 'string' } as const
+const attachmentTarget = {
+  type: 'object',
+  properties: { name: attachmentName },
+  required: ['name'],
+  additionalProperties: false,
+} as const
+const attachmentDescriptor = {
+  ...bookmarkDescriptor,
+  family: 'attachment',
+  risk: 'medium',
+} as const
+const attachmentRow = {
+  type: 'object',
+  properties: {
+    name: attachmentName,
+    fileName: { type: 'string' },
+    description: attachmentDescription,
+    size: attachmentSize,
+    state: { type: 'string', enum: ['saved', 'added', 'removed'] },
+  },
+  required: ['name', 'fileName', 'description', 'state'],
+  additionalProperties: false,
+} as const
+const measurementProperties = {
+  pageIndex: pageIndexSchema,
+  from: pointSchema,
+  to: pointSchema,
+  color: rgbUnitSchema,
+  width: { type: 'number', minimum: 0.1, maximum: 100 },
+  calibration: {
+    type: 'object',
+    properties: {
+      length: { type: 'number', minimum: Number.MIN_VALUE },
+      unit: { type: 'string', minLength: 1, maxLength: 12 },
+    },
+    required: ['length', 'unit'],
+    additionalProperties: false,
+  },
+} as const
+const measureDescriptor = {
+  ...bookmarkDescriptor,
+  family: 'measure',
+  risk: 'low',
+  outputSchema: {
+    type: 'object',
+    properties: { id: idOutputSchema.properties.id, label: { type: 'string' } },
+    required: ['id', 'label'],
+    additionalProperties: false,
+  },
+} as const
+const fieldName = { type: 'string', minLength: 1, maxLength: 512 } as const
+const designIds = { type: 'array', items: fieldName, minItems: 1, maxItems: 1000 } as const
+const createdIds = { type: 'object', properties: { ids: { type:'array',items:fieldName,maxItems:1000 } }, required:['ids'], additionalProperties:false } as const
+const fieldKinds = {
+  type: 'string',
+  enum: ['text', 'checkbox', 'radio', 'choice', 'signature'],
+} as const
+const fieldOptions = {
+  type: 'array',
+  maxItems: 10000,
+  items: { type: 'string', minLength: 1, maxLength: 4096 },
+} as const
+const fieldChanges = {
+  name: fieldName,
+  rect: rectSchema,
+  required: { type: 'boolean' },
+  readOnly: { type: 'boolean' },
+  multiLine: { type: 'boolean' },
+  checked: { type: 'boolean' },
+  value: { type: 'string', maxLength: 1_000_000 },
+  maxLen: { type: 'integer', minimum: 0 },
+  fontSize: { type: 'number', minimum: 0, maximum: 1000 },
+  textAlignment: { type: 'string', enum: ['left', 'center', 'right'] },
+  options: fieldOptions,
+  exportValue: fieldName,
+  dateFormat: { type: 'string', enum: ['yyyy-mm-dd', 'mm/dd/yyyy', 'dd/mm/yyyy', 'yyyy/mm/dd'] },
+} as const
+const formDesignDescriptor = { ...bookmarkDescriptor, family: 'form', risk: 'medium' } as const
+const savedAnnotationGeometry = {
+  subtype: { type: 'string', enum: ['note', 'highlight', 'underline', 'strikeout', 'squiggly'] },
+  quadPoints: { type: 'array', minItems: 8, maxItems: 80_000, items: coordinateSchema },
+} as const
 const drawingSchema = {
   type: 'object',
   properties: {
-    kind: { type: 'string', enum: ['ink', 'rect', 'ellipse', 'line', 'arrow', 'image', 'note'] },
+    kind: {
+      type: 'string',
+      enum: [
+        'ink',
+        'rect',
+        'ellipse',
+        'line',
+        'arrow',
+        'image',
+        'note',
+        'link',
+        'caret',
+        'polygon',
+      ],
+    },
     pageIndex: pageIndexSchema,
     color: rgbUnitSchema,
     width: { type: 'number', minimum: 0.1, maximum: 144 },
+    point: pointSchema,
+    vertices: { type: 'array', minItems: 3, maxItems: 4096, items: pointSchema },
     paths: {
       type: 'array',
       minItems: 1,
@@ -53,6 +163,8 @@ const drawingSchema = {
       },
     },
     rect: rectSchema,
+    url: { type: 'string', minLength: 1, maxLength: 8192 },
+    destPage: { type: 'integer', minimum: 1, maximum: 1_000_000 },
     from: pointSchema,
     to: pointSchema,
     image: { type: 'string', minLength: 1, maxLength: 28_000_000 },
@@ -65,6 +177,7 @@ const drawingSchema = {
       type: 'object',
       properties: {
         objNum: { type: 'integer', minimum: 1 },
+        ...savedAnnotationGeometry,
         rect: rectSchema,
         contents: { type: 'string', maxLength: 100_000 },
       },
@@ -106,20 +219,372 @@ const imageProperties = {
 export const pdfOperationCatalog = {
   format: 'pdf',
   operations: [
+    { ...formDesignDescriptor, id:'pdf.form.arrange_fields',
+      summary:'Align, distribute or match the size of widgets per displayed page. The first selected widget on each page supplies the reference size.',
+      inputSchema:{type:'object',properties:{ids:designIds,mode:{type:'string',enum:arrangements}},required:['ids','mode'],additionalProperties:false},
+      outputSchema:{type:'object',properties:{count:{type:'integer',minimum:0}},required:['count'],additionalProperties:false} },
+    { ...formDesignDescriptor, id:'pdf.form.duplicate_fields', summary:'Duplicate selected widgets once, retaining radio groups and assigning unique field names.',
+      inputSchema:{type:'object',properties:{ids:designIds},required:['ids'],additionalProperties:false},outputSchema:createdIds },
+    { ...formDesignDescriptor, id:'pdf.form.detect_fields', summary:'Detect printed blanks, boxes and labels on a page or throughout the PDF. Add at most 300 new widgets in one edit.',
+      inputSchema:{type:'object',properties:{pageIndex:pageIndexSchema},additionalProperties:false},outputSchema:createdIds },
+    {
+      ...formDesignDescriptor,
+      id: 'pdf.form.add_field',
+      summary:
+        'Create an interactive AcroForm widget on an original zero-based page. Radio widgets share a name and have distinct export values. A text field may carry a date format.',
+      inputSchema: {
+        type: 'object',
+        properties: { ...fieldChanges, kind: fieldKinds, pageIndex: pageIndexSchema },
+        required: ['name', 'kind', 'rect', 'pageIndex'],
+        additionalProperties: false,
+      },
+      outputSchema: idOutputSchema,
+    },
+    {
+      ...formDesignDescriptor,
+      id: 'pdf.form.update_field',
+      summary:
+        'Edit the properties of a pending widget, or change the rectangle, required flag or read-only flag of a saved widget.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: fieldName,
+          changes: { type: 'object', properties: fieldChanges, additionalProperties: false },
+        },
+        required: ['id', 'changes'],
+        additionalProperties: false,
+      },
+    },
+    {
+      ...formDesignDescriptor,
+      id: 'pdf.form.remove_field',
+      summary: 'Remove an individual pending or saved widget by its mounted identifier.',
+      inputSchema: {
+        type: 'object',
+        properties: { id: fieldName },
+        required: ['id'],
+        additionalProperties: false,
+      },
+    },
+    {
+      ...formDesignDescriptor,
+      id: 'pdf.form.set_widget_rects',
+      summary: 'Move or resize one or more widgets together as one undoable edit.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          widgets: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 1000,
+            items: {
+              type: 'object',
+              properties: { id: fieldName, rect: rectSchema },
+              required: ['id', 'rect'],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ['widgets'],
+        additionalProperties: false,
+      },
+    },
+    {
+      ...formDesignDescriptor,
+      id: 'pdf.form.list_widgets',
+      risk: 'low',
+      mutates: false,
+      undoable: false,
+      effects: [],
+      summary:
+        'Page through saved and pending form widgets. Use the returned identifiers for design edits and field names for filling.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          pageIndex: pageIndexSchema,
+          offset: { type: 'integer', minimum: 0 },
+          limit: { type: 'integer', minimum: 1, maximum: 100 },
+        },
+        additionalProperties: false,
+      },
+      outputSchema: {
+        type: 'object',
+        properties: {
+          total: { type: 'integer', minimum: 0 },
+          nextOffset: { type: ['integer', 'null'] },
+          widgets: {
+            type: 'array',
+            maxItems: 100,
+            items: {
+              type: 'object',
+              properties: {
+                name: { type: 'string' },
+                id: fieldName,
+                kind: fieldKinds,
+                pageIndex: pageIndexSchema,
+                rect: rectSchema,
+                existing: { type: 'boolean' },
+                required: { type: 'boolean' },
+                readOnly: { type: 'boolean' },
+                options: { type: 'array', items: { type: 'string' } },
+                dateFormat: { type: 'string' },
+                exportValue: { type: 'string' },
+                signed: { type: 'boolean' },
+              },
+              required: [
+                'id',
+                'name',
+                'kind',
+                'pageIndex',
+                'rect',
+                'required',
+                'readOnly',
+                'existing',
+              ],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ['total', 'nextOffset', 'widgets'],
+        additionalProperties: false,
+      },
+    },
+    {
+      ...bookmarkDescriptor,
+      id: 'pdf.document.apply_bates',
+      family: 'document',
+      risk: 'medium',
+      summary:
+        'Number a one-based visible page range with searchable Bates text in one undo step. Omit the last page to number through the end.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          prefix: { type: 'string', maxLength: 4096 },
+          start: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+          digits: { type: 'integer', minimum: 1, maximum: 15 },
+          fontSize: { type: 'number', minimum: 6, maximum: 36 },
+          color: rgbUnitSchema,
+          position: {
+            type: 'string',
+            enum: [
+              'top-left',
+              'top-center',
+              'top-right',
+              'bottom-left',
+              'bottom-center',
+              'bottom-right',
+            ],
+          },
+          firstPage: { type: 'integer', minimum: 1 },
+          lastPage: { type: ['integer', 'null'], minimum: 1 },
+        },
+        required: [],
+        additionalProperties: false,
+      },
+      outputSchema: {
+        type: 'object',
+        properties: { count: { type: 'integer', minimum: 1 } },
+        required: ['count'],
+        additionalProperties: false,
+      },
+    },
+    {
+      ...measureDescriptor,
+      id: 'pdf.measure.add',
+      summary:
+        'Add a native measured line in PDF user space. A reference length and unit calibrate this document session.',
+      inputSchema: {
+        type: 'object',
+        properties: measurementProperties,
+        required: ['pageIndex', 'from', 'to'],
+        additionalProperties: false,
+      },
+    },
+    {
+      ...measureDescriptor,
+      id: 'pdf.measure.update',
+      summary:
+        'Move or resize a pending measured line by ID, retaining its scale unless a new calibration is supplied.',
+      inputSchema: {
+        type: 'object',
+        properties: { ...measurementProperties, id: idOutputSchema.properties.id },
+        required: ['id', 'pageIndex', 'from', 'to'],
+        additionalProperties: false,
+      },
+    },
+    {
+      ...attachmentDescriptor,
+      id: 'pdf.attachment.list',
+      risk: 'low',
+      mutates: false,
+      undoable: false,
+      effects: [],
+      summary:
+        'List embedded files in the mounted PDF and pending edits. Request includeRemoved to see files awaiting removal.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          offset: { type: 'integer', minimum: 0 },
+          limit: { type: 'integer', minimum: 1, maximum: 100 },
+          includeRemoved: { type: 'boolean' },
+        },
+        additionalProperties: false,
+      },
+      outputSchema: {
+        type: 'object',
+        properties: {
+          attachments: { type: 'array', items: attachmentRow, maxItems: 100 },
+          total: attachmentSize,
+          nextOffset: { type: ['integer', 'null'] },
+          editable: { type: 'boolean' },
+        },
+        required: ['attachments', 'total', 'nextOffset', 'editable'],
+        additionalProperties: false,
+      },
+    },
+    {
+      ...attachmentDescriptor,
+      id: 'pdf.attachment.add',
+      summary: 'Attach the bytes of a local file under its basename, with an optional description.',
+      inputSchema: {
+        type: 'object',
+        properties: { path: attachmentName, description: attachmentDescription },
+        required: ['path'],
+        additionalProperties: false,
+      },
+    },
+    {
+      ...attachmentDescriptor,
+      id: 'pdf.attachment.add_staged',
+      visibility: 'internal',
+      summary: 'Attach the file hydrated by the session-owned broker.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          blobId: { type: 'string', minLength: 1 },
+          name: attachmentName,
+          size: attachmentSize,
+          description: attachmentDescription,
+          data: { type: 'object', properties: {}, additionalProperties: false },
+        },
+        required: ['blobId', 'name', 'size', 'data'],
+        additionalProperties: false,
+      },
+    },
+    {
+      ...attachmentDescriptor,
+      id: 'pdf.attachment.remove',
+      summary: 'Remove one embedded file by its exact catalog name.',
+      inputSchema: attachmentTarget,
+    },
+    {
+      ...attachmentDescriptor,
+      id: 'pdf.attachment.restore',
+      summary: 'Cancel a pending removal of an embedded file.',
+      inputSchema: attachmentTarget,
+    },
+    {
+      ...attachmentDescriptor,
+      id: 'pdf.attachment.export',
+      risk: 'low',
+      mutates: false,
+      undoable: false,
+      effects: ['view'],
+      summary: 'Download one embedded file using its original filename.',
+      inputSchema: attachmentTarget,
+      outputSchema: {
+        type: 'object',
+        properties: { fileName: { type: 'string' }, size: attachmentSize },
+        required: ['fileName', 'size'],
+        additionalProperties: false,
+      },
+    },
+    {
+      ...bookmarkDescriptor,
+      id: 'pdf.bookmark.add',
+      risk: 'low',
+      summary: 'Append a root bookmark targeting an original zero-based page.',
+      inputSchema: {
+        type: 'object',
+        properties: { title: bookmarkTitle, pageIndex: pageIndexSchema },
+        required: ['title', 'pageIndex'],
+        additionalProperties: false,
+      },
+    },
+    {
+      ...bookmarkDescriptor,
+      id: 'pdf.bookmark.rename',
+      risk: 'low',
+      summary:
+        'Rename an outline item at its zero-based sibling path while retaining its original destination.',
+      inputSchema: {
+        type: 'object',
+        properties: { path: bookmarkPath, title: bookmarkTitle, expectedTitle: bookmarkTitle },
+        required: ['path', 'title'],
+        additionalProperties: false,
+      },
+    },
+    {
+      ...bookmarkDescriptor,
+      id: 'pdf.bookmark.delete',
+      risk: 'medium',
+      summary: 'Remove one outline item and its descendants at a zero-based sibling path.',
+      inputSchema: {
+        type: 'object',
+        properties: { path: bookmarkPath, expectedTitle: bookmarkTitle },
+        required: ['path'],
+        additionalProperties: false,
+      },
+    },
+    {
+      id: 'pdf.document.open_print_dialog',
+      format: 'pdf',
+      family: 'document',
+      visibility: 'agent',
+      summary:
+        'Open the mounted print dialog with all pages, the current page or a custom page range selected.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          range: {
+            type: 'string',
+            minLength: 1,
+            maxLength: 1024,
+            description: 'all (default), current or a 1-based range such as 1-3,5',
+          },
+        },
+        required: [],
+        additionalProperties: false,
+      },
+      outputSchema: {
+        type: 'object',
+        properties: { opened: { type: 'boolean' } },
+        required: ['opened'],
+        additionalProperties: false,
+      },
+      risk: 'low',
+      context: ['document'],
+      effects: ['view'],
+      mutates: true,
+      undoable: false,
+      atomic: true,
+      compatibilityAliases: [],
+    },
     {
       id: 'pdf.annotation.delete_saved',
       format: 'pdf',
       family: 'annotation',
-      summary: 'Delete one exact saved PDF text-markup annotation.',
+      summary: 'Delete one exact saved text markup, sticky note, caret or polygon.',
       visibility: 'agent',
       inputSchema: {
         type: 'object',
         properties: {
           pageIndex: { type: 'integer', minimum: 0 },
           objNum: { type: 'integer', minimum: 1 },
+          ...savedAnnotationGeometry,
           subtype: {
             type: 'string',
-            enum: ['highlight', 'underline', 'strikeout', 'note'],
+            enum: [...savedAnnotationGeometry.subtype.enum, 'caret', 'polygon'],
           },
           rect: {
             type: 'array',
@@ -160,6 +625,7 @@ export const pdfOperationCatalog = {
           pageIndex: pageIndexSchema,
           objNum: { type: 'integer', minimum: 1 },
           rect: rectSchema,
+          ...savedAnnotationGeometry,
           oldContents: { type: 'string', maxLength: 100_000 },
           contents: { type: 'string', maxLength: 100_000 },
         },
@@ -246,7 +712,8 @@ export const pdfOperationCatalog = {
       id: 'pdf.drawing.add',
       format: 'pdf',
       family: 'drawing',
-      summary: 'Add one bounded drawing, note, or visual signature annotation.',
+      summary:
+        'Add one bounded drawing, link, note, or visual signature annotation. A link has a rect and exactly one URL or 1-based original destination page.',
       visibility: 'agent',
       inputSchema: drawingSchema,
       outputSchema: idOutputSchema,
@@ -443,7 +910,7 @@ export const pdfOperationCatalog = {
         type: 'object',
         properties: {
           pageIndex: pageIndexSchema,
-          type: { type: 'string', enum: ['highlight', 'underline', 'strikeout'] },
+          type: { type: 'string', enum: ['highlight', 'underline', 'strikeout', 'squiggly'] },
           color: rgbUnitSchema,
           quads: {
             type: 'array',
@@ -649,7 +1116,8 @@ export const pdfOperationCatalog = {
       id: 'pdf.page.insert_blank',
       format: 'pdf',
       family: 'page',
-      summary: 'Insert one blank page after an exact original page, matching its size and rotation.',
+      summary:
+        'Insert one blank page after an exact original page, matching its size and rotation.',
       visibility: 'agent',
       inputSchema: {
         type: 'object',

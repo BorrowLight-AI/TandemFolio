@@ -483,6 +483,12 @@ Candidate `genspark-ai/genoffice@91a9ae18403d4763a5da0053018743962d55ba61`, with
 | `apps/markdown/tests` | `highlight-mark.test.ts`, `markdown-nodes.test.ts`, `operation-registry.test.ts`, `print-html.test.ts`, `ribbon.test.ts` |
 | `apps/mcp-server/src` | `server.ts` |
 | `apps/mcp-server/tests` | `execute-tool.test.ts` |
+| `apps/pdf/src/domain` | `annot-delete.ts`, `bookmarks.ts`, `save-pdf.ts` |
+| `apps/pdf/src/renderer` | `App.tsx`, `OutlinePanel.tsx`, `PdfPage.tsx`, `annotation-catalog.ts`, `annotations.ts`, `edit-state.ts`, `icons.tsx`, `note-threads.ts`, `print.ts`, `search.ts`, `styles.css` |
+| `apps/pdf/src/renderer/i18n` | `strings.ts` |
+| `apps/pdf/src/renderer/operations` | `baseline.ts`, `catalog.ts`, `registry.ts` |
+| `apps/pdf/src/shared` | `annotation-geometry.ts`, `bookmark-edits.ts`, `ipc.ts` |
+| `apps/pdf/tests` | `bookmarks.test.ts`, `markup-comments.test.ts`, `operation-registry.test.ts`, `print.test.ts`, `save-pdf.test.ts`, `search.test.ts` |
 | `apps/slides/src/renderer` | `App.tsx`, `file-actions.ts`, `slide-size.ts`, `styles.css` |
 | `apps/slides/src/renderer/components` | `Ribbon.tsx`, `SlideSizeDialog.tsx`, `ribbon-shared.tsx` |
 | `apps/slides/src/renderer/host` | `browser-presentation.ts`, `browser-slides-api.ts` |
@@ -636,6 +642,12 @@ The Markdown page export follows the behavior of community [#476](https://github
 
 The PDF attachments panel, locale keys, appearance and embedded-file name-tree behavior derive from community commit `6c69b978` in the reviewed candidate `8f3030834e`. The format-owned browser implementation uses `apps/pdf/src/domain/attachments.ts`, `renderer/{AttachmentsPanel.tsx,attachment-catalog.ts,App.tsx,edit-state.ts}`, the existing save writer and the PDF registry. Session-bound chunk hydration, exact file downloads and catalog association cleanup are local adaptations. Upstream copyright and Apache-2.0 notices apply. [Source change](https://github.com/genspark-ai/genoffice/pull/2250) · [Verification](upstream-2026-12-pdf.md#嵌入文件)
 
+## December PDF measurements, numbering and form design
+
+The annotation tool, scale dialog, `renderer/measure.ts` and PDF Line writer adapt the community [measuring tool](https://github.com/genspark-ai/genoffice/commit/65dbea74f8c483d030c458e05fe9a912d68e9c1f). Native appearances, Unicode unit labels and conversion between displayed points and cropped PDF coordinates are in `apps/pdf/src/domain/measure-annotation.ts` and the existing page-geometry helpers. `renderer/{BatesDialog.tsx,bates.ts}`, the Page ribbon and its locales adapt [Bates numbering](https://github.com/genspark-ai/genoffice/commit/8c170596b6c2a5fc92a858dfd6f064c7762d835e) and the [placement correction](https://github.com/genspark-ai/genoffice/commit/951bc399116104c8edaa755806f3893ae3a02262). The local writer applies the visible order, page crop, rotation and user units.
+
+The form-design overlay, native field writer, date input and styles derive from [community form design](https://github.com/genspark-ai/genoffice/commit/1ca5e9adfc1807a158db19741eff825dba9ab757) and [saved-widget editing](https://github.com/genspark-ai/genoffice/commit/ab429d0e4cf533a8457f8721650837c98592baa9). The port modifies `apps/pdf/src/renderer/{App.tsx,FormDesignLayer.tsx,FormLayer.tsx,date-format.ts,form-catalog.ts,form-design.ts,edit-state.ts}`, `src/shared/ipc.ts` (browser data types), `src/domain/{form-design,save-pdf}.ts`, styles, icons and locales. Typed operations, live projection over pending edits, history, exact widget targeting, recovery and in-flight save reconciliation are local integrations. All three areas retain the upstream Apache-2.0 attribution and use the existing PDF renderer, browser text engine and save path. [Migration evidence](upstream-2026-12-pdf.md#交互表单设计)
+
 ## December 8 selective port from the December 3 migration-start snapshot
 
 Reviewed community tree `genspark-ai/genoffice@91a9ae18403d4763a5da0053018743962d55ba61` against the existing `dc4d7e59` fork. The following Apache-2.0 renderer/engine areas were retained and locally modified. Interface wiring, recovery, scoped persistence and regression fixtures use the respective TandemFolio format owners.
@@ -646,6 +658,7 @@ Reviewed community tree `genspark-ai/genoffice@91a9ae18403d4763a5da0053018743962
 | Excel | Sheets renderer `data-table.ts`, `DataTableDialog.tsx`, table design and locale controls | Univer live recalculation and one history step. File-table XML, structural references and table design share the existing save journal |
 | PowerPoint | `packages/pptx-engine/src/dgm-*.ts`, `smartart-layout.ts`, SmartArt ribbon/locales | Selected DiagramML model, geometry and palettes; preserve foreign drawings, isolate shared parts and use presentation Undo. Browser-owned `native-smartart.ts` handles local frames |
 | Markdown | `apps/markdown/src/renderer/editor/{blockId,wikilink}.ts`, `markdown-themes.css`, `shared/markdown-theme.ts`, localized labels | Current-document block identity and fragment lookup, scoped paper palettes and local view preference |
+| PDF | `apps/pdf/src/renderer/form-detect.ts`, arrangement, duplication and field-detection portions of the PDF renderer and its tests | PDF.js page extraction, grouped widget edits and native AcroForm save through the single live session |
 
 Markdown palette reference attributions are included in the source of `apps/markdown/src/shared/markdown-theme.ts` and in NOTICE. No vault, desktop transport, external service or product model pipeline is required by these routes.
 

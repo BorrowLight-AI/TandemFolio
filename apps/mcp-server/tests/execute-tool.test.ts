@@ -2129,12 +2129,30 @@ describe('office_execute', () => {
       ),
     ).toEqual([
       'pdf.annotation.delete_saved',
+      'pdf.attachment.add',
+      'pdf.attachment.export',
+      'pdf.attachment.list',
+      'pdf.attachment.remove',
+      'pdf.attachment.restore',
+      'pdf.bookmark.add',
+      'pdf.bookmark.delete',
+      'pdf.bookmark.rename',
+      'pdf.document.apply_bates',
       'pdf.document.create_blank',
+      'pdf.document.open_print_dialog',
       'pdf.document.save',
       'pdf.document.set_metadata',
       'pdf.drawing.add',
       'pdf.drawing.update',
+      'pdf.form.add_field',
+      'pdf.form.arrange_fields',
+      'pdf.form.detect_fields',
+      'pdf.form.duplicate_fields',
+      'pdf.form.list_widgets',
+      'pdf.form.remove_field',
       'pdf.form.set_value',
+      'pdf.form.set_widget_rects',
+      'pdf.form.update_field',
       'pdf.history.redo',
       'pdf.history.undo',
       'pdf.image.delete',
@@ -2142,6 +2160,8 @@ describe('office_execute', () => {
       'pdf.image.replace',
       'pdf.image.transform',
       'pdf.markup.add',
+      'pdf.measure.add',
+      'pdf.measure.update',
       'pdf.note.update_saved',
       'pdf.page.crop',
       'pdf.page.delete',
@@ -2166,6 +2186,7 @@ describe('office_execute', () => {
       (pdf.structuredContent as { capabilities: { operations: Record<string, unknown> } })
         .capabilities.operations,
     ).not.toHaveProperty('pdf.page.insert_staged')
+    expect(pdf.structuredContent.capabilities.operations).not.toHaveProperty('pdf.attachment.add_staged')
     expect(
       (pdf.structuredContent as { capabilities: { operations: Record<string, unknown> } })
         .capabilities.operations,
@@ -4808,7 +4829,7 @@ describe('office_execute', () => {
         subtype: 'square',
         rect: [40, 220, 180, 242],
       },
-      'Invalid arguments for pdf.annotation.delete_saved: $.subtype must be one of "highlight", "underline", "strikeout", "note".',
+      'Invalid arguments for pdf.annotation.delete_saved: $.subtype must be one of "note", "highlight", "underline", "strikeout", "squiggly", "caret", "polygon".',
     )
   })
 
@@ -7211,6 +7232,92 @@ describe('office_execute', () => {
           output: { opened: 'local.pdf' },
         },
       },
+    })
+  })
+
+  it('stages arbitrary PDF attachment bytes once for the requesting session and replays the acknowledgement', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'tandemfolio-attachment-'))
+    temporaryDirectories.push(directory)
+    const path = join(directory, '证据.bin')
+    const bytes = Buffer.from([0, 255, 3, 14])
+    await writeFile(path, bytes)
+    const client = await connectClient()
+    const created = await client.callTool({
+      name: 'office_create_session',
+      arguments: { format: 'pdf' },
+    })
+    const sessionId = (created.structuredContent as { session: { id: string } }).session.id
+    await client.callTool({ name: 'office_editor_poll', arguments: { sessionId } })
+    const request = {
+      name: 'office_execute',
+      arguments: {
+        sessionId,
+        baseRevision: 0,
+        requestId: 'embed-file-once',
+        operations: [{ id: 'pdf.attachment.add', arguments: { path, description: 'sample' } }],
+      },
+    }
+    const running = client.callTool(request)
+    type Command = {
+      commandId: string
+      operation: string
+      arguments: { blobId: string; size: number; name: string }
+    }
+    let command: Command | undefined
+    await expect
+      .poll(async () => {
+        const result = await client.callTool({ name: 'office_editor_poll', arguments: { sessionId } })
+        command = (result.structuredContent as { commands: Command[] }).commands[0]
+        return command?.operation
+      })
+      .toBe('pdf.attachment.add_staged')
+    expect(command!.arguments).toEqual({
+      blobId: expect.any(String),
+      name: '证据.bin',
+      size: 4,
+      description: 'sample',
+    })
+    const read = {
+      name: 'office_editor_read_file_chunk',
+      arguments: { sessionId, blobId: command!.arguments.blobId, offset: 0, length: 4 },
+    }
+    const other = await client.callTool({
+      name: 'office_create_session',
+      arguments: { format: 'pdf' },
+    })
+    const foreignSessionId = (other.structuredContent as { session: { id: string } }).session.id
+    expect(
+      (
+        await client.callTool({
+          ...read,
+          arguments: { ...read.arguments, sessionId: foreignSessionId },
+        })
+      ).structuredContent,
+    ).toMatchObject({ ok: false })
+    expect((await client.callTool(read)).structuredContent).toMatchObject({
+      ok: true,
+      data: bytes.toString('base64'),
+      eof: true,
+    })
+    await client.callTool({
+      name: 'office_editor_acknowledge',
+      arguments: {
+        sessionId,
+        commandId: command!.commandId,
+        revision: 1,
+        dirty: true,
+        output: { updated: true },
+      },
+    })
+    const first = await running
+    expect(first.structuredContent).toMatchObject({
+      ok: true,
+      result: { revision: 1, operations: [{ id: 'pdf.attachment.add', result: { updated: true } }] },
+    })
+    await rm(path)
+    expect((await client.callTool(request)).structuredContent).toMatchObject({
+      ok: true,
+      result: { revision: 1 },
     })
   })
 

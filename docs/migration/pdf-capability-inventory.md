@@ -1,5 +1,11 @@
 # PDF source-current native capability inventory
 
+## December 3 migration-start review, completed December 8
+
+Arrange or duplicate AcroForm widgets in batches and detect fields from printed text and paths. Page geometry, signed widgets, native undo and file persistence use the mounted form designer. The current catalog contains 49 Agent operations and 4 internal routes. [Per-format migration and boundaries](upstream-2026-12-pdf.md)
+
+## Earlier inventory
+
 - Extraction baseline: `genspark-ai/genoffice@dc4d7e5927864498913b7ba42d0da06cc7cf628e`
 - Reviewed candidate: `genspark-ai/genoffice@f2c3d0879df29622d5a447935d2b4aeac033544d`
 - Scope: browser-safe community PDF renderer, format engine, focused tests, and TandemFolio browser/MCP adapters; `ee/` was not inspected
@@ -36,8 +42,8 @@ and IPC wrappers were not copied.
 
 | Capability group | Retained behavior | Mounted implementation and evidence |
 | --- | --- | --- |
-| Viewing and navigation | Page and thumbnail render cancellation/restart, thumbnail context menus, outline/thumbnails/comments sidebars, single/continuous/two-page modes, fit width/page/custom zoom, internal links, current-page navigation, and per-file scroll/zoom/sidebar restore | `PdfPage.tsx`, `PdfThumb.tsx`, `view-config.ts`, `view-state.ts`; lifecycle and view-state unit tests plus existing real-host width/offscreen scenarios |
-| Search and print | Whole-document search with stable navigation and trailing-space-safe matches; browser print after flushing current edits | `search.ts`, renderer print path, and existing search/print tests; print remains a non-document host effect |
+| Viewing and navigation | Page and thumbnail render cancellation/restart, thumbnail context menus, outline/thumbnails/comments sidebars, single/continuous/two-page modes, fit width/page/custom zoom up to 800% with a 48-million-pixel page bitmap limit, smooth upscaling of scanned pages, internal links, current-page navigation, and per-file scroll/zoom/sidebar restore | `PdfPage.tsx`, `PdfThumb.tsx`, `view-config.ts`, `view-state.ts`; lifecycle and view-state unit tests plus existing real-host width/offscreen scenarios |
+| Search and print | Whole-document literal search with match-case and Unicode whole-word options, stable navigation and trailing-space-safe matches; browser print after flushing current edits | `search.ts`, renderer print path, and existing search/print tests; print remains a non-document host effect |
 | Password-protected PDFs | Password prompt, reveal toggle, retry/error state, and cancellation; a successful encrypted open is deliberately read-only because the browser save engines cannot preserve encryption | `PasswordDialog.tsx` and the `App.tsx` open lifecycle; the host open acknowledgement remains pending across password retries and ends on success or explicit cancellation |
 | Threaded comments | Root comments and replies with author/time metadata, margin collision layout, active-thread navigation, create/reply/edit/delete, exact same-rectangle reply identity, and save/reopen preservation of `/IRT` and `/RT` | `NoteMargin.tsx`, note helpers, `domain/save-pdf.ts`, `domain/annot-delete.ts`; `note-threads`, `note-margin-layout`, and `note-thread-save` tests |
 | Markup, ink, notes, and signatures | Highlight/underline/strike toggle, ink and note placement, move/resize, saved annotation deletion, signature draw/type/image modes, signature-field placement, drag/drop placement, and a bounded deduplicated saved-signature library | Existing annotation/drawing state plus updated layers/dialogs and browser signature store; document mutations share Registry/Undo/save, local signature-library state is a host preference |
@@ -49,19 +55,22 @@ and IPC wrappers were not copied.
 
 ## Registry and producer accounting
 
-The PDF-owned catalog contains 32 descriptors: 29 Agent-visible operations and three internal
+The PDF-owned catalog contains 50 descriptors, including 46 Agent-visible operations and four internal
 staged-byte routes. `pdfRetainedProducerBaseline` has no `missing` entry and every retained document
 mutation resolves to a descriptor and executable handler.
 
 | Family | Operations |
 | --- | --- |
-| Document | `pdf.document.create_blank`, `pdf.document.set_metadata`, `pdf.document.save`; internal `pdf.document.load_staged` |
+| Document | `pdf.document.create_blank`, `pdf.document.set_metadata`, `pdf.document.save`, `pdf.document.open_print_dialog`, `pdf.document.apply_bates`, internal `pdf.document.load_staged` |
+| Embedded files | `pdf.attachment.list`, `pdf.attachment.add`, `pdf.attachment.remove`, `pdf.attachment.restore`, `pdf.attachment.export`, internal `pdf.attachment.add_staged` |
+| Bookmarks | `pdf.bookmark.add`, `pdf.bookmark.rename`, `pdf.bookmark.delete` |
 | History | `pdf.history.undo`, `pdf.history.redo` |
 | Markup and comments | `pdf.markup.add`, `pdf.note.update_saved`, `pdf.annotation.delete_saved`, `pdf.pending.delete` |
 | Drawing and signature placement | `pdf.drawing.add`, `pdf.drawing.update` |
+| Calibrated line measurements | `pdf.measure.add`, `pdf.measure.update` |
 | Text | `pdf.text.insert`, `pdf.text.replace`, `pdf.text.update_inserted` |
 | Images and static forms | `pdf.image.insert`, `pdf.image.transform`, `pdf.image.replace`, `pdf.image.delete`, `pdf.static_form.set` |
-| AcroForm | `pdf.form.set_value` |
+| AcroForm | `pdf.form.list_widgets`, `pdf.form.add_field`, `pdf.form.update_field`, `pdf.form.set_widget_rects`, `pdf.form.remove_field`, `pdf.form.set_value` |
 | Watermark/header/footer | `pdf.stamp.set` |
 | Pages | `pdf.page.insert`, `pdf.page.insert_blank`, `pdf.page.delete`, `pdf.page.replace`, `pdf.page.crop`, `pdf.page.reorder`, `pdf.page.set_size`, `pdf.page.set_rotation`; internal `pdf.page.insert_staged`, `pdf.page.replace_staged` |
 
@@ -88,7 +97,7 @@ mounted PDF content and therefore do not require additional document operations.
 
 ## Verification evidence
 
-The PDF workspace currently passes 35 test files and 332 assertions. Focused additions cover:
+The September PDF review passed 35 test files and 332 assertions. Focused additions cover:
 
 1. native threaded-comment creation, reply identity, edit, delete, and save/reopen metadata;
 2. blank creation, page insertion/replacement/crop/resize, split/merge/N-up transforms, and PDF-lib reopen;
@@ -102,3 +111,21 @@ open/save/reopen, typed content-stream edits, shared Undo, narrow/split/fullscre
 continuation, and offscreen canvas release/resume. Earlier R6 performance/visual evidence is historical;
 `release:gate` writes `ready: true` for the approved 2026-09-07 formal five-format source-current
 capture and returns to `ready: false` when evidence is stale, unapproved, or mismatched.
+
+## December 2026 single-document review update
+
+An existing Highlight, Underline, StrikeOut, or Squiggly annotation with non-blank `/Contents` appears as a comment thread in the mounted PDF editor. Clicking the marked text opens its thread. The editor can reply, edit the comment in place and delete it using the annotation’s actual subtype and quadrilaterals. These operations share native Undo and the mounted save path. Blank markup annotations continue to appear without a comment card. [Upstream markup comments](https://github.com/genspark-ai/genoffice/pull/2896)
+
+`pdf.note.update_saved`, `pdf.drawing.add` with `replyToSaved`, and `pdf.annotation.delete_saved` accept the saved subtype and optional PDF-space `quadPoints` to identify individual multi-line markups. Existing sticky-note requests still default to the Text subtype. `apps/pdf/tests/markup-comments.test.ts` reads real annotations with PDF.js and verifies the edited PDF’s contents, author, geometry, page content stream, reply references and same-rectangle siblings after reopening.
+
+The Outline sidebar can add a root bookmark to a page, rename any item and delete a subtree. The three bookmark commands share the sidebar’s Undo, Redo and save path. A zero-based sibling path addresses nested items. An optional `expectedTitle` guards against editing a stale item. Saving bookmark edits preserves named destinations, external actions, styling and the original page references for reordered pages. Other saves leave the outline dictionaries untouched. [Upstream bookmark editing](https://github.com/genspark-ai/genoffice/pull/2203)
+
+`apps/pdf/tests/bookmarks.test.ts` checks page references, nested edits, named destinations, URI actions and stale-target rejection in saved PDFs. The packaged Chromium scenarios in `tests/visual/pdf-community.spec.ts` exercise a highlighted comment and a bookmark through mixed UI/MCP edits, Undo and save/reopen.
+
+The PDF search bar lets readers combine match case and whole words, including in read-only documents. Whole-word matching checks Unicode letters, combining marks, numbers and underscores across PDF text runs. Counts, current-hit navigation and highlights update in the mounted viewer. Search is a local view action. [Upstream PDF search options](https://github.com/genspark-ai/genoffice/pull/2181)
+
+The December text-markup update also accepts `squiggly` in `pdf.markup.add`. The selection popup, Ribbon and typed operation share the markup journal. Saving writes native `/Squiggly` annotations with curved appearance streams at all four page rotations (upstream #2245).
+
+The Edit ribbon's link tool and `pdf.drawing.add/update` write native external URI or internal page links through the existing drawing history. The Comments sidebar filters the current document's saved and pending notes and markup replies. [December PDF regressions](upstream-2026-12-pdf.md)
+
+The annotation ribbon and drawing operations also support a proofreader caret (point) and a closed polygon (three or more vertices). Reopened marks can be selected for deletion through the existing annotation history.

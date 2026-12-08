@@ -11883,6 +11883,16 @@
             "minimum": 0,
             "type": "integer"
           },
+          "quadPoints": {
+            "items": {
+              "maximum": 10000000,
+              "minimum": -10000000,
+              "type": "number"
+            },
+            "maxItems": 80000,
+            "minItems": 8,
+            "type": "array"
+          },
           "rect": {
             "items": {
               "type": "number"
@@ -11893,10 +11903,13 @@
           },
           "subtype": {
             "enum": [
+              "note",
               "highlight",
               "underline",
               "strikeout",
-              "note"
+              "squiggly",
+              "caret",
+              "polygon"
             ],
             "type": "string"
           }
@@ -11924,7 +11937,626 @@
         "type": "object"
       },
       "risk": "medium",
-      "summary": "Delete one exact saved PDF text-markup annotation.",
+      "summary": "Delete one exact saved text markup, sticky note, caret or polygon.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "attachment",
+      "format": "pdf",
+      "id": "pdf.attachment.add",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "path": {
+            "maxLength": 32768,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "updated": {
+            "enum": [
+              true
+            ],
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "updated"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Attach the bytes of a local file under its basename, with an optional description.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "attachment",
+      "format": "pdf",
+      "id": "pdf.attachment.add_staged",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "blobId": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "data": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "description": {
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 32768,
+            "minLength": 1,
+            "type": "string"
+          },
+          "size": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "blobId",
+          "name",
+          "size",
+          "data"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "updated": {
+            "enum": [
+              true
+            ],
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "updated"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Attach the file hydrated by the session-owned broker.",
+      "undoable": true,
+      "visibility": "internal"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "view"
+      ],
+      "family": "attachment",
+      "format": "pdf",
+      "id": "pdf.attachment.export",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 32768,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "mutates": false,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "fileName": {
+            "type": "string"
+          },
+          "size": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "fileName",
+          "size"
+        ],
+        "type": "object"
+      },
+      "risk": "low",
+      "summary": "Download one embedded file using its original filename.",
+      "undoable": false,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [],
+      "family": "attachment",
+      "format": "pdf",
+      "id": "pdf.attachment.list",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "includeRemoved": {
+            "type": "boolean"
+          },
+          "limit": {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "mutates": false,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "attachments": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "description": {
+                  "type": "string"
+                },
+                "fileName": {
+                  "type": "string"
+                },
+                "name": {
+                  "maxLength": 32768,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "size": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "state": {
+                  "enum": [
+                    "saved",
+                    "added",
+                    "removed"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "fileName",
+                "description",
+                "state"
+              ],
+              "type": "object"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          "editable": {
+            "type": "boolean"
+          },
+          "nextOffset": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "total": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "attachments",
+          "total",
+          "nextOffset",
+          "editable"
+        ],
+        "type": "object"
+      },
+      "risk": "low",
+      "summary": "List embedded files in the mounted PDF and pending edits. Request includeRemoved to see files awaiting removal.",
+      "undoable": false,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "attachment",
+      "format": "pdf",
+      "id": "pdf.attachment.remove",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 32768,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "updated": {
+            "enum": [
+              true
+            ],
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "updated"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Remove one embedded file by its exact catalog name.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "attachment",
+      "format": "pdf",
+      "id": "pdf.attachment.restore",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 32768,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "updated": {
+            "enum": [
+              true
+            ],
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "updated"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Cancel a pending removal of an embedded file.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "bookmark",
+      "format": "pdf",
+      "id": "pdf.bookmark.add",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "pageIndex": {
+            "maximum": 999999,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "title": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "pageIndex"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "updated": {
+            "enum": [
+              true
+            ],
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "updated"
+        ],
+        "type": "object"
+      },
+      "risk": "low",
+      "summary": "Append a root bookmark targeting an original zero-based page.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "bookmark",
+      "format": "pdf",
+      "id": "pdf.bookmark.delete",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "expectedTitle": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "type": "string"
+          },
+          "path": {
+            "items": {
+              "maximum": 999999,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "updated": {
+            "enum": [
+              true
+            ],
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "updated"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Remove one outline item and its descendants at a zero-based sibling path.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "bookmark",
+      "format": "pdf",
+      "id": "pdf.bookmark.rename",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "expectedTitle": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "type": "string"
+          },
+          "path": {
+            "items": {
+              "maximum": 999999,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "type": "array"
+          },
+          "title": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "title"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "updated": {
+            "enum": [
+              true
+            ],
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "updated"
+        ],
+        "type": "object"
+      },
+      "risk": "low",
+      "summary": "Rename an outline item at its zero-based sibling path while retaining its original destination.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "document",
+      "format": "pdf",
+      "id": "pdf.document.apply_bates",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "color": {
+            "items": {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          },
+          "digits": {
+            "maximum": 15,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "firstPage": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "fontSize": {
+            "maximum": 36,
+            "minimum": 6,
+            "type": "number"
+          },
+          "lastPage": {
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "position": {
+            "enum": [
+              "top-left",
+              "top-center",
+              "top-right",
+              "bottom-left",
+              "bottom-center",
+              "bottom-right"
+            ],
+            "type": "string"
+          },
+          "prefix": {
+            "maxLength": 4096,
+            "type": "string"
+          },
+          "start": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Number a one-based visible page range with searchable Bates text in one undo step. Omit the last page to number through the end.",
       "undoable": true,
       "visibility": "agent"
     },
@@ -12040,6 +12672,49 @@
       "summary": "Load staged PDF bytes into the active editor.",
       "undoable": false,
       "visibility": "internal"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "view"
+      ],
+      "family": "document",
+      "format": "pdf",
+      "id": "pdf.document.open_print_dialog",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "range": {
+            "description": "all (default), current or a 1-based range such as 1-3,5",
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "opened": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "opened"
+        ],
+        "type": "object"
+      },
+      "risk": "low",
+      "summary": "Open the mounted print dialog with all pages, the current page or a custom page range selected.",
+      "undoable": false,
+      "visibility": "agent"
     },
     {
       "atomic": true,
@@ -12190,6 +12865,11 @@
             "minimum": 0,
             "type": "number"
           },
+          "destPage": {
+            "maximum": 1000000,
+            "minimum": 1,
+            "type": "integer"
+          },
           "formFieldName": {
             "maxLength": 512,
             "minLength": 1,
@@ -12218,7 +12898,10 @@
               "line",
               "arrow",
               "image",
-              "note"
+              "note",
+              "link",
+              "caret",
+              "polygon"
             ],
             "type": "string"
           },
@@ -12247,6 +12930,16 @@
             "minItems": 1,
             "type": "array"
           },
+          "point": {
+            "items": {
+              "maximum": 10000000,
+              "minimum": -10000000,
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
           "rect": {
             "items": {
               "maximum": 10000000,
@@ -12273,6 +12966,16 @@
                 "minimum": 1,
                 "type": "integer"
               },
+              "quadPoints": {
+                "items": {
+                  "maximum": 10000000,
+                  "minimum": -10000000,
+                  "type": "number"
+                },
+                "maxItems": 80000,
+                "minItems": 8,
+                "type": "array"
+              },
               "rect": {
                 "items": {
                   "maximum": 10000000,
@@ -12282,6 +12985,16 @@
                 "maxItems": 4,
                 "minItems": 4,
                 "type": "array"
+              },
+              "subtype": {
+                "enum": [
+                  "note",
+                  "highlight",
+                  "underline",
+                  "strikeout",
+                  "squiggly"
+                ],
+                "type": "string"
               }
             },
             "required": [
@@ -12299,6 +13012,26 @@
             },
             "maxItems": 2,
             "minItems": 2,
+            "type": "array"
+          },
+          "url": {
+            "maxLength": 8192,
+            "minLength": 1,
+            "type": "string"
+          },
+          "vertices": {
+            "items": {
+              "items": {
+                "maximum": 10000000,
+                "minimum": -10000000,
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "maxItems": 4096,
+            "minItems": 3,
             "type": "array"
           },
           "width": {
@@ -12329,7 +13062,7 @@
         "type": "object"
       },
       "risk": "medium",
-      "summary": "Add one bounded drawing, note, or visual signature annotation.",
+      "summary": "Add one bounded drawing, link, note, or visual signature annotation. A link has a rect and exactly one URL or 1-based original destination page.",
       "undoable": true,
       "visibility": "agent"
     },
@@ -12385,6 +13118,11 @@
                 "minimum": 0,
                 "type": "number"
               },
+              "destPage": {
+                "maximum": 1000000,
+                "minimum": 1,
+                "type": "integer"
+              },
               "formFieldName": {
                 "maxLength": 512,
                 "minLength": 1,
@@ -12413,7 +13151,10 @@
                   "line",
                   "arrow",
                   "image",
-                  "note"
+                  "note",
+                  "link",
+                  "caret",
+                  "polygon"
                 ],
                 "type": "string"
               },
@@ -12442,6 +13183,16 @@
                 "minItems": 1,
                 "type": "array"
               },
+              "point": {
+                "items": {
+                  "maximum": 10000000,
+                  "minimum": -10000000,
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
               "rect": {
                 "items": {
                   "maximum": 10000000,
@@ -12468,6 +13219,16 @@
                     "minimum": 1,
                     "type": "integer"
                   },
+                  "quadPoints": {
+                    "items": {
+                      "maximum": 10000000,
+                      "minimum": -10000000,
+                      "type": "number"
+                    },
+                    "maxItems": 80000,
+                    "minItems": 8,
+                    "type": "array"
+                  },
                   "rect": {
                     "items": {
                       "maximum": 10000000,
@@ -12477,6 +13238,16 @@
                     "maxItems": 4,
                     "minItems": 4,
                     "type": "array"
+                  },
+                  "subtype": {
+                    "enum": [
+                      "note",
+                      "highlight",
+                      "underline",
+                      "strikeout",
+                      "squiggly"
+                    ],
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -12494,6 +13265,26 @@
                 },
                 "maxItems": 2,
                 "minItems": 2,
+                "type": "array"
+              },
+              "url": {
+                "maxLength": 8192,
+                "minLength": 1,
+                "type": "string"
+              },
+              "vertices": {
+                "items": {
+                  "items": {
+                    "maximum": 10000000,
+                    "minimum": -10000000,
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "maxItems": 4096,
+                "minItems": 3,
                 "type": "array"
               },
               "width": {
@@ -12537,6 +13328,486 @@
       },
       "risk": "medium",
       "summary": "Replace one pending drawing with an explicit final drawing state.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "form",
+      "format": "pdf",
+      "id": "pdf.form.add_field",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "checked": {
+            "type": "boolean"
+          },
+          "dateFormat": {
+            "enum": [
+              "yyyy-mm-dd",
+              "mm/dd/yyyy",
+              "dd/mm/yyyy",
+              "yyyy/mm/dd"
+            ],
+            "type": "string"
+          },
+          "exportValue": {
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          },
+          "fontSize": {
+            "maximum": 1000,
+            "minimum": 0,
+            "type": "number"
+          },
+          "kind": {
+            "enum": [
+              "text",
+              "checkbox",
+              "radio",
+              "choice",
+              "signature"
+            ],
+            "type": "string"
+          },
+          "maxLen": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "multiLine": {
+            "type": "boolean"
+          },
+          "name": {
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          },
+          "options": {
+            "items": {
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 10000,
+            "type": "array"
+          },
+          "pageIndex": {
+            "maximum": 999999,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "readOnly": {
+            "type": "boolean"
+          },
+          "rect": {
+            "items": {
+              "maximum": 10000000,
+              "minimum": -10000000,
+              "type": "number"
+            },
+            "maxItems": 4,
+            "minItems": 4,
+            "type": "array"
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "textAlignment": {
+            "enum": [
+              "left",
+              "center",
+              "right"
+            ],
+            "type": "string"
+          },
+          "value": {
+            "maxLength": 1000000,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "rect",
+          "pageIndex"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Create an interactive AcroForm widget on an original zero-based page. Radio widgets share a name and have distinct export values. A text field may carry a date format.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "form",
+      "format": "pdf",
+      "id": "pdf.form.arrange_fields",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "ids": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "minItems": 1,
+            "type": "array"
+          },
+          "mode": {
+            "enum": [
+              "left",
+              "centerH",
+              "right",
+              "top",
+              "centerV",
+              "bottom",
+              "distributeH",
+              "distributeV",
+              "sameWidth",
+              "sameHeight",
+              "sameSize"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "ids",
+          "mode"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Align, distribute or match the size of widgets per displayed page. The first selected widget on each page supplies the reference size.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "form",
+      "format": "pdf",
+      "id": "pdf.form.detect_fields",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "pageIndex": {
+            "maximum": 999999,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "ids": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "type": "array"
+          }
+        },
+        "required": [
+          "ids"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Detect printed blanks, boxes and labels on a page or throughout the PDF. Add at most 300 new widgets in one edit.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "form",
+      "format": "pdf",
+      "id": "pdf.form.duplicate_fields",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "ids": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "ids"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "ids": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "type": "array"
+          }
+        },
+        "required": [
+          "ids"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Duplicate selected widgets once, retaining radio groups and assigning unique field names.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [],
+      "family": "form",
+      "format": "pdf",
+      "id": "pdf.form.list_widgets",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pageIndex": {
+            "maximum": 999999,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "mutates": false,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "nextOffset": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "total": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "widgets": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "dateFormat": {
+                  "type": "string"
+                },
+                "existing": {
+                  "type": "boolean"
+                },
+                "exportValue": {
+                  "type": "string"
+                },
+                "id": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "text",
+                    "checkbox",
+                    "radio",
+                    "choice",
+                    "signature"
+                  ],
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "options": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "pageIndex": {
+                  "maximum": 999999,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "readOnly": {
+                  "type": "boolean"
+                },
+                "rect": {
+                  "items": {
+                    "maximum": 10000000,
+                    "minimum": -10000000,
+                    "type": "number"
+                  },
+                  "maxItems": 4,
+                  "minItems": 4,
+                  "type": "array"
+                },
+                "required": {
+                  "type": "boolean"
+                },
+                "signed": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "kind",
+                "pageIndex",
+                "rect",
+                "required",
+                "readOnly",
+                "existing"
+              ],
+              "type": "object"
+            },
+            "maxItems": 100,
+            "type": "array"
+          }
+        },
+        "required": [
+          "total",
+          "nextOffset",
+          "widgets"
+        ],
+        "type": "object"
+      },
+      "risk": "low",
+      "summary": "Page through saved and pending form widgets. Use the returned identifiers for design edits and field names for filling.",
+      "undoable": false,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "form",
+      "format": "pdf",
+      "id": "pdf.form.remove_field",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "updated": {
+            "enum": [
+              true
+            ],
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "updated"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Remove an individual pending or saved widget by its mounted identifier.",
       "undoable": true,
       "visibility": "agent"
     },
@@ -12600,6 +13871,203 @@
       },
       "risk": "medium",
       "summary": "Set one named AcroForm field to an explicit final value.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "form",
+      "format": "pdf",
+      "id": "pdf.form.set_widget_rects",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "widgets": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "rect": {
+                  "items": {
+                    "maximum": 10000000,
+                    "minimum": -10000000,
+                    "type": "number"
+                  },
+                  "maxItems": 4,
+                  "minItems": 4,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "id",
+                "rect"
+              ],
+              "type": "object"
+            },
+            "maxItems": 1000,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "widgets"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "updated": {
+            "enum": [
+              true
+            ],
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "updated"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Move or resize one or more widgets together as one undoable edit.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "form",
+      "format": "pdf",
+      "id": "pdf.form.update_field",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "changes": {
+            "additionalProperties": false,
+            "properties": {
+              "checked": {
+                "type": "boolean"
+              },
+              "dateFormat": {
+                "enum": [
+                  "yyyy-mm-dd",
+                  "mm/dd/yyyy",
+                  "dd/mm/yyyy",
+                  "yyyy/mm/dd"
+                ],
+                "type": "string"
+              },
+              "exportValue": {
+                "maxLength": 512,
+                "minLength": 1,
+                "type": "string"
+              },
+              "fontSize": {
+                "maximum": 1000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "maxLen": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "multiLine": {
+                "type": "boolean"
+              },
+              "name": {
+                "maxLength": 512,
+                "minLength": 1,
+                "type": "string"
+              },
+              "options": {
+                "items": {
+                  "maxLength": 4096,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 10000,
+                "type": "array"
+              },
+              "readOnly": {
+                "type": "boolean"
+              },
+              "rect": {
+                "items": {
+                  "maximum": 10000000,
+                  "minimum": -10000000,
+                  "type": "number"
+                },
+                "maxItems": 4,
+                "minItems": 4,
+                "type": "array"
+              },
+              "required": {
+                "type": "boolean"
+              },
+              "textAlignment": {
+                "enum": [
+                  "left",
+                  "center",
+                  "right"
+                ],
+                "type": "string"
+              },
+              "value": {
+                "maxLength": 1000000,
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "id": {
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "changes"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "updated": {
+            "enum": [
+              true
+            ],
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "updated"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Edit the properties of a pending widget, or change the rectangle, required flag or read-only flag of a saved widget.",
       "undoable": true,
       "visibility": "agent"
     },
@@ -13045,7 +14513,8 @@
             "enum": [
               "highlight",
               "underline",
-              "strikeout"
+              "strikeout",
+              "squiggly"
             ],
             "type": "string"
           }
@@ -13087,6 +14556,224 @@
       "effects": [
         "document"
       ],
+      "family": "measure",
+      "format": "pdf",
+      "id": "pdf.measure.add",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "calibration": {
+            "additionalProperties": false,
+            "properties": {
+              "length": {
+                "minimum": 5e-324,
+                "type": "number"
+              },
+              "unit": {
+                "maxLength": 12,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "length",
+              "unit"
+            ],
+            "type": "object"
+          },
+          "color": {
+            "items": {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          },
+          "from": {
+            "items": {
+              "maximum": 10000000,
+              "minimum": -10000000,
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "pageIndex": {
+            "maximum": 999999,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "to": {
+            "items": {
+              "maximum": 10000000,
+              "minimum": -10000000,
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "width": {
+            "maximum": 100,
+            "minimum": 0.1,
+            "type": "number"
+          }
+        },
+        "required": [
+          "pageIndex",
+          "from",
+          "to"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "type": "object"
+      },
+      "risk": "low",
+      "summary": "Add a native measured line in PDF user space. A reference length and unit calibrate this document session.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "measure",
+      "format": "pdf",
+      "id": "pdf.measure.update",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "calibration": {
+            "additionalProperties": false,
+            "properties": {
+              "length": {
+                "minimum": 5e-324,
+                "type": "number"
+              },
+              "unit": {
+                "maxLength": 12,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "length",
+              "unit"
+            ],
+            "type": "object"
+          },
+          "color": {
+            "items": {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          },
+          "from": {
+            "items": {
+              "maximum": 10000000,
+              "minimum": -10000000,
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "pageIndex": {
+            "maximum": 999999,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "to": {
+            "items": {
+              "maximum": 10000000,
+              "minimum": -10000000,
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "width": {
+            "maximum": 100,
+            "minimum": 0.1,
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "pageIndex",
+          "from",
+          "to"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "type": "object"
+      },
+      "risk": "low",
+      "summary": "Move or resize a pending measured line by ID, retaining its scale unless a new calibration is supplied.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
       "family": "annotation",
       "format": "pdf",
       "id": "pdf.note.update_saved",
@@ -13110,6 +14797,16 @@
             "minimum": 0,
             "type": "integer"
           },
+          "quadPoints": {
+            "items": {
+              "maximum": 10000000,
+              "minimum": -10000000,
+              "type": "number"
+            },
+            "maxItems": 80000,
+            "minItems": 8,
+            "type": "array"
+          },
           "rect": {
             "items": {
               "maximum": 10000000,
@@ -13119,6 +14816,16 @@
             "maxItems": 4,
             "minItems": 4,
             "type": "array"
+          },
+          "subtype": {
+            "enum": [
+              "note",
+              "highlight",
+              "underline",
+              "strikeout",
+              "squiggly"
+            ],
+            "type": "string"
           }
         },
         "required": [

@@ -1,3 +1,5 @@
+/* Modified by TandemFolio contributors for single-document PDF editing. */
+import { isSignatureData } from '../../shared/ipc'
 import type {
   ExportImagesRequest,
   ExtractPagesResult,
@@ -49,7 +51,20 @@ const DOCUMENT_HISTORY_LIMIT = 32
 function loadSignatures(): SavedSignature[] {
   try {
     const parsed: unknown = JSON.parse(readSafeStorageItem(SIGNATURE_LIBRARY_KEY) ?? '[]')
-    return Array.isArray(parsed) ? (parsed as SavedSignature[]).slice(0, SIGNATURE_LIBRARY_LIMIT) : []
+    if (!Array.isArray(parsed)) return []
+    const valid: SavedSignature[] = []
+    for (const entry of parsed) {
+      if (!entry || typeof entry.id !== 'string' || !entry.id || !isSignatureData(entry.data))
+        continue
+      if (valid.some(({ id }) => id === entry.id)) continue
+      valid.push({
+        id: entry.id,
+        createdAt: Number.isFinite(entry.createdAt) ? entry.createdAt : 0,
+        data: entry.data,
+      })
+      if (valid.length === SIGNATURE_LIBRARY_LIMIT) break
+    }
+    return valid
   } catch {
     return []
   }
@@ -548,13 +563,14 @@ export function createBrowserPdfHost(options: BrowserPdfHostOptions = {}): Brows
       }
     },
     exportImages: async (request: ExportImagesRequest) => {
+      const format = request.format ?? 'png'
       for (let index = 0; index < request.images.length; index += 1) {
         const binary = atob(request.images[index] ?? '')
         const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0))
-        const url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }))
+        const url = URL.createObjectURL(new Blob([bytes], { type: format === 'jpg' ? 'image/jpeg' : 'image/png' }))
         const anchor = document.createElement('a')
         anchor.href = url
-        anchor.download = `${request.baseName}-${request.pageNumbers[index] ?? index + 1}.png`
+        anchor.download = `${request.baseName}-${request.pageNumbers[index] ?? index + 1}.${format}`
         anchor.click()
         URL.revokeObjectURL(url)
       }
@@ -562,6 +578,7 @@ export function createBrowserPdfHost(options: BrowserPdfHostOptions = {}): Brows
     },
     listSavedSignatures: async () => loadSignatures(),
     addSavedSignature: async (data) => {
+      if (!isSignatureData(data)) throw new TypeError('Invalid signature data')
       const key = signatureKey(data)
       const retained = loadSignatures().filter((entry) => signatureKey(entry.data) !== key)
       return saveSignatures([

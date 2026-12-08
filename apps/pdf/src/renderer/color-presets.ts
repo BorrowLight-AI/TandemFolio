@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 /** The one preset palette shared by every color picker in the PDF app
     (text insert, text edit, draw color): 12 quick picks in a 6-column grid,
     same layout as the highlight presets — anything else comes from the
@@ -26,7 +27,13 @@ export const hexTo255 = (hex: string): [number, number, number] => [
 ]
 
 export const rgb255ToHex = (c: readonly [number, number, number]): string =>
-  `#${c.map((v) => v.toString(16).padStart(2, '0')).join('')}`
+  `#${c
+    .map((v) =>
+      Math.max(0, Math.min(255, Math.round(v)))
+        .toString(16)
+        .padStart(2, '0'),
+    )
+    .join('')}`
 
 /** 0-255 RGB → [hue 0-360, saturation 0-1, value 0-1] */
 export const rgbToHsv = (r: number, g: number, b: number): [number, number, number] => {

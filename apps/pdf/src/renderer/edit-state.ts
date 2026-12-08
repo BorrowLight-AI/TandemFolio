@@ -1,17 +1,14 @@
+// Modified by TandemFolio contributors for comments attached to saved PDF text markups.
 import type { LocalMarkup } from './annotations'
+import type {FormFieldInput, FormWidgetEditInput} from '../shared/ipc'
 import type { LocalDrawing } from './DrawLayer'
 import type { LocalImageEdit } from './ImageEditLayer'
 import type { SavedNoteAnnot } from './note-threads'
 import type { HeaderFooterConfig, WatermarkConfig } from './stamps'
 import type { LocalTextEdit, LocalTextInsert } from './text-edit-preview'
-import type { FormValueInput, MarkupType, MetadataInput, PageImageRef } from '../shared/ipc'
+import type { BookmarkEdit, FormValueInput, SavedMarkupType, MetadataInput, PageImageRef, PdfAttachmentEdit } from '../shared/ipc'
 
-/** pdf.js AnnotationType codes for the markup subtypes we can delete */
-export const MARKUP_TYPE_BY_ANNOT: Record<number, MarkupType> = {
-  9: 'highlight',
-  10: 'underline',
-  12: 'strikeout',
-}
+export { PDFJS_MARKUP_TYPE_BY_ANNOT as MARKUP_TYPE_BY_ANNOT } from './note-threads'
 
 export const rectsNear = (a: readonly number[], b: readonly number[], tolerance = 2): boolean =>
   a.length === 4 &&
@@ -30,7 +27,8 @@ export interface SavedMarkupAnnot {
   pageIndex: number
   /** PDF object number (pdf.js id "123R" → 123) */
   objNum: number
-  type: MarkupType
+  type: SavedMarkupType | 'caret' | 'polygon'
+  contents?: string
   quads: number[][]
   rect: [number, number, number, number]
 }
@@ -50,6 +48,9 @@ export interface LocalNoteEdit {
 }
 
 export interface EditSnapshot {
+  formDesign: FormDesignState
+  attachmentEdits: PdfAttachmentEdit[]
+  bookmarkEdits: BookmarkEdit[]
   markups: LocalMarkup[]
   annotDeletes: LocalAnnotDelete[]
   noteEdits: LocalNoteEdit[]
@@ -69,6 +70,9 @@ export interface EditSnapshot {
     subtracts exactly this instead of wiping all edit state, so anything the user did
     while the write was in flight stays pending on the reloaded document. */
 export interface SavedSnapshot {
+  formDesign: FormDesignState
+  attachmentEdits: Set<PdfAttachmentEdit>
+  bookmarkEdits: BookmarkEdit[]
   markupIds: Set<string>
   annotDeleteIds: Set<string>
   noteEditIds: Set<string>
@@ -86,6 +90,16 @@ export interface SavedSnapshot {
   metadata: MetadataInput | null
   /** Old original page index → its index in the saved file (saved deletions/reorder applied) */
   pageMap: Map<number, number>
+}
+
+export interface LocalFormField {
+  id: string
+  input: FormFieldInput
+}
+
+export interface FormDesignState {
+  fields: LocalFormField[]
+  widgets: FormWidgetEditInput[]
 }
 
 /** Selected annotation with the anchor of its floating delete popup; a stamp click selects the whole watermark/header-footer set */
