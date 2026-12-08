@@ -73,7 +73,8 @@ import type {
   ReflectionEffect,
 } from './types'
 import { patchTableStyleXml, ensureTableStyleXml, type TableStyleEdit } from './table-edit'
-import { buildChartSpaceXml, type NewChartKind, type NewChartOptions } from './chart-insert'
+import { chartFormulaSlots, copyChartSeriesData, patchChartCaches, setChartFormulaSlots } from './chart-data-xml'
+import { buildChartSpaceXml, writeChartWorkbook, type NewChartKind, type NewChartOptions } from './chart-insert'
 import { parseLayoutPlaceholders, placeholderSpXml, prepareInsertSlideWithLayout } from './layout'
 import {
   chooseLayout,
@@ -2607,6 +2608,52 @@ export function ensureTableStylePart(
  * new data/type/colors, and write it back to the archive. structureDirty=true
  * triggers a reparse.
  */
+function chartSourceOrder<T>(chart: ChartElement['chart'], values: T[]): T[] {
+  if (!chart.sourcePointOrder) return values
+  const result = new Array<T>(values.length)
+  values.forEach((value, i) => {
+    result[chart.sourcePointOrder![i] ?? i] = value
+  })
+  return result
+}
+
+function chartDataCategories(chart: ChartElement['chart']): string[] {
+  return chart.kind === 'scatter' && chart.series[0]?.xValues
+    ? chart.series[0].xValues.map((x) => (x == null ? '' : String(x)))
+    : chartSourceOrder(chart, chart.categories)
+}
+
+function sameDataValues<T>(left: T[], right: T[]): boolean {
+  return left.length === right.length && left.every((value, index) => value === right[index])
+}
+
+function editedNumericCategories(
+  source: NonNullable<ChartElement['chart']['numericCategories']>,
+  previous: string[],
+  next: string[],
+) {
+  const values = next.map((label, i) => {
+    if (i < source.values.length && label === previous[i]) return source.values[i]!
+    const text = label.trim()
+    if (!text) return null
+    if (Number.isFinite(Number(text))) return Number(text)
+    if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+      if (!source.date1904 && text === '1900-02-29') return 60
+      const ms = Date.parse(text + 'T00:00:00Z')
+      if (Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === text) {
+        const epoch = source.date1904
+          ? Date.UTC(1904, 0, 1)
+          : text < '1900-03-01'
+            ? Date.UTC(1899, 11, 31)
+            : Date.UTC(1899, 11, 30)
+        return (ms - epoch) / 86400000
+      }
+    }
+    throw new Error('A numeric chart category requires a number or a date in YYYY-MM-DD form.')
+  })
+  return { ...source, values }
+}
+
 export function editChartElement(
   opened: OpenedPptx,
   slideIndex: number,
@@ -2616,7 +2663,7 @@ export function editChartElement(
     /** Bar direction for an explicit type change ('bar' = horizontal) */
     barDir?: 'col' | 'bar'
     categories?: string[]
-    series?: Array<{ name: string; values: number[] }>
+    series?: NewChartOptions['series']
     title?: string
     colorScheme?: string[]
     legendPos?: 'b' | 't' | 'r' | 'l' | 'none'
@@ -2633,13 +2680,19 @@ export function editChartElement(
     /** Per-point fill overrides, seriesIdx → pointIdx → color; null clears back to the series color */
     pointColors?: Record<number, Record<number, string | null>>
   },
+  allowImportedSimplification = false,
 ): boolean {
   const slide = opened.deck.slides[slideIndex]
   if (!slide) return false
   const el = slide.elements.find((e) => e.id === elementId)
   if (!el || el.type !== 'chart') return false
   const chartEl = el as ChartElement
-  if (chartEl.descr !== 'aislides-chart') return false // only charts created by this app are editable
+  const imported = chartEl.descr !== 'aislides-chart'
+  if (
+    imported &&
+    (!allowImportedSimplification || !/<p:cNvPr\b[^>]*\/?>/.test(el.anchor.originalXml))
+  )
+    return false
 
   // Find the chart part path (looked up from the slide rels)
   const { archive } = opened
@@ -2692,16 +2745,16 @@ export function editChartElement(
     (patch.kind == null && existing.kind === 'bar' && existing.barDir === 'bar' && !isCombo
       ? ('bar' as const)
       : undefined)
-  let categories = patch.categories ?? existing.categories
-  let series =
-    patch.series ??
-    existing.series.map((s) => ({
-      name: s.name ?? '',
-      values: s.values.map((v) => v ?? 0),
-    }))
+  const previousCategories = chartDataCategories(existing)
+  let categories = patch.categories ?? previousCategories
+  const previousSeries = existing.series.map((s) => ({
+    name: s.name ?? '',
+    values: chartSourceOrder(existing, s.values),
+  }))
+  let series = patch.series ?? previousSeries
   // Per-point colors survive every rebuild (parsed <c:dPt> back-fill), with patch overrides on top
   let pointColors: Array<Array<string | undefined> | undefined> = existing.series.map((s) =>
-    s.pointColors ? [...s.pointColors] : undefined,
+    s.pointColors ? chartSourceOrder(existing, s.pointColors).slice() : undefined,
   )
   if (patch.pointColors) {
     for (const [si, pts] of Object.entries(patch.pointColors)) {
@@ -2717,7 +2770,7 @@ export function editChartElement(
         ? pointColors.map((row) => row?.[ci])
         : undefined,
     )
-    series = cats.map((cat, ci) => ({ name: cat, values: series.map((s) => s.values[ci] ?? 0) }))
+    series = cats.map((cat, ci) => ({ name: cat, values: series.map((s) => s.values[ci] ?? null) }))
     pointColors = transposed
   }
   const title = patch.title ?? existing.title
@@ -2745,6 +2798,10 @@ export function editChartElement(
     kind,
     ...(title !== undefined ? { title } : {}),
     categories,
+    numericCategories:
+      existing.numericCategories && kind !== 'scatter' && !patch.switchRowCol
+        ? editedNumericCategories(existing.numericCategories, previousCategories, categories)
+        : undefined,
     series,
     offset: { x: 0, y: 0, cx: 0, cy: 0 },
     legendPos,
@@ -2758,7 +2815,76 @@ export function editChartElement(
     ...(colorScheme ? { colorScheme } : {}),
     ...(holeSizePct != null ? { holeSizePct } : {}),
   }
-  const newXml = buildChartSpaceXml(opts)
+  const editData =
+    (kind === 'scatter') !== (existing.kind === 'scatter') ||
+    !sameDataValues(previousCategories, categories) ||
+    series.length !== existing.series.length ||
+    series.some(
+      (s, i) =>
+        s.name !== (existing.series[i]!.name ?? '') ||
+        !sameDataValues(s.values, previousSeries[i]!.values),
+    )
+  const oldXml = archive.readText(chartPath) ?? ''
+  const previousOptions = {
+    ...opts,
+    kind: derivedKind,
+    categories: previousCategories,
+    numericCategories: existing.numericCategories,
+    series: previousSeries,
+  }
+  const previousTemplate = editData ? buildChartSpaceXml(previousOptions) : ''
+  const nextTemplate = editData ? buildChartSpaceXml(opts) : ''
+  const nextSlots = chartFormulaSlots(nextTemplate)
+  const dataOnly = Object.keys(patch).every((key) => key === 'categories' || key === 'series')
+  const nativeChart =
+    editData && series.length === previousSeries.length && kind === derivedKind
+      ? patchChartCaches(oldXml, previousTemplate, nextTemplate)
+      : undefined
+  const workbookRId = writeChartWorkbook(opened, chartPath, opts, {
+    editData,
+    data: {
+      categories: previousCategories,
+      series: previousSeries,
+      xValues:
+        existing.kind === 'scatter'
+          ? previousCategories.map(Number)
+          : existing.numericCategories?.values,
+    },
+    expectedFormulas: chartFormulaSlots(previousTemplate),
+    nextFormulas: nextSlots,
+    canKeepLiterals: nativeChart !== undefined,
+  })
+  let newXml = buildChartSpaceXml(opts, workbookRId.id)
+  if (workbookRId.formulas) {
+    if (nativeChart !== undefined && !dataOnly) newXml = copyChartSeriesData(newXml, nativeChart)
+    if (nativeChart !== undefined && dataOnly) {
+      newXml = nativeChart.replace(
+        /(<c:externalData\b[^>]*\br:id\s*=\s*)(["'])(.*?)\2/,
+        (_, head: string, quote: string) => head + quote + workbookRId.id + quote,
+      )
+    }
+    newXml = setChartFormulaSlots(newXml, workbookRId.formulas)
+  }
+  if (workbookRId.preserveData) {
+    const root = /<c:chartSpace\b[^>]*>/
+    const previousRoot = root.exec(oldXml)?.[0]
+    if (previousRoot) {
+      newXml = newXml.replace(root, (generated) => {
+        const required = [...generated.matchAll(/\s(xmlns:[\w.-]+)=(["']).*?\2/g)]
+          .filter((attr) => !new RegExp(`\\s${attr[1]}\\s*=`).test(previousRoot))
+          .map(([declaration]) => declaration)
+          .join('')
+        return previousRoot.slice(0, -1) + required + '>'
+      })
+    }
+    const externalData = /<c:externalData\b[^>]*?(?:\/>|>[\s\S]*?<\/c:externalData>)/g
+    const previousLink = oldXml.match(externalData)?.[0]
+    if (previousLink && /\br:id\s*=\s*(["'])(.*?)\1/.exec(previousLink)?.[2] === workbookRId.id) {
+      newXml = newXml.replace(externalData, () => previousLink)
+    }
+    newXml = copyChartSeriesData(newXml, oldXml)
+  }
+  if (imported) markChartEditable(slide, elementId)
   archive.entries.set(chartPath, Buffer.from(newXml, 'utf8'))
   slide.structureDirty = true
   return true
@@ -2801,7 +2927,7 @@ export function getChartElementData(
   kind: string
   title: string
   categories: string[]
-  series: Array<{ name: string; values: number[] }>
+  series: NewChartOptions['series']
   seriesColors: Array<string | undefined>
   pointColors: Array<Array<string | undefined> | undefined>
 } | null {
@@ -2811,13 +2937,15 @@ export function getChartElementData(
   return {
     kind: chartEl.chart.kind,
     title: chartEl.chart.title ?? '',
-    categories: chartEl.chart.categories,
+    categories: chartDataCategories(chartEl.chart),
     series: chartEl.chart.series.map((s) => ({
       name: s.name ?? '',
-      values: s.values.map((v) => v ?? 0),
+      values: chartSourceOrder(chartEl.chart, s.values).slice(),
     })),
     seriesColors: chartEl.chart.series.map((s) => s.color),
-    pointColors: chartEl.chart.series.map((s) => (s.pointColors ? [...s.pointColors] : undefined)),
+    pointColors: chartEl.chart.series.map((s) =>
+      s.pointColors ? chartSourceOrder(chartEl.chart, s.pointColors).slice() : undefined,
+    ),
   }
 }
 

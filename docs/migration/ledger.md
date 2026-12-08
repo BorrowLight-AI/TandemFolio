@@ -495,9 +495,13 @@ Workbook proofing uses the mounted Sheets text and native history for single cor
 
 The mounted Sheets calculation engine registers the six basic Excel 365 grouping, regular expression and percentage functions. The existing formula edit, history and save operations handle both newly entered and reopened formulas. [Supported arguments and downloaded workbooks](upstream-2026-12-xlsx.md#分组聚合正则与占比公式)
 
+The Slides chart data grid and typed chart operations edit numeric or blank points in embedded Excel workbooks. Native source ranges may use multiple worksheets, non-adjacent horizontal and vertical areas, and static defined names. Native history restores both the chart and the embedded cells. [Coverage and package round trips](upstream-2026-12-pptx.md#多区域及命名图表数据)
+
 Slides retains canvas editing for translation, vertices, cubic controls and insertion on native motion paths. `pptx.animation.list` reads a bounded page and `pptx.animation.set_motion_path` shares the canvas commit, native history and presentation bytes. The full-sequence operation remains available. [Motion path evidence](upstream-2026-12-pptx.md#运动路径手柄)
 
 Slides writes native GLB 2.0 objects with related model and preview parts. The canvas handle, 3D Model ribbon and typed get/set rotation operations use the mounted presentation. Returning to an older view restores its stored image and object selection. The engine upgrades an older embedded GLB on its first turn and retains untouched copies. [Supported models and save evidence](upstream-2026-12-pptx.md#原生-3d-模型与视图)
+
+Slides resolves native Excel table columns and local OFFSET, INDEX and INDIRECT chart sources for Edit Data and `pptx.chart.update`. The staged write checks the final target addresses before it enters presentation history. Table definitions and pre-existing chart formulas survive an edit. [Supported references and round trip](upstream-2026-12-pptx.md#内嵌表格与动态图表引用)
 
 Slides inserts and updates native Office Math in a text box, at a text caret, in a table cell or in a direct grouped text member. `pptx.equation.list`, `pptx.equation.insert` and `pptx.equation.update` use the same presentation and undo stack as the Insert ribbon. A PowerPoint-authored fixture exercises compatibility fallback refresh and exact undo to the imported slide. [Scope and verification](upstream-2026-12-pptx.md#原生数学公式)
 

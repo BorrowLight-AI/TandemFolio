@@ -1,17 +1,31 @@
 /**
+ * Modified by TandemFolio contributors for browser-hosted chart workbooks.
  * Chart insertion — writes the chart part (ppt/charts/chartN.xml) + Content_Types
  * Override + slide rels + graphicFrame fragment, going through appendRawElements to
  * reuse the existing chart parsing/rendering.
  *
- * The chartSpace template mirrors docx-engine's buildChartPartXml (data goes through
- * strCache/numCache caches, no embedded workbook attached; PowerPoint renders it
- * fine, but "Edit Data" is unavailable).
+ * The chartSpace template mirrors docx-engine's buildChartPartXml: the data goes through
+ * strCache/numCache caches, and the embedded workbook (chart-workbook.ts) holds the same
+ * data for PowerPoint's "Edit Data".
  */
 import type { EmuRect, Slide } from './types'
-import { escapeXmlAttr, escapeXmlText, creationIdXml } from './xml-utils'
-import { relsPathFor } from './zip'
+import { escapeXmlAttr, escapeXmlText, creationIdXml, maxRelationshipIdNumber, hasContentTypeOverride } from './xml-utils'
+import { relsPathFor, resolveTarget } from './zip'
 import { appendRawElements, type OpenedPptx } from './index'
 import { nextCNvPrId } from './insert'
+import { chartFormulaSlots, chartLiteralSlots } from './chart-data-xml'
+import type { ChartModel } from './chart'
+import {
+  CHART_WORKBOOK_REL_TYPE,
+  XLSX_CONTENT_TYPE,
+  chartWorkbookXlsx,
+  patchChartWorkbook,
+  type ChartWorkbookData,
+  colLetter,
+} from './chart-workbook'
+import { ensureDefaultContentType } from './media-insert'
+import { appendRelationship } from './notes'
+import { hasOtherRelationshipTo, removeRelationshipAndCollectOwnedTarget } from './resource-cleanup'
 
 export type NewChartKind =
   | 'bar'
@@ -49,7 +63,8 @@ export interface NewChartOptions extends ChartStyleOptions {
   kind: NewChartKind
   title?: string
   categories: string[]
-  series: Array<{ name: string; values: number[] }>
+  numericCategories?: ChartModel['numericCategories']
+  series: Array<{ name: string; values: (number | null)[] }>
   offset: EmuRect
   /** Bar direction (bar = horizontal bar chart; no insert entry point, used to preserve the direction when rebuilding an externally created chart during edits) */
   barDir?: 'col' | 'bar'
@@ -67,8 +82,6 @@ const C_NS = 'http://schemas.openxmlformats.org/drawingml/2006/chart'
 const A_NS = 'http://schemas.openxmlformats.org/drawingml/2006/main'
 const R_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 
-const colLetter = (i: number) => String.fromCharCode(66 + i) // B, C, D…
-
 function strCacheXml(values: string[], f: string): string {
   return (
     `<c:strRef><c:f>${escapeXmlText(f)}</c:f><c:strCache><c:ptCount val="${values.length}"/>` +
@@ -79,9 +92,13 @@ function strCacheXml(values: string[], f: string): string {
   )
 }
 
-function numCacheXml(values: (number | null | undefined)[], f: string): string {
+function numCacheXml(
+  values: (number | null | undefined)[],
+  f: string,
+  formatCode = 'General',
+): string {
   return (
-    `<c:numRef><c:f>${escapeXmlText(f)}</c:f><c:numCache><c:formatCode>General</c:formatCode>` +
+    `<c:numRef><c:f>${escapeXmlText(f)}</c:f><c:numCache><c:formatCode>${escapeXmlText(formatCode)}</c:formatCode>` +
     `<c:ptCount val="${values.length}"/>` +
     values
       .map((v, i) =>
@@ -107,8 +124,19 @@ function axTitleXml(text: string, vertical: boolean): string {
   )
 }
 
-/** Full c:chartSpace part XML. */
-export function buildChartSpaceXml(opts: NewChartOptions): string {
+function scatterXValues(categories: string[]): number[] {
+  return categories.map((c, i) => {
+    const v = Number(c)
+    return c.trim() !== '' && Number.isFinite(v) ? v : i + 1
+  })
+}
+
+/**
+ * Full c:chartSpace part XML. `externalDataRId` names the chart's relationship to its
+ * embedded workbook, which PowerPoint opens for "Edit Data".
+ */
+
+export function buildChartSpaceXml(opts: NewChartOptions, externalDataRId?: string): string {
   const rows = opts.categories.length
   const dLbls = opts.dataLabels ? DLBLS_XML : ''
   const grid = opts.gridlines ? '<c:majorGridlines/>' : ''
@@ -119,9 +147,14 @@ export function buildChartSpaceXml(opts: NewChartOptions): string {
   // Empty names stay empty: no <c:tx> for an unnamed series, no <c:cat> when every category name is empty
   const txXml = (name: string, i: number) =>
     name === '' ? '' : `<c:tx>${strCacheXml([name], `Sheet1!$${colLetter(i)}$1`)}</c:tx>`
-  const catXml = opts.categories.some((c) => c !== '')
-    ? `<c:cat>${strCacheXml(opts.categories, `Sheet1!$A$2:$A$${rows + 1}`)}</c:cat>`
-    : ''
+  const catRange = `Sheet1!$A$2:$A$${rows + 1}`
+  const catXml = opts.numericCategories
+    ? '<c:cat>' +
+      numCacheXml(opts.numericCategories.values, catRange, opts.numericCategories.formatCode) +
+      '</c:cat>'
+    : opts.categories.some((c) => c !== '')
+      ? `<c:cat>${strCacheXml(opts.categories, catRange)}</c:cat>`
+      : ''
   // Per-point <c:dPt> fills (schema position: after tx/spPr, before dLbls/cat/val)
   const dPtXml = (i: number): string => {
     const colors = opts.pointColors?.[i]
@@ -137,7 +170,7 @@ export function buildChartSpaceXml(opts: NewChartOptions): string {
     return out
   }
   // Single-series fragment (idx/order use global ordinals so colors stay in order when a combo chart splits into two plots)
-  const serXml = (ser: { name: string; values: number[] }, i: number): string => {
+  const serXml = (ser: NewChartOptions['series'][number], i: number): string => {
     const col = colLetter(i)
     return (
       `<c:ser><c:idx val="${i}"/><c:order val="${i}"/>` +
@@ -206,10 +239,7 @@ export function buildChartSpaceXml(opts: NewChartOptions): string {
     // Scatter (XY): x values come from categories (numeric strings use their value,
     // otherwise ordinals 1..n), y values from the series values;
     // series data uses c:xVal/c:yVal, with dual value axes (x axis axPos=b, y axis axPos=l)
-    const xs = opts.categories.map((c, i) => {
-      const v = Number(c)
-      return c.trim() !== '' && Number.isFinite(v) ? v : i + 1
-    })
+    const xs = scatterXValues(opts.categories)
     const scatterSers = opts.series
       .map((ser, i) => {
         const col = colLetter(i)
@@ -286,9 +316,13 @@ export function buildChartSpaceXml(opts: NewChartOptions): string {
   const xml =
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
     `<c:chartSpace xmlns:c="${C_NS}" xmlns:a="${A_NS}" xmlns:r="${R_NS}">` +
+    (opts.numericCategories?.date1904 ? '<c:date1904 val="1"/>' : '') +
     `<c:chart>${title}${view3D}<c:plotArea><c:layout/>${plot}</c:plotArea>` +
     legend +
     '<c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/></c:chart>' +
+    (externalDataRId
+      ? `<c:externalData r:id="${externalDataRId}"><c:autoUpdate val="0"/></c:externalData>`
+      : '') +
     '</c:chartSpace>'
   return injectSeriesColors(xml, opts)
 }
@@ -319,6 +353,103 @@ function injectSeriesColors(xml: string, opts: NewChartOptions): string {
   )
 }
 
+type WorkbookOptions = Pick<NewChartOptions, 'kind' | 'categories' | 'numericCategories' | 'series'>
+
+function workbookData(opts: WorkbookOptions): ChartWorkbookData {
+  return {
+    categories: opts.categories,
+    series: opts.series,
+    xValues: opts.kind === 'scatter' ? scatterXValues(opts.categories) : opts.numericCategories?.values,
+  }
+}
+
+export function writeChartWorkbook(
+  opened: OpenedPptx,
+  chartPath: string,
+  opts: WorkbookOptions,
+  previous?: {
+    data: ChartWorkbookData
+    editData: boolean
+    expectedFormulas: Map<string, string>
+    nextFormulas: Map<string, string>
+    canKeepLiterals: boolean
+  },
+): { id: string; formulas?: Map<string, string>; preserveData?: boolean } {
+  const { archive } = opened
+  const data = workbookData(opts)
+  const current = archive.readText(chartPath) ?? ''
+  const linkedId = /<c:externalData\b[^>]*\br:id\s*=\s*(["'])(.*?)\1/.exec(current)?.[2]
+  const linked = linkedId ? archive.readRels(chartPath).get(linkedId) : undefined
+  let bytes: Uint8Array | undefined
+  let formulas: Map<string, string> | undefined
+  if (linked?.type === CHART_WORKBOOK_REL_TYPE) {
+    if (linked.targetMode === 'External' && previous && !previous.editData)
+      return { id: linked.id, preserveData: true }
+    const target = resolveTarget(chartPath, linked.target)
+    const original =
+      linked.targetMode !== 'External' && /\.xlsx$/i.test(target)
+        ? archive.entries.get(target)
+        : undefined
+    if (original && previous) {
+      if (!previous.editData) return { id: linked.id, preserveData: true }
+      const source = chartFormulaSlots(current)
+      const literals = chartLiteralSlots(current)
+      if (literals.size && !previous.canKeepLiterals)
+        throw new Error('The edit cannot retain the literal chart data.')
+      const beforeSlots = [...previous.expectedFormulas].filter(([slot]) => !literals.has(slot))
+      const afterSlots = [...previous.nextFormulas].filter(([slot]) => !literals.has(slot))
+      if (source.size !== beforeSlots.length || beforeSlots.some(([slot]) => !source.has(slot)))
+        throw new Error(
+          'The chart data series use different workbook references from the editable grid.',
+        )
+      const actual = beforeSlots.map(([slot]) => source.get(slot)!)
+      const expected = beforeSlots.map(([, formula]) => formula)
+      const canonical = chartWorkbookXlsx(previous.data)
+      if (
+        !literals.size &&
+        actual.every((formula, i) => formula === expected[i]) &&
+        canonical.length === original.length &&
+        canonical.every((byte, i) => byte === original[i])
+      ) {
+        bytes = chartWorkbookXlsx(data)
+        formulas = previous.nextFormulas
+      } else {
+        const updated = patchChartWorkbook(
+          original,
+          previous.data,
+          data,
+          actual,
+          expected,
+          afterSlots.map(([, formula]) => formula),
+          target.slice(target.lastIndexOf('/') + 1),
+          !literals.size,
+        )
+        bytes = updated.bytes
+        formulas = new Map(afterSlots.map(([slot], i) => [slot, updated.formulas[i]!]))
+      }
+      if (!hasOtherRelationshipTo(archive, target, chartPath, linked.id)) {
+        archive.entries.set(target, bytes)
+        return { id: linked.id, formulas }
+      }
+    }
+  }
+  bytes ??= chartWorkbookXlsx(data)
+
+  if (linkedId) removeRelationshipAndCollectOwnedTarget(archive, chartPath, linkedId)
+
+  let n = 1
+  while (archive.entries.has(`ppt/embeddings/Microsoft_Excel_Worksheet${n}.xlsx`)) n++
+  archive.entries.set(`ppt/embeddings/Microsoft_Excel_Worksheet${n}.xlsx`, bytes)
+  ensureDefaultContentType(opened, 'xlsx', XLSX_CONTENT_TYPE)
+  const id = appendRelationship(
+    archive,
+    chartPath,
+    CHART_WORKBOOK_REL_TYPE,
+    `../embeddings/Microsoft_Excel_Worksheet${n}.xlsx`,
+  )
+  return { id, formulas }
+}
+
 /**
  * Insert a chart: part surgery + graphicFrame fragment append + reparse.
  * Returns the new slide and element id (all ids on the slide refreshed).
@@ -339,12 +470,13 @@ export function addChart(
     if (m) maxNum = Math.max(maxNum, Number(m[1]))
   }
   const chartPath = `ppt/charts/chart${maxNum + 1}.xml`
-  archive.entries.set(chartPath, Buffer.from(buildChartSpaceXml(opts), 'utf8'))
+  const workbookRId = writeChartWorkbook(opened, chartPath, opts)
+  archive.entries.set(chartPath, Buffer.from(buildChartSpaceXml(opts, workbookRId.id), 'utf8'))
 
   // 2) [Content_Types].xml Override
   const ctPath = '[Content_Types].xml'
   const ct = archive.readText(ctPath)
-  if (ct && !ct.includes(`PartName="/${chartPath}"`)) {
+  if (ct && !hasContentTypeOverride(ct, chartPath)) {
     const override = `<Override PartName="/${chartPath}" ContentType="${CHART_CONTENT_TYPE}"/>`
     archive.entries.set(ctPath, Buffer.from(ct.replace('</Types>', `${override}</Types>`), 'utf8'))
   }
@@ -354,8 +486,7 @@ export function addChart(
   const rels =
     archive.readText(relsPath) ??
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>'
-  let maxRid = 0
-  for (const m of rels.matchAll(/Id="rId(\d+)"/g)) maxRid = Math.max(maxRid, Number(m[1]))
+  const maxRid = maxRelationshipIdNumber(rels)
   const rid = `rId${maxRid + 1}`
   const relXml = `<Relationship Id="${rid}" Type="${CHART_REL_TYPE}" Target="../charts/chart${maxNum + 1}.xml"/>`
   archive.entries.set(
