@@ -10,7 +10,16 @@ import '@genoffice/ui/screentip.css'
 import '@genoffice/ui/dropdown.css'
 import '@genoffice/ui/language-menu.css'
 import 'katex/dist/katex.min.css'
+import katexLayout from 'katex/dist/katex.min.css?raw'
 import './styles.css'
+import './markdown-themes.css'
+import { loadPaperTheme } from './paper-theme'
+
+loadPaperTheme()
+
+const mathStyles = document.createElement('style')
+mathStyles.textContent = katexLayout
+document.head.prepend(mathStyles)
 
 installScreenTips()
 

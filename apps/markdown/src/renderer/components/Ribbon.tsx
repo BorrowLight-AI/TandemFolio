@@ -1,4 +1,5 @@
 // Modified by TandemFolio contributors: expose the shared UI-language selector.
+import { MARKDOWN_THEME_IDS, type MarkdownTheme } from '../../shared/markdown-theme'
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import {
@@ -33,6 +34,8 @@ import {
   IconInlineCode,
   IconLink,
   IconNumbered,
+  IconOutlineView,
+  IconSourceCode,
   IconPicture,
   IconPrint,
   IconProperties,
@@ -42,17 +45,27 @@ import {
   IconUndo,
 } from './icons'
 
+const paperLabels = { 'notion-light': 'Notion Light', 'notion-dark': 'Notion Dark', 'drake-dark': 'Drake Dark', blubook: 'Blubook', nord: 'Nord', newsprint: 'Newsprint' }
+
 interface Props {
+  paperTheme?: MarkdownTheme
+  onPaperTheme?: (theme: MarkdownTheme) => void
   editor: Editor | null
   disabled: boolean
   dirty: boolean
   onOpen: () => void
   onSave: () => void
   onExportDocx: () => void
+  onExportPng: () => void
+  exportingPng: boolean
   onPrintPdf: () => void
   autoSave: boolean
   onToggleAutoSave: (on: boolean) => void
   onInsertImage: () => void
+  outlineOpen: boolean
+  onToggleOutline: () => void
+  sourceOpen: boolean
+  onToggleSource: () => void
   frontmatterOpen: boolean
   onToggleFrontmatter: () => void
   fullscreen: boolean
@@ -87,11 +100,11 @@ function applyBlockStyle(editor: Editor, style: BlockStyle): void {
   setMarkdownBlockType(editor, { textBlockIndex, type })
 }
 
-function applyMarkToggle(editor: Editor, mark: 'bold' | 'italic' | 'strike' | 'code'): void {
+function applyMarkToggle(editor: Editor, mark: 'bold' | 'italic' | 'strike' | 'highlight' | 'code'): void {
   const current = getMarkdownTextMarks(editor)
   let marks: MarkdownTextMarks = { ...current, [mark]: !current[mark] }
   if (mark === 'code' && marks.code) {
-    marks = { bold: false, italic: false, strike: false, code: true, link: null }
+    marks = { bold: false, italic: false, strike: false, highlight: false, code: true, link: null }
   } else if (mark !== 'code' && marks[mark]) {
     marks = { ...marks, code: false }
   }
@@ -143,14 +156,22 @@ export function Ribbon({
   onOpen,
   onSave,
   onExportDocx,
+  onExportPng,
+  exportingPng,
   onPrintPdf,
   autoSave,
   onToggleAutoSave,
   onInsertImage,
+  outlineOpen,
+  onToggleOutline,
+  sourceOpen,
+  onToggleSource,
   frontmatterOpen,
   onToggleFrontmatter,
   fullscreen,
   onToggleFullscreen,
+  paperTheme,
+  onPaperTheme,
 }: Props) {
   const { t } = useI18n()
   const [linkOpen, setLinkOpen] = useState(false)
@@ -175,6 +196,7 @@ export function Ribbon({
         bold: e.isActive('bold'),
         italic: e.isActive('italic'),
         strike: e.isActive('strike'),
+        highlight: e.isActive('highlight'),
         code: e.isActive('code'),
         link: e.isActive('link'),
         bullet: e.isActive('bulletList'),
@@ -288,6 +310,17 @@ export function Ribbon({
         <button
           type="button"
           className="qa-btn"
+          data-tip={t('exportPng')}
+          aria-label={t('exportPng')}
+          aria-busy={exportingPng}
+          onClick={onExportPng}
+          disabled={off || exportingPng}
+        >
+          <IconPicture size={16} />
+        </button>
+        <button
+          type="button"
+          className="qa-btn"
           data-tip={t('printPdf')}
           aria-label={t('printPdf')}
           onClick={onPrintPdf}
@@ -351,6 +384,14 @@ export function Ribbon({
               onClick={() => editor && applyMarkToggle(editor, 'strike')}
             >
               <s>ab</s>
+            </IconBtn>
+            <IconBtn
+              title={t('highlight')}
+              active={state?.highlight}
+              disabled={off}
+              onClick={() => editor && applyMarkToggle(editor, 'highlight')}
+            >
+              <mark>ab</mark>
             </IconBtn>
             <IconBtn
               title={t('inlineCode')}
@@ -435,6 +476,9 @@ export function Ribbon({
             >
               <IconTable size={ICON} />
             </IconBtn>
+            <IconBtn title={t('blockLink')} disabled={off} onClick={() => { editor?.commands.copyBlockLink() }}>
+              <IconLink size={ICON} />
+            </IconBtn>
             <IconBtn title={t('insertImage')} disabled={off} onClick={onInsertImage}>
               <IconPicture size={ICON} />
             </IconBtn>
@@ -454,6 +498,16 @@ export function Ribbon({
 
         <div className="ribbon-group">
           <div className="ribbon-group-items">
+            {onPaperTheme && <select className="rb-paper-theme" aria-label={t('mdThemeTitle')} title={t('mdThemeTitle')}
+              value={paperTheme} onChange={event => onPaperTheme(event.target.value as MarkdownTheme)}>
+              {MARKDOWN_THEME_IDS.map(id => <option key={id} value={id}>{id === 'default' ? t('mdThemeDefault') : paperLabels[id]}</option>)}
+            </select>}
+            <IconBtn title={t('outline')} active={outlineOpen} disabled={disabled} onClick={onToggleOutline}>
+              <IconOutlineView size={ICON} />
+            </IconBtn>
+            <IconBtn title={t('sourceView')} active={sourceOpen} disabled={disabled} onClick={onToggleSource}>
+              <IconSourceCode size={ICON} />
+            </IconBtn>
             <IconBtn
               title={t('fmProperties')}
               active={frontmatterOpen}

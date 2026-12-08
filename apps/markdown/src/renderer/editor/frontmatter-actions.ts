@@ -1,17 +1,12 @@
-import { buildFrontmatterRaw, type DocEnvelope } from '../markdown/docText'
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
+import type { Editor } from '@tiptap/core'
+import { buildFrontmatterRaw } from '../markdown/docText'
+import { readMarkdownEnvelope } from '../markdown/source-document'
 
-export interface MarkdownFrontmatterResult {
-  readonly changed: boolean
-  readonly raw: string
-}
-
-/** Replace the complete YAML envelope while preserving body/EOL/BOM/EOF state. */
-export function setMarkdownFrontmatter(
-  envelope: DocEnvelope,
-  yaml: string,
-): MarkdownFrontmatterResult {
+/** Keep the YAML edit and its inverse in the same document history as rich text. */
+export function setMarkdownFrontmatter(editor: Editor, yaml: string): void {
   const raw = buildFrontmatterRaw(yaml)
-  const changed = envelope.frontmatter !== raw
-  envelope.frontmatter = raw
-  return { changed, raw }
+  if (raw !== readMarkdownEnvelope(editor).frontmatter) {
+    editor.view.dispatch(editor.state.tr.setDocAttribute('fileFrontmatter', raw))
+  }
 }

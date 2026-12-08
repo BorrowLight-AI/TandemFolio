@@ -1,5 +1,10 @@
+// Modified by TandemFolio contributors: cover mounted source history, spelling and heading navigation.
 import { afterAll, describe, expect, it } from 'vitest'
 import { Editor } from '@tiptap/core'
+import { hydrateMarkdownLocalImages } from '../src/renderer/editor/localImage'
+import { collectOutline } from '../src/renderer/editor/outline'
+import { setMarkdownSelection } from '../src/renderer/editor/selection-actions'
+import { installMarkdownSource, readMarkdownSource } from '../src/renderer/markdown/source-document'
 import { buildExtensions } from '../src/renderer/editor/extensions'
 
 // Undestroyed views leave DOMObserver flush timers that fire after jsdom teardown
@@ -195,13 +200,79 @@ describe('legacy HTML content degrades to plain markdown, keeping the text', () 
     expect(out).toBe('## title')
   })
 
-  it('a resized image goes back to pure image syntax', () => {
+  it('preserves the explicit width of a resized HTML image', () => {
     const out = parseAndSerialize('<img src="assets/d.png" alt="d" width="300" align="center">')
-    expect(out).toBe('![d](assets/d.png)')
+    expect(out).toBe('<img src="assets/d.png" alt="d" width="300" />')
   })
 
-  it('u and mark tags drop the tag but keep the text', () => {
+  it('drops legacy underlining and retains supported HTML highlights', () => {
     const out = parseAndSerialize('a <u>underlined</u> and <mark>marked</mark> b')
-    expect(out).toBe('a underlined and marked b')
+    expect(out).toBe('a underlined and ==marked== b')
   })
+})
+
+describe('mounted Markdown source', () => {
+  it('saves the exact opened source and returns to it after undoing a rich-text change', () => {
+    const editor = createEditor()
+    const raw = '\uFEFF---\r\ntitle: Notes\r\n---\r\n\r\nTitle\r\n=====\r\n\r\n*   a\r\n\r\n[ref]: <https://example.test>'
+    installMarkdownSource(editor, raw, { loading: true })
+    expect(readMarkdownSource(editor)).toBe(raw)
+    editor.commands.insertContentAt(1, 'New ')
+    expect(readMarkdownSource(editor)).toContain('New Title')
+    expect(readMarkdownSource(editor)).toContain('*   a\r\n\r\n[ref]: <https://example.test>')
+    expect(editor.commands.undo()).toBe(true)
+    expect(readMarkdownSource(editor)).toBe(raw)
+  })
+})
+
+it('navigates through the live headings and reflects their edits', () => {
+  const editor = createEditor()
+  installMarkdownSource(editor, '# Top\n\n> ## Nested\n\n# ', { loading: true })
+  const headings = collectOutline(editor)
+  expect(headings.map(({ level, text }) => [level, text])).toEqual([[1, 'Top'], [2, 'Nested']])
+  const at = headings[1]!.pos + 1
+  expect(setMarkdownSelection(editor, { from: at, to: at }).ok).toBe(true)
+  editor.commands.insertContent('Updated ')
+  expect(collectOutline(editor)[1]!.text).toBe('Updated Nested')
+})
+
+it('keeps undo scoped to the loaded file after replacing an edited file', () => {
+  const editor = createEditor()
+  installMarkdownSource(editor, 'first', { loading: true })
+  installMarkdownSource(editor, 'changed')
+  installMarkdownSource(editor, 'second', { loading: true })
+  expect(editor.commands.undo()).toBe(false)
+  expect(readMarkdownSource(editor)).toBe('second')
+})
+
+it('preserves authored image spelling when a relative image is hydrated for display', async () => {
+  const editor = createEditor()
+  const raw = '![image](<nested/image.png> "A")\n'
+  installMarkdownSource(editor, raw, { loading: true })
+  await hydrateMarkdownLocalImages(editor, 'test', async () => ({
+    mime: 'image/png', data: new Uint8Array([137, 80, 78, 71]).buffer,
+  }))
+  expect(editor.view.dom.querySelector<HTMLImageElement>('img[alt="image"]')?.src).toContain('data:image/png')
+  expect(readMarkdownSource(editor)).toBe(raw)
+})
+
+it('undoes a canvas edit separately from the immediately preceding source replacement', () => {
+  const editor = createEditor()
+  installMarkdownSource(editor, 'Before', { loading: true })
+  installMarkdownSource(editor, '# After')
+  editor.commands.insertContentAt(1, 'Updated ')
+  expect(editor.commands.undo()).toBe(true)
+  expect(readMarkdownSource(editor)).toBe('# After')
+  expect(editor.commands.undo()).toBe(true)
+  expect(readMarkdownSource(editor)).toBe('Before')
+})
+
+it('positions the cursor at the start when another Markdown file is opened', () => {
+  const editor = createEditor()
+  installMarkdownSource(editor, 'old\n\nlast', { loading: true })
+  editor.commands.focus('end')
+  expect(editor.state.selection.from).toBeGreaterThan(1)
+  installMarkdownSource(editor, '# New heading\n\nBody\n\nFinal paragraph', { loading: true })
+  expect(editor.state.selection.from).toBe(1)
+  expect(editor.state.selection.$from.parent.textContent).toBe('New heading')
 })

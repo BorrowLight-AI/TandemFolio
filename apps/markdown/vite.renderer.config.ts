@@ -2,19 +2,17 @@ import { readFileSync } from 'node:fs'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 
-/**
- * Strips raw relative `@font-face` font URLs when printHtml imports KaTeX CSS
- * as `?raw`, avoiding `new URL(..., import.meta.url)` in `blob:` host frames
- * and keeping un-inlined `KaTeX_*.woff2` URLs out of the packaged bundle.
- */
-function stripKatexFontFacesOnRawImport() {
+/** Vite resolves font URLs in CSS. The screen, print and PNG share one layout string. */
+function splitKatexStyles() {
   return {
-    name: 'tandemfolio-katex-layout-raw',
+    name: 'tandemfolio-katex-styles',
     enforce: 'pre' as const,
     load(id: string) {
-      if (!/[/\\]katex[/\\]dist[/\\]katex\.min\.css\?raw$/.test(id)) return null
-      const css = readFileSync(id.slice(0, -4), 'utf8').replace(/@font-face\{[^}]*\}/g, '')
-      return `export default ${JSON.stringify(css)}`
+      if (!/[/\\]katex[/\\]dist[/\\]katex\.min\.css(?:\?raw)?$/.test(id)) return null
+      const css = readFileSync(id.replace(/\?raw$/, ''), 'utf8')
+      const faces = /@font-face\{[^}]*\}/g
+      if (id.endsWith('?raw')) return `export default ${JSON.stringify(css.replace(faces, ''))}`
+      return css.match(faces)!.join('\n')
     },
   }
 }
@@ -39,7 +37,7 @@ const TIPTAP_DEDUPE = [
 // Standalone browser development and self-contained MCP App packaging.
 export default defineConfig({
   root: 'src/renderer',
-  plugins: [stripKatexFontFacesOnRawImport(), react()],
+  plugins: [splitKatexStyles(), react()],
   resolve: { dedupe: TIPTAP_DEDUPE },
   base: './',
   build: {

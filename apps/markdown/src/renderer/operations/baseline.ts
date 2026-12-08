@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 export type MarkdownCommandDisposition =
   'typed-operation' | 'typed-ingress' | 'native-input' | 'missing'
 
@@ -11,6 +12,29 @@ export interface MarkdownRetainedCommandAuditEntry {
 
 /** Machine-checked mapping from retained Markdown command producers to executable routes. */
 export const markdownRetainedCommandAudit = [
+  { family: 'block links', retainedSources: ['Copy link to block', 'Mod-Shift-l'], disposition: 'typed-operation',
+    operationIds: ['markdown.block.copy_link', 'markdown.view.set_theme'], rationale: 'The mounted selection and native history own the block identifier.' },
+  {
+    family: 'footnotes',
+    retainedSources: ['Slash menu', 'FootnoteReference', 'FootnoteDefinition'],
+    disposition: 'typed-operation',
+    operationIds: ['markdown.footnote.insert', 'markdown.document.set_source'],
+    rationale: 'The slash menu and Agent share the paired reference and definition transaction.',
+  },
+  {
+    family: 'source-editing',
+    retainedSources: ['SourcePane.onChange', 'SourcePane source text'],
+    disposition: 'typed-operation',
+    operationIds: ['markdown.document.get_source', 'markdown.document.set_source'],
+    rationale: 'Source edits update the mounted TipTap document and its native history atomically.',
+  },
+  {
+    family: 'outline',
+    retainedSources: ['OutlinePane', 'collectOutline'],
+    disposition: 'typed-operation',
+    operationIds: ['markdown.outline.list'],
+    rationale: 'The sidebar and Agent see the same ordered headings and navigation positions.',
+  },
   {
     family: 'document-ingress',
     retainedSources: ['Ribbon.onOpen', 'browser-files.openMarkdownFile'],
@@ -105,6 +129,7 @@ export const markdownRetainedCommandAudit = [
       'markdown.document.save',
       'markdown.document.save_as',
       'markdown.document.export_docx',
+      'markdown.document.export_png',
       'markdown.document.open_print_dialog',
       'markdown.document.set_auto_save',
     ],

@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import { afterEach, describe, expect, it } from 'vitest'
 import { buildSlashItems, filterSlashItems } from '../src/renderer/editor/slashCommand'
 import {
@@ -91,7 +92,7 @@ describe('Markdown local image hydration', () => {
       return { mime: 'image/png', data: bytes.buffer }
     })
 
-    const image = editor.state.doc.child(0)
+    const image = editor.state.doc.child(0).child(0)
     expect(image.attrs.src).toBe('data:image/png;base64,iVBORw==')
     expect(image.attrs.authoredSrc).toBe('assets/pixel.png')
     expect(editor.getMarkdown()).toContain('![pixel](assets/pixel.png)')
@@ -303,4 +304,12 @@ describe('buildPrintHtml', () => {
     expect(html).toContain('data:font/woff2;base64,QUJDRA==')
     delete (document as unknown as { styleSheets?: unknown }).styleSheets
   })
+})
+
+it('keeps a filename with a literal percent when pasting its displayed local URL', () => {
+  expect(unresolveImageSrc('md-asset:///tmp/100%.png', '/tmp')).toBe('100%.png')
+})
+
+it('resolves percent-encoded relative image names without double encoding', () => {
+  expect(resolveImageSrc('assets/%E5%9B%BE%201.png', '/')).toBe('md-asset:///assets/%E5%9B%BE%201.png')
 })

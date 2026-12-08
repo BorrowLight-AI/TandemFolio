@@ -1,3 +1,8 @@
+// Modified by TandemFolio contributors.
+import { MarkdownManager } from '@tiptap/markdown'
+
+import { decodeEntities } from '../editor/inlineTokens'
+
 // Browser-safe adaptation of genspark-ai/genoffice Markdown asset scanning and Save As rewriting.
 export interface MarkdownAssetBytes {
   readonly source: string
@@ -26,9 +31,9 @@ function codeRanges(markdown: string): Array<{ start: number; end: number }> {
   const ranges: Array<{ start: number; end: number }> = []
   let fence: { marker: string; length: number; start: number } | null = null
   let offset = 0
-  for (const lineWithBreak of markdown.match(/.*(?:\n|$)/g) ?? []) {
+  for (const lineWithBreak of markdown.match(/[^\r\n]*(?:\r\n|\r|\n|$)/g) ?? []) {
     if (!lineWithBreak) continue
-    const line = lineWithBreak.replace(/\r?\n$/, '')
+    const line = lineWithBreak.replace(/(?:\r\n|\r|\n)$/, '')
     const end = offset + lineWithBreak.length
     if (fence) {
       const close = new RegExp(`^ {0,3}\\${fence.marker}{${fence.length},}[ \\t]*$`)
@@ -57,32 +62,108 @@ function inside(ranges: ReadonlyArray<{ start: number; end: number }>, position:
   return ranges.some((range) => position >= range.start && position < range.end)
 }
 
+function closingBrackets(
+  markdown: string,
+  excluded: ReturnType<typeof codeRanges>,
+): Map<number, number> {
+  const stack: number[] = []
+  const pairs = new Map<number, number>()
+  let skip = 0
+  for (let i = 0; i < markdown.length; i++) {
+    while (skip < excluded.length && excluded[skip]!.end <= i) skip++
+    if (skip < excluded.length && excluded[skip]!.start <= i) {
+      i = excluded[skip]!.end - 1
+      continue
+    }
+    if (markdown[i] === '\\') i++
+    else if (markdown[i] === '[') stack.push(i)
+    else if (markdown[i] === ']') {
+      const open = stack.pop()
+      if (open !== undefined) pairs.set(open, i)
+    }
+  }
+  return pairs
+}
+
+function sourceRange(text: string, start: number, end: number): SourceRange {
+  return { start, end, source: text.slice(start, end).replace(/\\([\\()[\]<> ])/g, '$1') }
+}
+
+const normalizeLabel = (label: string): string => label.trim().replace(/\s+/g, ' ').toLowerCase()
+
+/** Rewrite only the destination of the first definition used by a rendered image. */
+function imageDefinitions(
+  text: string,
+  labels: Set<string>,
+  excluded: ReturnType<typeof codeRanges>,
+): SourceRange[] {
+  const ranges: SourceRange[] = []
+  // The editor's lexer decides which definitions are active. A definition-like line
+  // in an ordinary paragraph is prose, even if a real definition occurs later.
+  const marked = new MarkdownManager().instance
+  const tokens = new marked.Lexer(marked.defaults).lex(text)
+  const definitionLines = new Set<number>()
+  let line = 0
+  for (const token of tokens) {
+    const nextLine = line + (token.raw.match(/\n/g)?.length ?? 0)
+    if (token.type === 'def' || token.type === 'blockquote' || token.type === 'list') {
+      for (let i = line; i <= nextLine; i++) definitionLines.add(i)
+    }
+    line = nextLine
+  }
+  const definition =
+    /^(?: {0,3}>[ \t]?)*(?: {0,3}(?:[-*+]|\d+[.)])[ \t]+)? {0,3}\[((?:\\[^\r\n]|[^\[\]\\\r\n])+)\]:[ \t]*(?:\r?\n[ \t]*)?(?:<((?:\\[^\r\n]|[^<>\\\r\n])*)>|((?:\\[^\r\n]|[^\s\\])+))/gm
+  let offset = 0
+  line = 0
+  for (const match of text.matchAll(definition)) {
+    for (; offset < match.index; offset++) if (text[offset] === '\n') line++
+    const label = normalizeLabel(match[1]!)
+    if (!labels.has(label) || !definitionLines.has(line) || inside(excluded, match.index)) continue
+    const raw = match[2] ?? match[3]!
+    const target = tokens.links[label]?.href
+    if (target !== raw && target !== sourceRange(raw, 0, raw.length).source) continue
+    labels.delete(label)
+    const destination = match[2] ?? match[3]!
+    const end = match.index + match[0].length - (match[2] !== undefined ? 1 : 0)
+    if (destination) ranges.push(sourceRange(text, end - destination.length, end))
+  }
+  return ranges
+}
+
 function markdownImageRanges(
   markdown: string,
   excluded: ReturnType<typeof codeRanges>,
 ): SourceRange[] {
   const ranges: SourceRange[] = []
+  const pairs = closingBrackets(markdown, excluded)
+  const references = new Set<string>()
   for (let index = 0; index < markdown.length - 2; index += 1) {
-    if (
-      markdown[index] !== '!' ||
-      markdown[index + 1] !== '[' ||
-      escapedAt(markdown, index) ||
-      inside(excluded, index)
-    ) {
+    if (markdown[index] !== '!' || markdown[index + 1] !== '[' || escapedAt(markdown, index))
+      continue
+    const altEnd = pairs.get(index + 1)
+    if (altEnd === undefined || inside(excluded, index)) continue
+    if (markdown[altEnd + 1] !== '(') {
+      const refStart = altEnd + 1
+      const refEnd = markdown[refStart] === '[' ? pairs.get(refStart) : undefined
+      const label = refEnd !== undefined ? markdown.slice(refStart + 1, refEnd) : ''
+      references.add(normalizeLabel(label || markdown.slice(index + 2, altEnd)))
+      index = refEnd ?? altEnd
       continue
     }
-    const altEnd = markdown.indexOf('](', index + 2)
-    if (altEnd < 0) continue
-    let cursor = altEnd + 2
     let depth = 1
     let quote = ''
+    let angle = false
     let close = -1
-    for (; cursor < markdown.length; cursor += 1) {
+    for (let cursor = altEnd + 2; cursor < markdown.length; cursor += 1) {
       const character = markdown[cursor]!
       if (escapedAt(markdown, cursor)) continue
       if (quote) {
         if (character === quote) quote = ''
-      } else if (character === '"' || character === "'") quote = character
+      } else if (angle) {
+        if (character === '>') angle = false
+      } else if (character === '<') angle = true
+      else if ((character === '"' || character === "'") && /\s/.test(markdown[cursor - 1]!))
+        quote = character
       else if (character === '(') depth += 1
       else if (character === ')' && --depth === 0) {
         close = cursor
@@ -91,68 +172,47 @@ function markdownImageRanges(
     }
     if (close < 0) continue
     let start = altEnd + 2
-    let end = close
-    while (start < end && /\s/.test(markdown[start]!)) start += 1
-    while (end > start && /\s/.test(markdown[end - 1]!)) end -= 1
-    if (markdown[start] === '<' && markdown[end - 1] === '>') {
-      start += 1
-      end -= 1
+    while (start < close && /\s/.test(markdown[start]!)) start++
+    let end = start
+    if (markdown[start] === '<') {
+      start++
+      end = start
+      while (end < close && (markdown[end] !== '>' || escapedAt(markdown, end))) end++
     } else {
-      const raw = markdown.slice(start, end)
-      const title = /\s+(?:"[^"]*"|'[^']*')\s*$/.exec(raw)
-      if (title?.index !== undefined) end = start + title.index
+      while (end < close && (!/\s/.test(markdown[end]!) || escapedAt(markdown, end))) end++
     }
-    if (end > start) {
-      ranges.push({
-        start,
-        end,
-        source: markdown.slice(start, end).replace(/\\([\\()[\]<> ])/g, '$1'),
-      })
-    }
+    if (end > start) ranges.push(sourceRange(markdown, start, end))
     index = close
   }
-  return ranges
-}
-
-function decodeHtmlSource(value: string): string {
-  const named: Readonly<Record<string, string>> = {
-    amp: '&',
-    apos: "'",
-    gt: '>',
-    lt: '<',
-    nbsp: '\u00a0',
-    quot: '"',
-  }
-  return value.replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z]+);/gi, (_entity, body: string) => {
-    if (body[0] === '#') {
-      return String.fromCodePoint(
-        Number.parseInt(
-          body.slice(body[1]?.toLowerCase() === 'x' ? 2 : 1),
-          body[1]?.toLowerCase() === 'x' ? 16 : 10,
-        ),
-      )
-    }
-    return named[body.toLowerCase()] ?? _entity
-  })
+  return references.size ? ranges.concat(imageDefinitions(markdown, references, excluded)) : ranges
 }
 
 function htmlImageRanges(markdown: string, excluded: ReturnType<typeof codeRanges>): SourceRange[] {
   const ranges: SourceRange[] = []
-  for (const tag of markdown.matchAll(/<img\b[^>]*>/gi)) {
-    const tagStart = tag.index
-    if (inside(excluded, tagStart)) continue
-    const sources = [...tag[0].matchAll(/\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)]
+  // Consume complete quoted attributes so markup-like text inside them stays literal.
+  const tags = /<([a-z][a-z0-9-]*)(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi
+  const attributes = /\s+([^\s"'=<>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'`=<>]+)))?/dg
+  for (const tag of markdown.matchAll(tags)) {
+    if (tag[1]!.toLowerCase() !== 'img' || inside(excluded, tag.index)) continue
+    const sources = [...tag[0].matchAll(attributes)].filter(
+      (attr) => attr[1]!.toLowerCase() === 'src',
+    )
     if (sources.length !== 1) continue
-    const match = sources[0]!
-    const raw = match[1] ?? match[2] ?? match[3] ?? ''
-    const valueOffset = match[0].indexOf(raw)
-    const start = tagStart + match.index + valueOffset
-    ranges.push({ start, end: start + raw.length, source: decodeHtmlSource(raw) })
+    const { indices } = sources[0]!
+    const value = indices?.[2] ?? indices?.[3] ?? indices?.[4]
+    if (!value) continue
+    const [start, end] = value
+    ranges.push({
+      start: tag.index + start,
+      end: tag.index + end,
+      source: decodeEntities(tag[0].slice(start, end)),
+    })
   }
   return ranges
 }
 
 function sourceRanges(markdown: string): SourceRange[] {
+  if (!markdown.includes('![') && !/<img\b/i.test(markdown)) return []
   const excluded = codeRanges(markdown)
   return [...markdownImageRanges(markdown, excluded), ...htmlImageRanges(markdown, excluded)].sort(
     (left, right) => left.start - right.start,
@@ -166,10 +226,11 @@ export function extractMarkdownImageSources(markdown: string): string[] {
 export function rewriteMarkdownImageSources(
   markdown: string,
   rewrites: ReadonlyMap<string, string>,
+  ranges = sourceRanges(markdown),
 ): string {
   let output = ''
   let cursor = 0
-  for (const range of sourceRanges(markdown)) {
+  for (const range of ranges) {
     const replacement = rewrites.get(range.source)
     if (!replacement) continue
     output += markdown.slice(cursor, range.start) + replacement
@@ -252,7 +313,8 @@ export async function prepareMarkdownAssetSave(
   const availableBySource = new Map(available.map((asset) => [asset.source, asset]))
   const rewrites = new Map<string, string>()
   const companionByPath = new Map<string, MarkdownCompanionFile>()
-  for (const source of new Set(extractMarkdownImageSources(text))) {
+  const ranges = sourceRanges(text)
+  for (const source of new Set(ranges.map((range) => range.source))) {
     const embedded = decodeDataImage(source)
     const relative = safeRelativeSource(source)
     const asset = embedded ?? (relative ? availableBySource.get(source) : undefined)
@@ -270,7 +332,7 @@ export async function prepareMarkdownAssetSave(
     companionByPath.set(relativePath, { relativePath, data: asset.data })
   }
   return {
-    text: rewriteMarkdownImageSources(text, rewrites),
+    text: rewriteMarkdownImageSources(text, rewrites, ranges),
     companionFiles: [...companionByPath.values()],
     rewrites,
   }

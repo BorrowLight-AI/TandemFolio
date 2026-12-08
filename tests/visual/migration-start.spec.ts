@@ -40,6 +40,49 @@ async function mounted(page: Page, format: string) {
   return { frame, run, save }
 }
 
+test('migration-start Markdown saves reusable block links and restores the local paper palette', async ({
+  page,
+}) => {
+  const { frame, run, save } = await mounted(page, 'markdown')
+  const load = async (text: string, blobId: string) => {
+    const bytes = Buffer.from(text)
+    await run(
+      'markdown.document.load_staged',
+      { name: 'Notes.md', blobId, size: bytes.length },
+      bytes,
+    )
+  }
+  await load('First block\n\nOther', 'original')
+  const rich = frame.locator('.ProseMirror')
+  await expect(rich).toContainText('First block')
+  await rich.getByText('First block', { exact: true }).click()
+  const link = (await run('markdown.block.copy_link')).link as string
+  expect(link).toMatch(/^\[\[Notes#\^[a-z0-9]{6}\]\]$/)
+  await expect(rich.locator('.md-block-id')).toHaveText(link.match(/\^[a-z0-9]+/)![0])
+  const source = (await save()).toString()
+  expect(source).toContain(link.slice(8, -2))
+  await run('markdown.history.undo')
+  await expect(rich.locator('.md-block-id')).toHaveCount(0)
+  await load(source + '\n\n' + link, 'reopened')
+  await expect(rich.locator('.md-block-link')).toHaveText(link)
+  await rich.locator('.md-block-link').click()
+  expect((await run('markdown.block.copy_link')).link).toBe(link)
+  const paper = frame.getByRole('combobox', { name: '文档主题' })
+  await paper.selectOption('nord')
+  const nord = await frame
+    .locator('.doc-page')
+    .evaluate((el) => getComputedStyle(el).backgroundColor)
+  await run('markdown.view.set_theme', { theme: 'newsprint' })
+  await expect(paper).toHaveValue('newsprint')
+  expect(
+    await frame.locator('.doc-page').evaluate((el) => getComputedStyle(el).backgroundColor),
+  ).not.toBe(nord)
+  await page.reload()
+  await expect(
+    page.frameLocator('#editor-frame').getByRole('combobox', { name: '文档主题' }),
+  ).toHaveValue('newsprint')
+})
+
 test('migration-start Word selectively compares the two textbox representations and reviews an indexed change', async ({
   page,
 }) => {

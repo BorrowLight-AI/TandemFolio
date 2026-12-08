@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors: expose source and outline controls in the mounted editor.
 /**
  * Icon set for the markdown app. Everything that exists in the docs ribbon
  * library is re-exported from there so glyph style stays uniform across the
@@ -10,6 +11,7 @@ import type { ReactNode } from 'react'
 export {
   IconBullets,
   IconNumbered,
+  IconOutlineView,
   IconIndentDec,
   IconIndentInc,
   IconTable,
@@ -191,6 +193,15 @@ export function IconQuoteMark(props: IconProps) {
     <Svg {...props}>
       <path d="M3 4.5v7" />
       <path d="M6.4 5h6.8M6.4 8h6.8M6.4 11h4.4" />
+    </Svg>
+  )
+}
+
+export function IconSourceCode(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M2.2 3.4h11.6M2.2 6.6h7.2M2.2 9.8h11.6M2.2 13h5.4" opacity="0.55" />
+      <path d="M12.4 9.4v3.2" strokeWidth="1.4" />
     </Svg>
   )
 }

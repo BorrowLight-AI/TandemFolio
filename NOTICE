@@ -30,3 +30,9 @@ https://www.unicode.org/Public/17.0.0/ucd/EquivalentUnifiedIdeograph.txt
 Copyright © 1991-2026 Unicode, Inc. This data is distributed under Unicode
 License v3. The complete copyright and permission notice is reproduced in
 LICENSE-UNICODE.txt.
+
+Markdown paper palettes adapted from the GenOffice community source. Reference palettes:
+Notion Light and Dark — adrian-fuertes/typora-notion-theme (MIT).
+Drake Dark — liangjingkanji/DrakeTyporaTheme (MIT).
+Blubook — FishionYu/typora-blubook-theme (Apache-2.0).
+Nord uses the Nord colour palette (nordtheme.com). Newsprint uses palette values from Typora's Newsprint theme. Both sets of scoped CSS rules come from the community reimplementation.

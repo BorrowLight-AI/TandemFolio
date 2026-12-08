@@ -1,8 +1,97 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
+import { MARKDOWN_THEME_IDS } from '../../shared/markdown-theme'
 import type { OperationCatalog } from '@tandemfolio/operation-contract'
 
 export const markdownOperationCatalog = {
   format: 'markdown',
   operations: [
+    {
+      id: 'markdown.view.set_theme', format: 'markdown', family: 'view', visibility: 'agent',
+      summary: 'Set the local reading-paper palette for the mounted Markdown editor.',
+      inputSchema: { type: 'object', properties: { theme: { type: 'string', enum: MARKDOWN_THEME_IDS } }, required: ['theme'], additionalProperties: false },
+      outputSchema: { type: 'object', properties: { theme: { type: 'string', enum: MARKDOWN_THEME_IDS } }, required: ['theme'], additionalProperties: false },
+      risk: 'low', context: ['document'], effects: ['view'], mutates: false, undoable: false, atomic: true, compatibilityAliases: [],
+    },
+    {
+      id: 'markdown.block.copy_link', format: 'markdown', family: 'block', visibility: 'agent',
+      summary: 'Return a link to the selected block in this file. Add a durable Markdown identifier when needed.',
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      outputSchema: { type: 'object', properties: { link: { type: 'string' } }, required: ['link'], additionalProperties: false },
+      risk: 'low', context: ['document', 'selection'], effects: ['document'], mutates: true, undoable: true, atomic: true, compatibilityAliases: [],
+    },
+    {
+      id: 'markdown.document.get_source', format: 'markdown', family: 'document', visibility: 'agent',
+      summary: 'Read the exact Markdown that Save would write, including frontmatter and line endings. Offsets use UTF-16 code units.',
+      inputSchema: {
+        type: 'object', properties: {
+          offset: { type: 'integer', minimum: 0 },
+          limit: { type: 'integer', minimum: 1, maximum: 32_768 },
+        }, additionalProperties: false,
+      },
+      outputSchema: {
+        type: 'object', properties: {
+          text: { type: 'string' }, offset: { type: 'integer', minimum: 0 },
+          nextOffset: { type: ['integer', 'null'], minimum: 0 }, totalLength: { type: 'integer', minimum: 0 },
+        }, required: ['text', 'offset', 'nextOffset', 'totalLength'], additionalProperties: false,
+      },
+      risk: 'low', context: ['document'], effects: [], mutates: false, undoable: false, atomic: true, compatibilityAliases: [],
+    },
+    {
+      id: 'markdown.outline.list', format: 'markdown', family: 'outline', visibility: 'agent',
+      summary: 'Read the mounted outline in document order. Each position precedes its heading in the editor.',
+      inputSchema: {
+        type: 'object', properties: {
+          offset: { type: 'integer', minimum: 0 },
+          limit: { type: 'integer', minimum: 1, maximum: 100 },
+        }, additionalProperties: false,
+      },
+      outputSchema: {
+        type: 'object', properties: {
+          items: { type: 'array', maxItems: 100, items: { type: 'object', properties: {
+            pos: { type: 'integer', minimum: 0 }, level: { type: 'integer', minimum: 1, maximum: 6 }, text: { type: 'string' },
+          }, required: ['level', 'pos', 'text'], additionalProperties: false } },
+          total: { type: 'integer', minimum: 0 }, nextOffset: { type: ['integer', 'null'], minimum: 0 },
+        }, required: ['items', 'total', 'nextOffset'], additionalProperties: false,
+      },
+      risk: 'low', context: ['document'], effects: [], mutates: false, undoable: false, atomic: true, compatibilityAliases: [],
+    },
+    {
+      id: 'markdown.footnote.insert',
+      format: 'markdown',
+      family: 'footnote',
+      summary: 'Insert a numbered reference at the active caret and focus its new footnote definition.',
+      visibility: 'agent',
+      inputSchema: { type: 'object', properties: {}, required: [], additionalProperties: false },
+      outputSchema: { type: 'object', properties: {}, required: [], additionalProperties: false },
+      risk: 'low',
+      context: ['document', 'selection'],
+      effects: ['document', 'selection'],
+      mutates: true,
+      undoable: true,
+      atomic: true,
+      compatibilityAliases: [],
+    },
+    {
+      id: 'markdown.document.set_source',
+      format: 'markdown',
+      family: 'document',
+      summary: 'Replace the full Markdown source including its YAML frontmatter in the mounted editor.',
+      visibility: 'agent',
+      inputSchema: {
+        type: 'object',
+        properties: { text: { type: 'string' } },
+        required: ['text'],
+        additionalProperties: false,
+      },
+      outputSchema: { type: 'object', properties: {}, required: [], additionalProperties: false },
+      risk: 'high',
+      context: ['document'],
+      effects: ['document', 'selection'],
+      mutates: true,
+      undoable: true,
+      atomic: true,
+      compatibilityAliases: [],
+    },
     {
       id: 'markdown.text.insert',
       format: 'markdown',
@@ -108,6 +197,7 @@ export const markdownOperationCatalog = {
               bold: { type: 'boolean' },
               italic: { type: 'boolean' },
               strike: { type: 'boolean' },
+              highlight: { type: 'boolean' },
               code: { type: 'boolean' },
               link: { type: ['string', 'null'], minLength: 1, maxLength: 4096 },
             },
@@ -189,6 +279,16 @@ export const markdownOperationCatalog = {
       undoable: false,
       atomic: true,
       compatibilityAliases: [],
+    },
+    {
+      id: 'markdown.document.export_png', format: 'markdown', family: 'document', visibility: 'agent',
+      summary: 'Download the current Markdown as a ZIP containing one 192 DPI PNG per A4 page.',
+      inputSchema: { type: 'object', properties: {}, required: [], additionalProperties: false },
+      outputSchema: { type: 'object', properties: {
+        exported: { type: 'boolean' }, fileName: { type: 'string' }, pageCount: { type: 'integer', minimum: 1 },
+      }, required: ['exported', 'fileName', 'pageCount'], additionalProperties: false },
+      risk: 'medium', context: ['document'], effects: ['persistence'], mutates: true,
+      undoable: false, atomic: true, compatibilityAliases: [],
     },
     {
       id: 'markdown.document.export_docx',
@@ -592,7 +692,7 @@ export const markdownOperationCatalog = {
       context: ['document'],
       effects: ['document'],
       mutates: true,
-      undoable: false,
+      undoable: true,
       atomic: true,
       compatibilityAliases: [],
     },

@@ -1,12 +1,12 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import { afterEach, describe, expect, it } from 'vitest'
 import { Editor } from '@tiptap/core'
 
 import { buildExtensions } from '../src/renderer/editor/extensions'
+import { installMarkdownSource, readMarkdownSource } from '../src/renderer/markdown/source-document'
 import { executeMarkdownOperation } from '../src/renderer/operations/registry'
 import { markdownOperationCatalog } from '../src/renderer/operations/catalog'
 import { markdownRetainedCommandAudit } from '../src/renderer/operations/baseline'
-import { parseDocText, serializeDocText } from '../src/renderer/markdown/docText'
-import { setMarkdownFrontmatter } from '../src/renderer/editor/frontmatter-actions'
 import { setMarkdownTextMarks } from '../src/renderer/editor/text-mark-actions'
 
 const editors: Editor[] = []
@@ -52,9 +52,9 @@ const services = {
   loadStaged: async () => undefined,
   save: async () => ({ ok: true as const, fileName: 'notes.md' }),
   exportDocx: async () => ({ ok: true as const, fileName: 'notes.docx' }),
+  exportPng: async () => ({ ok: true as const, fileName: 'notes-pages.zip', pageCount: 1 }),
   openPrintDialog: () => ({ ok: true as const }),
   setAutoSave: () => undefined,
-  setFrontmatter: () => undefined,
   setZoom: ({ percent }: { percent: number }) => percent,
 }
 
@@ -65,6 +65,116 @@ describe('Markdown operation registry', () => {
     expect([...mapped].sort()).toEqual(
       markdownOperationCatalog.operations.map((operation) => operation.id).sort(),
     )
+  })
+
+  it('returns a durable link to the selected block, reuses it after reopen and undoes the marker once', async () => {
+    const editor = createEditor('First paragraph')
+    const route = { operation: 'markdown.block.copy_link', arguments: {} }
+    const session = { ...services, getFileName: () => 'Meeting.md' }
+    const first = await executeMarkdownOperation(editor, route, session)
+    expect(first).toMatchObject({ ok: true, output: { link: expect.stringMatching(/^\[\[Meeting#\^[a-z0-9]{6}\]\]$/) } })
+    const saved = readMarkdownSource(editor)
+    expect(saved).toMatch(/^First paragraph \^[a-z0-9]{6}/)
+    expect(await executeMarkdownOperation(createEditor(saved), route, session)).toMatchObject({ output: (first as {output:unknown}).output })
+    expect(editor.commands.undo()).toBe(true)
+    expect(readMarkdownSource(editor).trim()).toBe('First paragraph')
+  })
+
+  it('switches the reading paper, persists the preference and preserves source and history', async () => {
+    const editor = createEditor('Original')
+    const source = readMarkdownSource(editor)
+    const route = { operation: 'markdown.view.set_theme', arguments: { theme: 'nord' } }
+    expect(await executeMarkdownOperation(editor, route, services)).toMatchObject({ ok: true, output: { theme: 'nord' } })
+    expect(document.documentElement.dataset.markdownTheme).toBe('nord')
+    expect(window.localStorage.getItem('tandemfolio.markdown.paper')).toBe('nord')
+    expect(readMarkdownSource(editor)).toBe(source)
+    expect(editor.can().undo()).toBe(false)
+    expect(await executeMarkdownOperation(editor, { ...route, arguments: { theme: 'invalid' } }, services)).toMatchObject({ ok: false })
+  })
+
+  it('edits source spelling and frontmatter through one shared undoable operation', async () => {
+    const editor = createEditor('')
+    const first = '---\ntitle: one\n---\n\n*same*'
+    const second = '---\ntitle: two\n---\n\n_same_'
+    installMarkdownSource(editor, first, { loading: true })
+    expect(await executeMarkdownOperation(editor, {
+      operation: 'markdown.document.set_source', arguments: { text: second },
+    }, services)).toMatchObject({ ok: true })
+    expect(editor.state.doc.textContent).toBe('same')
+    expect(readMarkdownSource(editor)).toBe(second)
+    expect(editor.commands.undo()).toBe(true)
+    expect(readMarkdownSource(editor)).toBe(first)
+    expect(editor.commands.redo()).toBe(true)
+    expect(readMarkdownSource(editor)).toBe(second)
+  })
+
+  it('inserts a linked footnote pair at the caret, saves its text and undoes it natively', async () => {
+    const editor = createEditor('A note')
+    editor.commands.setTextSelection(7)
+    expect(await executeMarkdownOperation(editor, {
+      operation: 'markdown.footnote.insert', arguments: {},
+    }, services)).toMatchObject({ ok: true })
+    expect(editor.state.selection.$from.parent.type.name).toBe('paragraph')
+    expect(editor.state.selection.$from.node(-1).type.name).toBe('footnoteDefinition')
+    editor.commands.insertContent('Bibliography')
+    const saved = readMarkdownSource(editor)
+    expect(saved).toContain('A note[^1]')
+    expect(saved).toContain('[^1]: Bibliography')
+    const reopened = createEditor(saved)
+    expect(nodePosition(reopened, 'footnoteReference')).toBeGreaterThan(0)
+    expect(nodePosition(reopened, 'footnoteDefinition')).toBeGreaterThan(0)
+    while (editor.commands.undo()) { /* return to the opened document */ }
+    expect(editor.getMarkdown()).toBe('A note')
+  })
+
+  it('reads exact source pages from the mounted document across edits and Undo', async () => {
+    const editor = createEditor('')
+    const original = '\uFEFF---\r\ntitle: draft\r\n---\r\n\n# 💡\r\n\r\n*body*\n'
+    installMarkdownSource(editor, original, { loading: true })
+    const read = (args: Record<string, unknown> = {}) =>
+      executeMarkdownOperation(
+        editor,
+        {
+          operation: 'markdown.document.get_source',
+          arguments: args,
+        },
+        services,
+      )
+    const emoji = original.indexOf('💡')
+    expect(await read({ limit: emoji + 1 })).toMatchObject({
+      ok: true,
+      checkpointRecovery: false,
+      output: {
+        text: original.slice(0, emoji),
+        offset: 0,
+        nextOffset: emoji,
+        totalLength: original.length,
+      },
+    })
+    expect(await read({ offset: emoji, limit: 1 })).toMatchObject({
+      ok: true,
+      output: { text: '💡', nextOffset: emoji + 2 },
+    })
+    expect(await read({ offset: emoji + 1 })).toMatchObject({
+      ok: false,
+      error: 'invalid_arguments',
+    })
+    expect(await read({ offset: emoji + 2 })).toMatchObject({
+      ok: true,
+      output: { text: original.slice(emoji + 2), nextOffset: null },
+    })
+    expect(editor.commands.undo()).toBe(false)
+    await executeMarkdownOperation(
+      editor,
+      { operation: 'markdown.document.set_source', arguments: { text: '## Updated' } },
+      services,
+    )
+    expect(await read()).toMatchObject({
+      ok: true,
+      output: { text: '## Updated', nextOffset: null },
+    })
+    expect(editor.commands.undo()).toBe(true)
+    expect(await read()).toMatchObject({ ok: true, output: { text: original } })
   })
 
   it('sets the Markdown canvas zoom through the shared view service', async () => {
@@ -86,6 +196,60 @@ describe('Markdown operation registry', () => {
     })
     expect(applied).toBe(175)
     expect(editor.commands.undo()).toBe(false)
+  })
+
+  it('lists ordered sidebar headings with live navigation positions after editing and Undo', async () => {
+    const editor = createEditor('')
+    installMarkdownSource(editor, '# One\n\nText\n\n## **Second** heading\n\n### \n\n### Three', {
+      loading: true,
+    })
+    const list = (args: Record<string, unknown> = {}) =>
+      executeMarkdownOperation(
+        editor,
+        {
+          operation: 'markdown.outline.list',
+          arguments: args,
+        },
+        services,
+      )
+    const position = editor.state.selection.from
+    expect(await list({ limit: 1 })).toMatchObject({
+      ok: true,
+      checkpointRecovery: false,
+      output: {
+        items: [{ level: 1, text: 'One', pos: 0 }],
+        total: 3,
+        nextOffset: 1,
+      },
+    })
+    const tail = await list({ offset: 1 })
+    expect(tail).toMatchObject({
+      ok: true,
+      output: {
+        items: [
+          { level: 2, text: 'Second heading' },
+          { level: 3, text: 'Three' },
+        ],
+        total: 3,
+        nextOffset: null,
+      },
+    })
+    if (!tail.handled || !tail.ok) throw new Error('expected an outline')
+    for (const item of tail.output!.items as { text: string; pos: number }[])
+      expect(editor.state.doc.nodeAt(item.pos)?.textContent).toBe(item.text)
+    expect(editor.state.selection.from).toBe(position)
+    expect(editor.commands.undo()).toBe(false)
+    await executeMarkdownOperation(
+      editor,
+      { operation: 'markdown.document.set_source', arguments: { text: '# Changed' } },
+      services,
+    )
+    expect(await list()).toMatchObject({
+      ok: true,
+      output: { items: [{ text: 'Changed' }], total: 1 },
+    })
+    editor.commands.undo()
+    expect(await list()).toMatchObject({ ok: true, output: { total: 3 } })
   })
 
   it('sets an explicit Markdown text selection without adding an undo entry', async () => {
@@ -499,49 +663,28 @@ describe('Markdown operation registry', () => {
 
   it('sets complete raw YAML frontmatter through the envelope and preserves it on reopen', async () => {
     const editor = createEditor('Body')
-    const envelope = parseDocText('Body\n')
-
-    await expect(
-      executeMarkdownOperation(
-        editor,
-        {
-          operation: 'markdown.frontmatter.set',
-          arguments: { yaml: 'title: Typed\ntags:\n  - registry' },
-        },
-        {
-          ...services,
-          setFrontmatter: ({ yaml }) => {
-            setMarkdownFrontmatter(envelope, yaml)
-          },
-        },
-      ),
-    ).resolves.toEqual({
-      handled: true,
-      operationId: 'markdown.frontmatter.set',
-      ok: true,
-    })
-
-    const saved = serializeDocText(envelope, editor.getMarkdown())
-    expect(saved).toContain('---\ntitle: Typed\ntags:\n  - registry\n---')
-    expect(parseDocText(saved).frontmatter).toBe(envelope.frontmatter)
+    installMarkdownSource(editor, 'Body\n', { loading: true })
+    await expect(executeMarkdownOperation(editor, {
+      operation: 'markdown.frontmatter.set', arguments: { yaml: 'title: Typed\ntags:\n  - registry' },
+    }, services)).resolves.toMatchObject({ handled: true, ok: true })
+    const saved = readMarkdownSource(editor)
+    const reopened = createEditor('')
+    installMarkdownSource(reopened, saved, { loading: true })
+    expect(readMarkdownSource(reopened)).toBe('---\ntitle: Typed\ntags:\n  - registry\n---\n\nBody\n')
+    expect(editor.commands.undo()).toBe(true)
+    expect(readMarkdownSource(editor)).toBe('Body\n')
   })
 
   it('removes Markdown frontmatter through an explicit empty YAML final state', async () => {
-    const editor = createEditor('Body')
-    const envelope = parseDocText('---\ntitle: Old\n---\n\nBody\n')
-
+    const editor = createEditor('')
+    const raw = '---\ntitle: Old\n---\n\nBody\n'
+    installMarkdownSource(editor, raw, { loading: true })
     await executeMarkdownOperation(
-      editor,
-      { operation: 'markdown.frontmatter.set', arguments: { yaml: '' } },
-      {
-        ...services,
-        setFrontmatter: ({ yaml }) => {
-          setMarkdownFrontmatter(envelope, yaml)
-        },
-      },
+      editor, { operation: 'markdown.frontmatter.set', arguments: { yaml: '' } }, services,
     )
-    expect(envelope.frontmatter).toBe('')
-    expect(serializeDocText(envelope, editor.getMarkdown())).not.toContain('---')
+    expect(readMarkdownSource(editor)).toBe('Body\n')
+    expect(editor.commands.undo()).toBe(true)
+    expect(readMarkdownSource(editor)).toBe(raw)
   })
 
   it('requires Broker staging for a public Markdown image path', async () => {
@@ -601,10 +744,10 @@ describe('Markdown operation registry', () => {
     expect(markdown).toContain('![Logo](data:image/png;base64,')
     expect(markdown).toContain('"Brand"')
     const reopened = createEditor(markdown)
-    expect(reopened.getJSON().content?.some((node) => node.type === 'image')).toBe(true)
+    expect(reopened.getHTML().includes('<img')).toBe(true)
 
     expect(editor.commands.undo()).toBe(true)
-    expect(editor.getJSON().content?.some((node) => node.type === 'image')).toBe(false)
+    expect(editor.getHTML().includes('<img')).toBe(false)
   })
 
   it('rejects staged Markdown image bytes that do not match the file extension', async () => {
@@ -635,7 +778,7 @@ describe('Markdown operation registry', () => {
       error: 'invalid_arguments',
       message: 'markdown.image.insert_staged requires matching PNG, JPEG, or GIF bytes.',
     })
-    expect(editor.getJSON().content?.some((node) => node.type === 'image')).toBe(false)
+    expect(editor.getHTML().includes('<img')).toBe(false)
   })
 
   it('inserts a bounded Markdown table at an explicit position with undo and reopen fidelity', async () => {
@@ -768,6 +911,18 @@ describe('Markdown operation registry', () => {
     expect(editor.getMarkdown()).toContain('Only')
   })
 
+  it('writes a highlight through the typed range, round-trips and shares native Undo', async () => {
+    const editor = createEditor('first word')
+    const result = await executeMarkdownOperation(editor, {
+      operation: 'markdown.text.set_marks',
+      arguments: { from: 1, to: 6, marks: { bold: false, italic: false, strike: false, code: false, link: null, highlight: true } },
+    }, services)
+    expect(result).toMatchObject({ ok: true })
+    expect(createEditor(editor.getMarkdown()).getHTML()).toContain('<mark>first</mark>')
+    expect(editor.commands.undo()).toBe(true)
+    expect(editor.getMarkdown()).toBe('first word')
+  })
+
   it('sets an explicit Markdown inline-mark final state with native undo and reopen fidelity', async () => {
     const editor = createEditor('Hello world')
     const arguments_ = {
@@ -835,37 +990,18 @@ describe('Markdown operation registry', () => {
     expect(editor.getJSON().content?.[0]?.content?.[0]?.marks).toBeUndefined()
   })
 
-  it('rejects incompatible inline-code mark combinations without mutating', async () => {
+  it('reopens formatted inline code written through the typed mark command and undoes it', async () => {
     const editor = createEditor('Hello')
-
-    await expect(
-      executeMarkdownOperation(
-        editor,
-        {
-          operation: 'markdown.text.set_marks',
-          arguments: {
-            from: 1,
-            to: 6,
-            marks: {
-              bold: true,
-              italic: false,
-              strike: false,
-              code: true,
-              link: null,
-            },
-          },
-        },
-        services,
-      ),
-    ).resolves.toEqual({
-      handled: true,
-      operationId: 'markdown.text.set_marks',
-      ok: false,
-      error: 'execution_failed',
-      message: 'Markdown inline code cannot be combined with bold, italic, strike, or link.',
-    })
-    expect(editor.getMarkdown()).toContain('Hello')
-    expect(editor.getMarkdown()).not.toContain('`Hello`')
+    const result = await executeMarkdownOperation(editor, {
+      operation: 'markdown.text.set_marks',
+      arguments: { from: 1, to: 6, marks: { bold: true, italic: true, strike: false, code: true, link: null } },
+    }, services)
+    expect(result).toMatchObject({ ok: true })
+    const reopened = createEditor(editor.getMarkdown())
+    expect(reopened.getJSON().content?.[0]?.content?.[0]?.marks?.map(m => m.type).sort())
+      .toEqual(['bold', 'code', 'italic'])
+    expect(editor.commands.undo()).toBe(true)
+    expect(editor.getMarkdown()).toBe('Hello')
   })
 
   it('rejects an invalid Markdown mark range without mutating', async () => {

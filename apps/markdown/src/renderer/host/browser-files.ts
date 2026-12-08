@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import { saveLiveEditorFile } from '@tandemfolio/host-bridge'
 
 export interface LoadedMarkdown {
@@ -117,6 +118,10 @@ function chooseMarkdownCandidate(
   return Number.isInteger(index) && candidates[index] ? candidates[index]! : null
 }
 
+async function readMarkdownFileText(file: File): Promise<string> {
+  return new TextDecoder('utf-8', { ignoreBOM: true }).decode(await file.arrayBuffer())
+}
+
 function loadedMarkdownFromFiles(
   files: readonly MarkdownFileCandidate[],
 ): Promise<LoadedMarkdown | null> {
@@ -132,7 +137,7 @@ function loadedMarkdownFromFiles(
       .filter((candidate) => /\.(png|jpe?g|gif)$/i.test(candidate.file.name))
       .map((candidate) => [candidate.relativePath, candidate.file] as const),
   )
-  return selected.file.text().then((text) => ({
+  return readMarkdownFileText(selected.file).then((text) => ({
     fileName: selected.file.name,
     text,
     assetBasePath,
@@ -217,7 +222,7 @@ export async function openMarkdownFile(): Promise<LoadedMarkdown | null> {
       activeDirectory = null
       ownedCompanions = new Map()
       const file = await handle.getFile()
-      return { fileName: file.name, text: await file.text() }
+      return { fileName: file.name, text: await readMarkdownFileText(file) }
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') return null
       throw error

@@ -1,4 +1,6 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import { ORDERED_LIST_MARKER_PATTERN, OrderedList, TaskList } from '@tiptap/extension-list'
+import { LooseOrderedList, LooseTaskList } from './looseLists'
 import { Table } from '@tiptap/extension-table'
 
 const taskListTokenizer = TaskList.config.markdownTokenizer!
@@ -29,7 +31,7 @@ function startsWithTable(source: string): boolean {
  * block tokenizers at every cursor, so that fallback becomes quadratic for a
  * long document made from ordinary headings and paragraphs.
  */
-export const LinearTaskList = TaskList.extend({
+export const LinearTaskList = LooseTaskList.extend({
   markdownTokenizer: {
     ...taskListTokenizer,
     tokenize(source, tokens, helpers) {
@@ -43,7 +45,7 @@ export const LinearTaskList = TaskList.extend({
  * OrderedList has the same fallback shape: it splits all remaining lines before
  * checking whether the first one is an ordered-list item.
  */
-export const LinearOrderedList = OrderedList.extend({
+export const LinearOrderedList = LooseOrderedList.extend({
   markdownTokenizer: {
     ...orderedListTokenizer,
     tokenize(source, tokens, helpers) {

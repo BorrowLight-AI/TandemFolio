@@ -1,6 +1,14 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
+import { setPaperTheme } from '../paper-theme'
+import type { MarkdownTheme } from '../../shared/markdown-theme'
+import { currentBlockLink } from '../editor/blockId'
 import type { Editor } from '@tiptap/core'
 import { validateJsonSchemaValue } from '@tandemfolio/operation-contract'
 
+import { setMarkdownFrontmatter } from '../editor/frontmatter-actions'
+import { insertFootnote } from '../editor/footnote'
+import { collectOutline } from '../editor/outline'
+import { installMarkdownSource, readMarkdownSource } from '../markdown/source-document'
 import { markdownOperationCatalog } from './catalog'
 import { runMarkdownHistoryAction } from '../editor/history-actions'
 import { setMarkdownBlockType, type MarkdownBlockType } from '../editor/block-type-actions'
@@ -48,6 +56,8 @@ type MarkdownOperationHandlerResult =
   MarkdownOperationHandlerSuccess | MarkdownOperationHandlerFailure
 
 export interface MarkdownOperationServices {
+  readonly setTheme?: (theme: MarkdownTheme) => void
+  readonly getFileName?: () => string | null
   readonly loadStaged: (input: {
     readonly name: string
     readonly data: ArrayBuffer
@@ -60,8 +70,10 @@ export interface MarkdownOperationServices {
     { readonly ok: true; readonly fileName: string } | { readonly ok: false }
   >
   readonly openPrintDialog: () => { readonly ok: true } | { readonly ok: false }
+  readonly exportPng: () => Promise<
+    { readonly ok: true; readonly fileName: string; readonly pageCount: number } | { readonly ok: false }
+  >
   readonly setAutoSave: (input: { readonly enabled: boolean }) => void
-  readonly setFrontmatter: (input: { readonly yaml: string }) => void
   readonly setZoom: (input: { readonly percent: number }) => number
 }
 
@@ -97,7 +109,47 @@ export type MarkdownOperationExecution =
       readonly message: string
     }
 
+function splitsSurrogatePair(text: string, offset: number): boolean {
+  const before = text.charCodeAt(offset - 1)
+  const after = text.charCodeAt(offset)
+  return before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff
+}
+
 const handlers = {
+  'markdown.block.copy_link': (editor, _args, services) => {
+    const plan = currentBlockLink(editor, services.getFileName?.() ?? '')
+    if (!plan) return { ok: false, error: 'invalid_arguments', message: 'Select a nonempty block.' }
+    return { ok: true, output: { link: plan.link }, ...(plan.write ? {} : { checkpointRecovery: false as const }) }
+  },
+  'markdown.document.get_source': (editor, args) => {
+    const source = readMarkdownSource(editor)
+    const offset = (args.offset as number | undefined) ?? 0
+    const limit = (args.limit as number | undefined) ?? 8192
+    if (offset > source.length || splitsSurrogatePair(source, offset))
+      return { ok: false, error: 'invalid_arguments', message: 'offset must be a character boundary within the current source.' }
+    let end = Math.min(source.length, offset + limit)
+    if (splitsSurrogatePair(source, end)) end += end === offset + 1 ? 1 : -1
+    return { ok: true, checkpointRecovery: false, output: {
+      text: source.slice(offset, end), offset, nextOffset: end === source.length ? null : end, totalLength: source.length,
+    } }
+  },
+  'markdown.outline.list': (editor, args) => {
+    const headings = collectOutline(editor)
+    const offset = (args.offset as number | undefined) ?? 0
+    const limit = (args.limit as number | undefined) ?? 25
+    const end = offset + limit
+    return { ok: true, checkpointRecovery: false, output: {
+      items: headings.slice(offset, end), total: headings.length, nextOffset: end < headings.length ? end : null,
+    } }
+  },
+  'markdown.footnote.insert': (editor) => {
+    if (insertFootnote(editor)) return { ok: true }
+    return { ok: false, error: 'execution_failed', message: 'A footnote could not be inserted at the current caret.' }
+  },
+  'markdown.document.set_source': (editor, arguments_) => {
+    installMarkdownSource(editor, arguments_.text as string)
+    return { ok: true }
+  },
   'markdown.text.insert': (editor, arguments_) => {
     editor
       .chain()
@@ -165,6 +217,11 @@ const handlers = {
       output: { saved: true, fileName: saved.fileName },
     }
   },
+  'markdown.document.export_png': async (_editor, _arguments, services) => {
+    const result = await services.exportPng()
+    if (!result.ok) return { ok: false, error: 'execution_failed', message: 'The Markdown PNG export failed.' }
+    return { ok: true, checkpointRecovery: false, output: { exported: true, fileName: result.fileName, pageCount: result.pageCount } }
+  },
   'markdown.document.export_docx': async (_editor, _arguments, services) => {
     const exported = await services.exportDocx()
     if (!exported.ok) {
@@ -194,6 +251,11 @@ const handlers = {
     const enabled = arguments_.enabled as boolean
     services.setAutoSave({ enabled })
     return { ok: true, output: { enabled }, checkpointRecovery: false }
+  },
+  'markdown.view.set_theme': (_editor, args, services) => {
+    const theme = args.theme as MarkdownTheme
+    ;(services.setTheme ?? setPaperTheme)(theme)
+    return { ok: true, output: { theme }, checkpointRecovery: false }
   },
   'markdown.view.set_zoom': (_editor, arguments_, services) => {
     const percent = services.setZoom({ percent: arguments_.percent as number })
@@ -313,8 +375,8 @@ const handlers = {
     if (result.ok) return { ok: true }
     return { ok: false, error: 'execution_failed', message: result.message }
   },
-  'markdown.frontmatter.set': (_editor, arguments_, services) => {
-    services.setFrontmatter({ yaml: arguments_.yaml as string })
+  'markdown.frontmatter.set': (editor, arguments_) => {
+    setMarkdownFrontmatter(editor, arguments_.yaml as string)
     return { ok: true }
   },
   'markdown.table.update': (editor, arguments_) => {

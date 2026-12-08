@@ -8,7 +8,8 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
-import { EditorContent, useEditor } from '@tiptap/react'
+import { EditorContent, useEditor, useEditorState } from '@tiptap/react'
+import { countWords } from '@genoffice/i18n/word-count'
 import type { Editor } from '@tiptap/core'
 import {
   attachMcpLiveSession,
@@ -23,13 +24,14 @@ import {
   type LiveEditorExecutionTrace,
 } from '@tandemfolio/host-bridge'
 import { useI18n } from './i18n/locale'
-import {
-  frontmatterInner,
-  parseDocText,
-  serializeDocText,
-  stripLegacyFencedDivs,
-  type DocEnvelope,
-} from './markdown/docText'
+import { setMarkdownFrontmatter } from './editor/frontmatter-actions'
+import { frontmatterInner } from './markdown/docText'
+import { installMarkdownSource, readMarkdownEnvelope, readMarkdownSource } from './markdown/source-document'
+import { OutlinePane } from './components/OutlinePane'
+import { SourcePane } from './components/SourcePane'
+import { setMarkdownSelection } from './editor/selection-actions'
+import { loadPaperTheme, setPaperTheme } from './paper-theme'
+import type { MarkdownTheme } from '../shared/markdown-theme'
 import { buildExtensions } from './editor/extensions'
 import { buildSlashItems } from './editor/slashCommand'
 import type { SlashController, SlashMenuState } from './editor/slashCommand'
@@ -38,6 +40,7 @@ import { SlashMenu, type SlashMenuHandle } from './components/SlashMenu'
 import { TableMenu } from './components/TableMenu'
 import { FrontmatterPanel } from './components/FrontmatterPanel'
 import { exportDocxBytes, loadMarkdownImageForDocx } from './export/docxExport'
+import { exportMarkdownPngPages } from './export/pngExport'
 import { buildPrintHtml } from './export/printHtml'
 import {
   canOverwriteMarkdownFile,
@@ -60,7 +63,6 @@ import { createMarkdownSaveQueue } from './host/save-queue'
 import { getMarkdownTextBlockIndexAtSelection } from './editor/block-type-actions'
 import { insertMarkdownImage } from './editor/image-actions'
 import { hydrateMarkdownLocalImages } from './editor/localImage'
-import { setMarkdownFrontmatter } from './editor/frontmatter-actions'
 import {
   readMarkdownAutoSavePreference,
   setMarkdownAutoSavePreference,
@@ -75,12 +77,14 @@ import {
 type LoadStatus = 'loading' | 'ready' | 'error'
 type SaveState = 'idle' | 'saving' | 'saved' | 'failed'
 
-const EMPTY_ENVELOPE: DocEnvelope = {
-  frontmatter: '',
-  body: '',
-  eol: '\n',
-  trailingNewline: true,
-  bom: false,
+function DocumentStats({ editor, sourceView }: { editor: Editor; sourceView: boolean }) {
+  const { t } = useI18n()
+  const doc = useEditorState({ editor, selector: ({ editor }) => editor.state.doc, equalityFn: Object.is })
+  const stats = useMemo(() => {
+    const text = sourceView ? readMarkdownSource(editor) : doc.textBetween(0, doc.content.size, '\n')
+    return { words: countWords(text), chars: Array.from(text).length }
+  }, [doc, editor, sourceView])
+  return <span className="status-item status-stats">{t('statusWords', { n: stats.words })} · {t('statusChars', { n: stats.chars })}</span>
 }
 
 function markdownSelection(editor: Editor): Record<string, unknown> {
@@ -111,7 +115,14 @@ export default function App() {
   const [fileName, setFileName] = useState<string | null>(null)
   const [dirty, setDirty] = useState(false)
   const [saveState, setSaveState] = useState<SaveState>('idle')
+  const [pngState, setPngState] = useState<'idle' | 'exporting' | 'failed'>('idle')
   const [slashState, setSlashState] = useState<SlashMenuState | null>(null)
+  const [paperTheme, setPaper] = useState(loadPaperTheme)
+  const changePaper = useCallback((theme: MarkdownTheme) => { setPaperTheme(theme); setPaper(theme) }, [])
+  const [blockFeedback, setBlockFeedback] = useState('')
+  const [outlineOpen, setOutlineOpen] = useState(false)
+  const [outlineWidth, setOutlineWidth] = useState(232)
+  const [sourceOpen, setSourceOpen] = useState(false)
   const [frontmatterOpen, setFrontmatterOpen] = useState(false)
   const [frontmatterText, setFrontmatterText] = useState('')
   const [autoSave, setAutoSave] = useState(readMarkdownAutoSavePreference)
@@ -123,7 +134,6 @@ export default function App() {
   const fileNameRef = useRef<string | null>(null)
   const dirtyRef = useRef(false)
   const recoveryVersionRef = useRef(0)
-  const envelopeRef = useRef<DocEnvelope>({ ...EMPTY_ENVELOPE })
   const editorRef = useRef<Editor | null>(null)
   const slashMenuRef = useRef<SlashMenuHandle>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -176,14 +186,12 @@ export default function App() {
     })
   }, [])
 
-  const applyFrontmatter = useCallback(
-    (yaml: string) => {
-      setFrontmatterText(yaml)
-      setMarkdownFrontmatter(envelopeRef.current, yaml)
-      markDirty()
-    },
-    [markDirty],
-  )
+  const applyFrontmatter = useCallback((yaml: string) => {
+    const current = editorRef.current
+    if (!current) return
+    setMarkdownFrontmatter(current, yaml)
+    setFrontmatterText(yaml)
+  }, [])
 
   const extensions = useMemo(() => {
     const controller: SlashController = {
@@ -193,6 +201,7 @@ export default function App() {
       onClose: () => setSlashState(null),
     }
     return buildExtensions({
+      blockLink: { getDocumentPath: () => fileNameRef.current ?? '', feedback: setBlockFeedback },
       slashController: controller,
       slashItems: () => buildSlashItems({ insertImage }),
     })
@@ -203,7 +212,12 @@ export default function App() {
     content: '',
     autofocus: true,
     editorProps: { attributes: { class: 'doc-editor', 'aria-label': 'Markdown document' } },
-    onUpdate: ({ transaction }) => {
+    onUpdate: ({ editor: current, transaction }) => {
+      const before = transaction.before.attrs
+      const after = current.state.doc.attrs
+      if (before.fileSource !== after.fileSource || before.fileFrontmatter !== after.fileFrontmatter) {
+        setFrontmatterText(frontmatterInner(readMarkdownEnvelope(current).frontmatter))
+      }
       if (!transaction.getMeta('uiOnly')) markDirty()
     },
   })
@@ -213,7 +227,7 @@ export default function App() {
   const serializeCurrent = useCallback((): string => {
     const current = editorRef.current
     if (!current) return ''
-    return serializeDocText(envelopeRef.current, current.getMarkdown())
+    return readMarkdownSource(current)
   }, [])
 
   useLayoutEffect(() => {
@@ -256,18 +270,8 @@ export default function App() {
       assetBytesRef.current.clear()
       assetRewritesRef.current.clear()
 
-      const parseStartedAt = performance.now()
-      const envelope = parseDocText(raw)
-      const markdown = stripLegacyFencedDivs(envelope.body)
-      if (!current.markdown) throw new Error('The Markdown parser is not ready.')
-      const content = current.markdown.parse(markdown)
-      const parseMs = performance.now() - parseStartedAt
-
-      envelopeRef.current = envelope
-      const stateInstallStartedAt = performance.now()
-      current.chain().setMeta('addToHistory', false).setContent(content).run()
-      const tiptapStateInstallMs = performance.now() - stateInstallStartedAt
-
+      const { parseMs, tiptapStateInstallMs } = installMarkdownSource(current, raw, { loading: true })
+      const envelope = readMarkdownEnvelope(current)
       setFrontmatterText(frontmatterInner(envelope.frontmatter))
       setFrontmatterOpen(Boolean(envelope.frontmatter))
       if (!fromLocalHandle) detachMarkdownFileHandle()
@@ -315,7 +319,6 @@ export default function App() {
 
   useEffect(() => {
     if (!editor) return
-    envelopeRef.current = { ...EMPTY_ENVELOPE }
     statusRef.current = 'ready'
     setStatus('ready')
   }, [editor])
@@ -408,6 +411,23 @@ export default function App() {
     }
   }, [])
 
+  const exportPng = useCallback(async () => {
+    const current = editorRef.current
+    if (!current) return { ok: false as const }
+    const stem = (fileNameRef.current ?? 'Untitled.md').replace(/\.(md|markdown)$/i, '')
+    const name = stem + '-pages.zip'
+    setPngState('exporting')
+    try {
+      const { data, pageCount } = await exportMarkdownPngPages(current.view.dom)
+      downloadMarkdownExport(data, name, 'application/zip')
+      setPngState('idle')
+      return { ok: true as const, fileName: name, pageCount }
+    } catch {
+      setPngState('failed')
+      return { ok: false as const }
+    }
+  }, [])
+
   const openPrintDialog = useCallback((): { ok: true } | { ok: false } => {
     const current = editorRef.current
     if (!current) return { ok: false }
@@ -447,9 +467,11 @@ export default function App() {
         try {
           let trace: LiveEditorExecutionTrace | undefined
           const registered = await executeMarkdownOperation(editor, command, {
+            setTheme: changePaper,
+            getFileName: () => fileNameRef.current,
             loadStaged: async ({ name, data, assetRootId }) => {
               const decodeStartedAt = performance.now()
-              const raw = new TextDecoder().decode(data)
+              const raw = new TextDecoder('utf-8', { ignoreBOM: true }).decode(data)
               const decodeMs = performance.now() - decodeStartedAt
               const phases = await loadText(name, raw, false)
               trace = {
@@ -462,9 +484,9 @@ export default function App() {
             },
             save: ({ saveAs }) => doSave(saveAs),
             exportDocx,
+            exportPng,
             openPrintDialog,
             setAutoSave: ({ enabled }) => setAutoSaveState(enabled),
-            setFrontmatter: ({ yaml }) => applyFrontmatter(yaml),
             setZoom: setZoomState,
           })
           if (registered.handled) {
@@ -479,6 +501,9 @@ export default function App() {
               return {
                 ok: true,
                 output: { ...registered.output },
+                ...(registered.checkpointRecovery === false ? {} : {
+                  recovery: { fileName: fileNameRef.current ?? 'Untitled.md', data: recoveryBytes(serializeCurrent()) },
+                }),
                 ...(trace ? { trace } : {}),
               }
             }
@@ -509,10 +534,10 @@ export default function App() {
       },
     })
   }, [
-    applyFrontmatter,
     doSave,
     editor,
     exportDocx,
+    exportPng,
     hydrateAssets,
     loadText,
     openPrintDialog,
@@ -540,7 +565,10 @@ export default function App() {
     const onKeyDown = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.altKey) return
       const key = event.key.toLowerCase()
-      if (key === 's') {
+      if (key === 'e' && !event.shiftKey) {
+        event.preventDefault()
+        setSourceOpen((open) => !open)
+      } else if (key === 's') {
         event.preventDefault()
         void doSave(event.shiftKey)
       } else if (key === 'p' && !event.shiftKey) {
@@ -597,13 +625,21 @@ export default function App() {
         editor={editor}
         disabled={status !== 'ready'}
         dirty={dirty}
+        paperTheme={paperTheme}
+        onPaperTheme={changePaper}
         onOpen={openFile}
         onSave={() => void doSave()}
         onExportDocx={() => void exportDocx()}
+        onExportPng={() => void exportPng()}
+        exportingPng={pngState === 'exporting'}
         onPrintPdf={() => void openPrintDialog()}
         autoSave={autoSave}
         onToggleAutoSave={setAutoSaveState}
         onInsertImage={insertImage}
+        outlineOpen={outlineOpen}
+        onToggleOutline={() => setOutlineOpen((open) => !open)}
+        sourceOpen={sourceOpen}
+        onToggleSource={() => setSourceOpen((open) => !open)}
         frontmatterOpen={frontmatterOpen}
         onToggleFrontmatter={() => setFrontmatterOpen((value) => !value)}
         fullscreen={getLiveEditorDisplayMode().mode === 'fullscreen'}
@@ -611,9 +647,22 @@ export default function App() {
       />
       {status === 'loading' && <div className="center-note">{t('loading')}</div>}
       <div className="app-main" hidden={status !== 'ready'}>
+        {outlineOpen && editor && editorActive && (
+          <OutlinePane
+            editor={editor}
+            width={outlineWidth}
+            onResize={setOutlineWidth}
+            onJump={(pos) => {
+              setSourceOpen(false)
+              setMarkdownSelection(editor, { from: pos + 1, to: pos + 1 })
+              requestAnimationFrame(() => editor.chain().focus().scrollIntoView().run())
+            }}
+          />
+        )}
         <div className="app-content">
+          {editor && editorActive && sourceOpen && <SourcePane editor={editor} />}
           {editorActive ? (
-            <div className="editor-scroll" ref={scrollRef}>
+            <div className="editor-scroll" hidden={sourceOpen} ref={scrollRef}>
               <div className="doc-page" style={{ zoom: zoom / 100 }}>
                 {frontmatterOpen && (
                   <FrontmatterPanel value={frontmatterText} onChange={applyFrontmatter} />
@@ -625,10 +674,13 @@ export default function App() {
             <div className="editor-workspace-suspended" aria-hidden="true" />
           )}
           <footer className="status-bar" aria-live="polite">
+            {blockFeedback && <span>{blockFeedback}</span>}
             <div className="status-left">
               {fileName && <span className="status-item status-file">{fileName}</span>}
+              {fileName && editor && <DocumentStats editor={editor} sourceView={sourceOpen} />}
             </div>
             <div className="status-right">
+              {pngState === 'failed' && <span role="alert">{t('exportPngFailed')}</span>}
               {statusText && (
                 <span className={'status-save status-' + saveState}>{statusText}</span>
               )}

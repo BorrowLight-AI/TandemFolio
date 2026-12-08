@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import { createElement } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
@@ -36,10 +37,16 @@ describe('Markdown Ribbon', () => {
             onOpen: () => undefined,
             onSave: () => undefined,
             onExportDocx: () => undefined,
+            onExportPng: () => undefined,
+            exportingPng: false,
             onPrintPdf: () => undefined,
             autoSave: false,
             onToggleAutoSave: () => undefined,
             onInsertImage: () => undefined,
+            outlineOpen: false,
+            onToggleOutline: () => undefined,
+            sourceOpen: false,
+            onToggleSource: () => undefined,
             frontmatterOpen: false,
             onToggleFrontmatter: () => undefined,
             fullscreen: false,
@@ -49,7 +56,7 @@ describe('Markdown Ribbon', () => {
       )
     })
 
-    for (const label of ['打开 Markdown', '导出 DOCX', '打印 / PDF', '全屏']) {
+    for (const label of ['打开 Markdown', '导出 DOCX', '打印 / PDF', '全屏', '大纲', '源码']) {
       const button = container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)
       expect(button, label).not.toBeNull()
       expect(button?.querySelector('svg'), label).not.toBeNull()
@@ -72,10 +79,16 @@ describe('Markdown Ribbon', () => {
             onOpen: () => undefined,
             onSave: () => undefined,
             onExportDocx: () => undefined,
+            onExportPng: () => undefined,
+            exportingPng: false,
             onPrintPdf: () => undefined,
             autoSave: false,
             onToggleAutoSave: () => undefined,
             onInsertImage: () => undefined,
+            outlineOpen: false,
+            onToggleOutline: () => undefined,
+            sourceOpen: false,
+            onToggleSource: () => undefined,
             frontmatterOpen: false,
             onToggleFrontmatter: () => undefined,
             fullscreen: false,
@@ -105,10 +118,16 @@ describe('Markdown Ribbon', () => {
             onOpen: () => undefined,
             onSave: () => undefined,
             onExportDocx: () => undefined,
+            onExportPng: () => undefined,
+            exportingPng: false,
             onPrintPdf: () => undefined,
             autoSave: false,
             onToggleAutoSave: () => undefined,
             onInsertImage: () => undefined,
+            outlineOpen: false,
+            onToggleOutline: () => undefined,
+            sourceOpen: false,
+            onToggleSource: () => undefined,
             frontmatterOpen: false,
             onToggleFrontmatter: () => undefined,
             fullscreen: false,

@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors: style the source view, outline and footnotes in the browser renderer. */
 /* Per-app accent (word-blue family) + markdown-only tokens.
  * Chrome tokens (surface/text/border/…) come from
  * @genoffice/ui/tokens.css; nothing here may shadow those names. */
@@ -289,7 +290,7 @@ button {
 }
 
 .doc-editor a {
-  color: var(--md-link);
+  color: var(--accent);
 }
 
 .doc-editor img {
@@ -1213,3 +1214,135 @@ div.tiptap-mathematics-render {
   min-width: 38px;
   text-align: right;
 }
+
+
+.md-outline {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  width: 232px;
+  min-height: 0;
+  border-right: 1px solid var(--border);
+  padding: 8px 4px;
+  overflow-y: auto;
+}
+
+.md-outline-resizer {
+  position: relative;
+  z-index: 1;
+  flex-shrink: 0;
+  width: 5px;
+  margin: 0 -2px 0 -3px;
+  cursor: col-resize;
+}
+
+.md-outline-resizer:hover,
+.md-outline-resizer.dragging {
+  background: var(--accent-soft);
+}
+
+.md-outline-title {
+  padding: 2px 10px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.md-outline-empty {
+  padding: 2px 10px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.md-outline-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.md-outline-item {
+  display: block;
+  width: 100%;
+  border: none;
+  background: none;
+  text-align: left;
+  padding-top: 5px;
+  padding-bottom: 5px;
+  padding-right: 8px;
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: var(--text);
+  border-radius: 4px;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.md-outline-item:hover {
+  background: var(--hover);
+}
+
+
+.md-source-pane {
+  flex: 1;
+  width: 100%;
+  resize: none;
+  border: 0;
+  padding: 1rem;
+  background: var(--surface);
+  color: var(--text);
+  font: 14px/1.55 ui-monospace, monospace;
+}
+
+.doc-editor sup.md-footnote-ref {
+  color: var(--accent);
+  cursor: pointer;
+  font-size: 0.78em;
+  line-height: 1;
+  padding: 0 1px;
+}
+
+.doc-editor sup.md-footnote-ref.ProseMirror-selectednode {
+  background: var(--md-selection);
+  border-radius: 3px;
+}
+
+.doc-editor .md-footnote-def {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  column-gap: 6px;
+  font-size: 0.92em;
+  color: var(--text-secondary);
+}
+
+.doc-editor > *:not(.md-footnote-def) + .md-footnote-def {
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+  margin-top: 8px;
+}
+
+.doc-editor .md-footnote-def-label {
+  cursor: pointer;
+  user-select: none;
+  white-space: pre;
+}
+
+.doc-editor .md-footnote-def-label:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.doc-editor .md-footnote-def-body > p {
+  margin: 0.15em 0;
+}
+
+.doc-editor .md-footnote-flash {
+  background: var(--md-selection);
+  border-radius: 3px;
+  transition: background 0.6s ease;
+}
+
+.doc-editor .md-block-id { opacity: 0.58; }
+.doc-editor .md-block-link { color: var(--accent); text-decoration: underline; cursor: pointer; }
+
+.rb-paper-theme { max-width: 8em; font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--border); border-radius: 4px; }

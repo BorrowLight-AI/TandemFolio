@@ -1,8 +1,10 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import type { Editor } from '@tiptap/core'
 
 export interface MarkdownTextMarks {
   readonly bold: boolean
   readonly italic: boolean
+  readonly highlight?: boolean
   readonly strike: boolean
   readonly code: boolean
   readonly link: string | null
@@ -17,6 +19,7 @@ export function getMarkdownTextMarks(editor: Editor): MarkdownTextMarks {
     bold: editor.isActive('bold'),
     italic: editor.isActive('italic'),
     strike: editor.isActive('strike'),
+    highlight: editor.isActive('highlight'),
     code: editor.isActive('code'),
     link: editor.isActive('link') && typeof href === 'string' ? href : null,
   }
@@ -43,20 +46,13 @@ export function setMarkdownTextMarks(
       message: `Markdown mark range ${input.from}..${input.to} is invalid for document size ${documentSize}.`,
     }
   }
-  if (
-    input.marks.code &&
-    (input.marks.bold || input.marks.italic || input.marks.strike || input.marks.link !== null)
-  ) {
-    return {
-      ok: false,
-      message: 'Markdown inline code cannot be combined with bold, italic, strike, or link.',
-    }
-  }
-
   let chain = editor.chain().focus().setTextSelection({ from, to })
   chain = input.marks.bold ? chain.setMark('bold') : chain.unsetMark('bold')
   chain = input.marks.italic ? chain.setMark('italic') : chain.unsetMark('italic')
   chain = input.marks.strike ? chain.setMark('strike') : chain.unsetMark('strike')
+  if (input.marks.highlight !== undefined) {
+    chain = input.marks.highlight ? chain.setMark('highlight') : chain.unsetMark('highlight')
+  }
   chain = input.marks.code ? chain.setMark('code') : chain.unsetMark('code')
   chain = input.marks.link ? chain.setLink({ href: input.marks.link }) : chain.unsetMark('link')
   chain.run()

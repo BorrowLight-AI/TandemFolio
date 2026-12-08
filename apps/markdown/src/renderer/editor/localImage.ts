@@ -1,5 +1,8 @@
+// Modified by TandemFolio contributors for session-bound local images.
 import { Image } from '@tiptap/extension-image'
-import type { Editor } from '@tiptap/core'
+import { Paragraph } from '@tiptap/extension-paragraph'
+import { Link } from '@tiptap/extension-link'
+import type { Editor, JSONContent } from '@tiptap/core'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { insertMarkdownImage, markdownImageDataUrl } from './image-actions'
 
@@ -8,6 +11,14 @@ let imageBaseDir: string | null = null
 
 export function setImageBaseDir(dir: string | null): void {
   imageBaseDir = dir
+}
+
+function decodeImagePath(path: string): string {
+  try {
+    return decodeURIComponent(path)
+  } catch {
+    return path
+  }
 }
 
 /**
@@ -27,7 +38,7 @@ export function resolveImageSrc(src: string, baseDir: string | null = imageBaseD
   if (src.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(src)) return toAssetUrl(src)
   if (/^[a-z][a-z0-9+.-]*:/i.test(src)) return src
   if (!baseDir) return src
-  return toAssetUrl(`${baseDir.replace(/\\/g, '/').replace(/\/$/, '')}/${src}`)
+  return toAssetUrl(`${baseDir.replace(/\\/g, '/').replace(/\/$/, '')}/${decodeImagePath(src)}`)
 }
 
 /**
@@ -37,7 +48,7 @@ export function resolveImageSrc(src: string, baseDir: string | null = imageBaseD
  */
 export function unresolveImageSrc(src: string, baseDir: string | null = imageBaseDir): string {
   if (!src.startsWith('md-asset://')) return src
-  let path = decodeURIComponent(src.slice('md-asset://'.length))
+  let path = decodeImagePath(src.slice('md-asset://'.length))
   // Windows drive paths were prefixed with '/' to form a valid URL path
   if (/^\/[a-zA-Z]:\//.test(path)) path = path.slice(1)
   if (baseDir) {
@@ -130,7 +141,45 @@ async function persistAndInsert(
  * In the browser/MCP host, pasted and dropped image files are embedded as data
  * URLs so the mounted renderer never requires filesystem or custom-protocol access.
  */
+const attr = (value: unknown) =>
+  String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+
+function imageMarkdown(attrs: JSONContent['attrs']): string {
+  const src = String(attrs?.authoredSrc ?? attrs?.src ?? '')
+  const alt = String(attrs?.alt ?? '')
+  const title = String(attrs?.title ?? '')
+  const escapedAlt = alt.replace(/[\\[\]]/g, '\\$&')
+  const destination = /[\s()<>\\"]/u.test(src) ? `<${src.replace(/[\\<>]/g, '\\$&')}>` : src
+  const titleText = title ? ` ${JSON.stringify(title)}` : ''
+  // markdown has no image size syntax; a sized picture keeps its HTML form
+  if (attrs?.width != null || attrs?.height != null) {
+    const parts = [`src="${attr(src)}"`]
+    if (alt) parts.push(`alt="${attr(alt)}"`)
+    if (title) parts.push(`title="${attr(title)}"`)
+    if (attrs.width != null) parts.push(`width="${attr(attrs.width)}"`)
+    if (attrs.height != null) parts.push(`height="${attr(attrs.height)}"`)
+    return `<img ${parts.join(' ')} />`
+  }
+  return `![${escapedAlt}](${destination}${titleText})`
+}
+
+/**
+ * Inline image node (markdown places `![alt](src)` inside paragraphs, headings,
+ * list items and table cells next to text; a block node there makes the
+ * document invalid and ProseMirror drops the image on the next re-parse). The
+ * DOM src is display-resolved while the stored attribute (and therefore the
+ * serialized markdown) keeps the authored path untouched. Pasted / dropped
+ * image files are persisted into `assets/` beside the file.
+ */
 export const LocalImage = Image.extend({
+  addOptions() {
+    return { ...this.parent!(), inline: true }
+  },
+
   addAttributes() {
     return {
       ...this.parent?.(),
@@ -150,10 +199,12 @@ export const LocalImage = Image.extend({
   },
 
   renderMarkdown: (node) => {
-    const src = String(node.attrs?.authoredSrc ?? node.attrs?.src ?? '')
-    const alt = String(node.attrs?.alt ?? '')
-    const title = String(node.attrs?.title ?? '')
-    return title ? `![${alt}](${src} "${title}")` : `![${alt}](${src})`
+    const image = imageMarkdown(node.attrs)
+    const link = node.marks?.find((mark) => mark.type === 'link')
+    if (!link) return image
+    const href = String(link.attrs?.href ?? '')
+    const title = String(link.attrs?.title ?? '')
+    return title ? `[${image}](${href} "${title}")` : `[${image}](${href})`
   },
 
   addProseMirrorPlugins() {
@@ -181,5 +232,33 @@ export const LocalImage = Image.extend({
         },
       }),
     ]
+  },
+})
+
+function markImages(
+  content: JSONContent[],
+  mark: { type: string; attrs: JSONContent['attrs'] },
+): JSONContent[] {
+  return content.map((node) => {
+    if (node.type === 'image') return { ...node, marks: [...(node.marks ?? []), mark] }
+    if (node.content) return { ...node, content: markImages(node.content, mark) }
+    return node
+  })
+}
+
+/** Link whose markdown parse also marks the images it wraps (the manager only marks text) */
+export const ImageAwareLink = Link.extend({
+  parseMarkdown: (token, helpers) => {
+    const attrs = { href: token.href, title: token.title || null }
+    const content = markImages(helpers.parseInline(token.tokens || []), { type: 'link', attrs })
+    return helpers.applyMark('link', content, attrs)
+  },
+})
+
+/** Paragraph whose markdown parse keeps a lone image inside it (the stock one lifts it out as a block) */
+export const ImageParagraph = Paragraph.extend({
+  parseMarkdown: (token, helpers) => {
+    const parsed = Paragraph.config.parseMarkdown!(token, helpers)
+    return Array.isArray(parsed) ? helpers.createNode('paragraph', undefined, parsed) : parsed
   },
 })

@@ -457,6 +457,7 @@ documentation remains intact; the file carries its modification notice.
 Candidate `genspark-ai/genoffice@91a9ae18403d4763a5da0053018743962d55ba61`, with the extraction baseline unchanged. Apache-2.0 and existing upstream notices apply. The table identifies the affected source, adapter and regression files; all paths are relative to the repository root.
 
 - DOCX comparison adapts `packages/docx-engine/src/compare.ts` from `4525025e` and the paragraph-mark writer from `d939f30e`. The renderer and Broker add lease-bound export-copy delivery. Custom XML parsing follows `35dbe62e` and `5f907f2f`; text statistics (shared in `packages/i18n/src/word-count.ts`) and viewport restoration follow `de1c4d55` and `1c39068a`. Native first-line character indents adapt `c0e7b66d` (#1898).
+- Markdown uses community `editor/outline.ts`, `markdown/markdownStyle.ts` and `markdown/sourceSplice.ts`. UI, footnotes, export and translation segments derive from the corresponding community Markdown sources. Inline highlighting (#2200), live word/character statistics (#2198) and table printing (#2430) use the same browser editor. Source snapshots, history and the typed routes are adapted to the mounted TipTap document.
 | Directory | Changed or newly retained files |
 | --- | --- |
 | `apps/docs/src/renderer` | `App.tsx`, `file-actions.ts`, `word-count.ts` |
@@ -468,7 +469,17 @@ Candidate `genspark-ai/genoffice@91a9ae18403d4763a5da0053018743962d55ba61`, with
 | `apps/docs/src/shared` | `lite-api.ts` |
 | `apps/docs/tests` | `char-indent-save.test.ts`, `context-menu.test.ts`, `operation-registry.test.ts`, `paragraph-revision-decisions.test.ts`, `save-keeps-viewport.test.ts`, `word-count.test.ts` |
 | `apps/docs` | `vite.renderer.config.ts` |
+| `apps/markdown/src/renderer` | `App.tsx`, `styles.css` |
+| `apps/markdown/src/renderer/components` | `OutlinePane.tsx`, `Ribbon.tsx`, `SourcePane.tsx`, `icons.tsx` |
+| `apps/markdown/src/renderer/editor` | `extensions.ts`, `footnote.ts`, `frontmatter-actions.ts`, `highlight.ts`, `outline.ts`, `slashCommand.ts`, `text-mark-actions.ts` |
 | `apps/markdown/src/renderer/export` | `docxExport.ts`, `printHtml.ts` |
+| `apps/markdown/src/renderer/host` | `browser-files.ts` |
+| `apps/markdown/src/renderer/i18n` | `strings.ts` |
+| `apps/markdown/src/renderer/markdown` | `markdownStyle.ts`, `source-document.ts`, `sourceSplice.ts` |
+| `apps/markdown/src/renderer/operations` | `baseline.ts`, `catalog.ts`, `registry.ts` |
+| `apps/markdown/tests` | `highlight-mark.test.ts`, `markdown-nodes.test.ts`, `operation-registry.test.ts`, `print-html.test.ts`, `ribbon.test.ts` |
+| `apps/mcp-server/src` | `server.ts` |
+| `apps/mcp-server/tests` | `execute-tool.test.ts` |
 | `packages/docx-engine/src` | `compare.ts`, `generate.ts`, `index.ts`, `parse.ts`, `patch.ts`, `types.ts`, `xml-utils.ts` |
 | `packages/docx-engine/tests` | `char-unit-indents.test.ts`, `compare-redline.test.ts`, `custom-xml-run.test.ts`, `ppr-format-fidelity.test.ts`, `sdt.test.ts` |
 | `packages/i18n/src` | `word-count.ts` |
@@ -579,3 +590,6 @@ Reviewed community tree `genspark-ai/genoffice@91a9ae18403d4763a5da0053018743962
 | Area | Reviewed community source | Local adaptation |
 | --- | --- | --- |
 | Word | `packages/docx-engine/src/{compare,revision-xml}.ts`, Docs review and comparison controls | Independent review-copy options, paired DrawingML/VML stories and selective review through the mounted ProseMirror transaction |
+| Markdown | `apps/markdown/src/renderer/editor/{blockId,wikilink}.ts`, `markdown-themes.css`, `shared/markdown-theme.ts`, localized labels | Current-document block identity and fragment lookup, scoped paper palettes and local view preference |
+
+Markdown palette reference attributions are included in the source of `apps/markdown/src/shared/markdown-theme.ts` and in NOTICE. No vault, desktop transport, external service or product model pipeline is required by these routes.

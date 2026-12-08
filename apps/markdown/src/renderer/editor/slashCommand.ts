@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors: insert linked footnotes through the shared renderer action.
 import { Extension } from '@tiptap/core'
 import type { Editor, Range } from '@tiptap/core'
 import { Suggestion } from '@tiptap/suggestion'
@@ -11,6 +12,7 @@ import {
 } from './block-type-actions'
 import { setMarkdownListType, type MarkdownListType } from './list-actions'
 import { insertMarkdownDivider, insertMarkdownTable } from './structure-actions'
+import { insertFootnote } from './footnote'
 import { openMathCreate } from './mathEdit'
 
 export interface SlashItem {
@@ -133,6 +135,15 @@ export function buildSlashItems(extra?: { insertImage?: () => void }): SlashItem
       labelKey: 'insertHr',
       keywords: ['divider', 'rule', '---'],
       run: applySlashDivider,
+    },
+    {
+      id: 'footnote',
+      labelKey: 'insertFootnote',
+      keywords: ['footnote', 'endnote', 'reference', 'citation'],
+      run: (editor, range) => {
+        chain(editor, range).run()
+        insertFootnote(editor)
+      },
     },
     {
       id: 'math',

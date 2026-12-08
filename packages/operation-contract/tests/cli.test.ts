@@ -76,9 +76,14 @@ describe('generate-operation-manifest CLI', () => {
     const manifest = JSON.parse(await readFile(outputPath, 'utf8')) as {
       operations: Array<{ id: string; compatibilityAliases?: string[] }>
     }
-    expect(manifest.operations).toHaveLength(25)
+    expect(manifest.operations).toHaveLength(32)
     expect(manifest.operations).toEqual(
       expect.arrayContaining([
+        expect.objectContaining({id: 'markdown.block.copy_link', undoable: true}),
+        expect.objectContaining({id: 'markdown.view.set_theme', mutates: false}),
+        expect.objectContaining({id: 'markdown.document.get_source', mutates: false}),
+        expect.objectContaining({id: 'markdown.outline.list', mutates: false}),
+        expect.objectContaining({id: 'markdown.document.export_png', effects: ['persistence']}),
         expect.objectContaining({
           id: 'markdown.document.load_staged',
           visibility: 'internal',

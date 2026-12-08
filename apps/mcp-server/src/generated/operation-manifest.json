@@ -10248,6 +10248,42 @@
         "selection"
       ],
       "effects": [
+        "document"
+      ],
+      "family": "block",
+      "format": "markdown",
+      "id": "markdown.block.copy_link",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "link": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "link"
+        ],
+        "type": "object"
+      },
+      "risk": "low",
+      "summary": "Return a link to the selected block in this file. Add a durable Markdown identifier when needed.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document",
+        "selection"
+      ],
+      "effects": [
         "document",
         "selection"
       ],
@@ -10524,6 +10560,112 @@
         "document"
       ],
       "effects": [
+        "persistence"
+      ],
+      "family": "document",
+      "format": "markdown",
+      "id": "markdown.document.export_png",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "exported": {
+            "type": "boolean"
+          },
+          "fileName": {
+            "type": "string"
+          },
+          "pageCount": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "exported",
+          "fileName",
+          "pageCount"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Download the current Markdown as a ZIP containing one 192 DPI PNG per A4 page.",
+      "undoable": false,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [],
+      "family": "document",
+      "format": "markdown",
+      "id": "markdown.document.get_source",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "maximum": 32768,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "mutates": false,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "nextOffset": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "text": {
+            "type": "string"
+          },
+          "totalLength": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "text",
+          "offset",
+          "nextOffset",
+          "totalLength"
+        ],
+        "type": "object"
+      },
+      "risk": "low",
+      "summary": "Read the exact Markdown that Save would write, including frontmatter and line endings. Offsets use UTF-16 code units.",
+      "undoable": false,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
         "document",
         "selection"
       ],
@@ -10741,6 +10883,75 @@
         "document"
       ],
       "effects": [
+        "document",
+        "selection"
+      ],
+      "family": "document",
+      "format": "markdown",
+      "id": "markdown.document.set_source",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "risk": "high",
+      "summary": "Replace the full Markdown source including its YAML frontmatter in the mounted editor.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document",
+        "selection"
+      ],
+      "effects": [
+        "document",
+        "selection"
+      ],
+      "family": "footnote",
+      "format": "markdown",
+      "id": "markdown.footnote.insert",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "risk": "low",
+      "summary": "Insert a numbered reference at the active caret and focus its new footnote definition.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
         "document"
       ],
       "family": "frontmatter",
@@ -10768,7 +10979,7 @@
       },
       "risk": "low",
       "summary": "Set or remove the complete raw YAML frontmatter envelope.",
-      "undoable": false,
+      "undoable": true,
       "visibility": "agent"
     },
     {
@@ -11130,6 +11341,86 @@
       "atomic": true,
       "compatibilityAliases": [],
       "context": [
+        "document"
+      ],
+      "effects": [],
+      "family": "outline",
+      "format": "markdown",
+      "id": "markdown.outline.list",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "mutates": false,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "level": {
+                  "maximum": 6,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "pos": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "level",
+                "pos",
+                "text"
+              ],
+              "type": "object"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          "nextOffset": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "total": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "nextOffset"
+        ],
+        "type": "object"
+      },
+      "risk": "low",
+      "summary": "Read the mounted outline in document order. Each position precedes its heading in the editor.",
+      "undoable": false,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
         "document",
         "selection"
       ],
@@ -11407,6 +11698,9 @@
               "code": {
                 "type": "boolean"
               },
+              "highlight": {
+                "type": "boolean"
+              },
               "italic": {
                 "type": "boolean"
               },
@@ -11454,6 +11748,66 @@
       "risk": "low",
       "summary": "Set the complete inline-mark state of one explicit Markdown range.",
       "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "view"
+      ],
+      "family": "view",
+      "format": "markdown",
+      "id": "markdown.view.set_theme",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "theme": {
+            "enum": [
+              "default",
+              "notion-light",
+              "notion-dark",
+              "drake-dark",
+              "blubook",
+              "nord",
+              "newsprint"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "theme"
+        ],
+        "type": "object"
+      },
+      "mutates": false,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "theme": {
+            "enum": [
+              "default",
+              "notion-light",
+              "notion-dark",
+              "drake-dark",
+              "blubook",
+              "nord",
+              "newsprint"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "theme"
+        ],
+        "type": "object"
+      },
+      "risk": "low",
+      "summary": "Set the local reading-paper palette for the mounted Markdown editor.",
+      "undoable": false,
       "visibility": "agent"
     },
     {
