@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors. See docs/migration/provenance.md.
 /**
  * What-If Analysis › Goal Seek: solve one input cell so a formula cell hits a
  * target, Excel-style (secant method, Excel's default limits: 100 iterations,
@@ -24,7 +25,7 @@ const MAX_CHANGE = 0.001
 /// Runs `mutate` and resolves after the recalc it triggers. The listener is
 /// attached before the write so the end event cannot be missed; the timeout
 /// only covers edits that trigger no recalculation at all.
-function mutateAndAwaitRecalc(
+export function mutateAndAwaitRecalc(
   runtime: UniverRuntime,
   mutate: () => void,
   suppressJournal: boolean,

@@ -112,6 +112,7 @@ import { installCellClipAnchorFix } from './cell-clip-anchor-fix'
 import { installRichTextBidiFix } from './rich-text-bidi-fix'
 import { installRtlGridMirror } from './rtl-grid-mirror'
 import { installRtlTextDirectionFix } from './rtl-text-fix'
+import { applyDataTable } from './data-table'
 import { solveGoalSeek } from './goal-seek'
 import { workbookStructureLocked } from './workbook-protection'
 import { applyWorkbookProtectedRanges } from './protected-range-actions'
@@ -3155,6 +3156,11 @@ export function App(): React.JSX.Element {
         onApplyFormula={(formula) => handleApplyFormulaImpl(dataToolsContext(), formula)}
         onCreateSubtotal={(config) => handleCreateSubtotalImpl(dataToolsContext(), config)}
         onCreateConsolidate={(config) => handleCreateConsolidateImpl(dataToolsContext(), config)}
+        onDataTable={input => {
+          const runtime = univerRef.current
+          if (!runtime) return Promise.reject(new Error(t('appWorkbookNotReady')))
+          return applyDataTable(runtime, input)
+        }}
         onGoalSeek={(setCell, toValue, byCell) => {
           const runtime = univerRef.current
           if (!runtime) return Promise.reject(new Error(t('appWorkbookNotReady')))

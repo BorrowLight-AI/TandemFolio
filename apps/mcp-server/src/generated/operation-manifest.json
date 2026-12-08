@@ -21651,6 +21651,69 @@
       "visibility": "agent"
     },
     {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "calculation",
+      "format": "xlsx",
+      "id": "xlsx.calculation.data_table",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "columnInputCell": {
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "rowInputCell": {
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          },
+          "tableRange": {
+            "maxLength": 25,
+            "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}:[A-Za-z]{1,3}[1-9][0-9]{0,6}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tableRange"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "cells": {
+            "maximum": 10000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "column",
+              "row",
+              "grid"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "cells"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Evaluate a one- or two-variable data table on the active sheet and write the results as values.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
       "atomic": false,
       "compatibilityAliases": [],
       "context": [

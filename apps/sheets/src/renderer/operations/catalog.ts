@@ -64,6 +64,19 @@ export const xlsxOperationCatalog = {
   format: 'xlsx',
   operations: [
     {
+      id: 'xlsx.calculation.data_table', format: 'xlsx', family: 'calculation', visibility: 'agent',
+      summary: 'Evaluate a one- or two-variable data table on the active sheet and write the results as values.',
+      inputSchema: { type: 'object', properties: {
+        tableRange: { type: 'string', maxLength: 25, pattern: '^[A-Za-z]{1,3}[1-9][0-9]{0,6}:[A-Za-z]{1,3}[1-9][0-9]{0,6}$' },
+        rowInputCell: { type: 'string', pattern: '^[A-Za-z]{1,3}[1-9][0-9]{0,6}$' },
+        columnInputCell: { type: 'string', pattern: '^[A-Za-z]{1,3}[1-9][0-9]{0,6}$' },
+      }, required: ['tableRange'], additionalProperties: false },
+      outputSchema: { type: 'object', properties: {
+        kind: { type: 'string', enum: ['column', 'row', 'grid'] }, cells: { type: 'integer', minimum: 1, maximum: 10000 },
+      }, required: ['kind', 'cells'], additionalProperties: false },
+      risk: 'medium', context: ['document'], effects: ['document'], mutates: true, undoable: true, atomic: true, compatibilityAliases: [],
+    },
+    {
       id: 'xlsx.calculation.goal_seek',
       format: 'xlsx',
       family: 'calculation',

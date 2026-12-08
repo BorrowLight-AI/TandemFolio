@@ -76,6 +76,7 @@ import {
 import { journalSize, recordNoteChange, type HeaderFooterParts } from '../edit-journal'
 import { applyWorkbookFormulaView } from '../formula-view'
 import { quadraticFormulaError } from '../formula-cost'
+import { applyDataTable } from '../data-table'
 import { solveGoalSeek } from '../goal-seek'
 import {
   applyCalculationMode,
@@ -1257,6 +1258,14 @@ const handlers = {
       return { ok: false, error: 'execution_failed', message: result.error }
     }
     return { ok: true, output: { mode, scheme, name: result.name } }
+  },
+  'xlsx.calculation.data_table': async (args, services) => {
+    const runtime = services.runtime()
+    if (!runtime) throw new Error('Open an XLSX workbook first.')
+    const result = await applyDataTable(runtime, { tableRange: String(args.tableRange),
+      rowInputCell: (args.rowInputCell as string | undefined) ?? null,
+      columnInputCell: (args.columnInputCell as string | undefined) ?? null })
+    return { ok: true, output: { ...result } }
   },
   'xlsx.calculation.goal_seek': async (arguments_, services) => {
     const runtime = services.runtime()

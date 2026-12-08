@@ -32,6 +32,7 @@ import type { SubtotalConfig } from './SubtotalDialog'
 import type { ConsolidateConfig } from './consolidate'
 import type { HeaderFooterResult } from './HeaderFooterDialog'
 import type { HeaderFooterParts } from './header-footer-types'
+import type { DataTableInput, DataTableOutcome } from './data-table'
 import type { GoalSeekResult } from './goal-seek'
 import type { AllowEditRange } from './AllowEditRangesDialog'
 
@@ -63,6 +64,7 @@ const HeaderFooterDialog = lazy(() =>
     default: HeaderFooterDialog,
   })),
 )
+const DataTableDialog = lazy(() => import('./DataTableDialog').then(({ DataTableDialog }) => ({ default: DataTableDialog })))
 const GoalSeekDialog = lazy(() =>
   import('./GoalSeekDialog').then(({ GoalSeekDialog }) => ({ default: GoalSeekDialog })),
 )
@@ -221,6 +223,7 @@ interface ExcelShellProps {
   readonly onApplyFormula: (formula: string) => string | null
   readonly onCreateSubtotal: (config: SubtotalConfig) => string | null
   readonly onCreateConsolidate: (config: ConsolidateConfig) => string | null
+  readonly onDataTable: (input: DataTableInput) => Promise<DataTableOutcome>
   readonly onGoalSeek: (setCell: string, toValue: number, byCell: string) => Promise<GoalSeekResult>
   /// Prefill for the Consolidate reference input (current multi-cell selection).
   readonly onGetConsolidateDefault: () => string
@@ -278,6 +281,7 @@ export function ExcelShell({
   onCreateSubtotal,
   onCreateConsolidate,
   onGoalSeek,
+  onDataTable,
   onGetConsolidateDefault,
   onApplyHeaderFooter,
   onUndo,
@@ -312,6 +316,7 @@ export function ExcelShell({
   const [insertFunctionCat, setInsertFunctionCat] = useState<string | null>(null)
   const [showSubtotalDialog, setShowSubtotalDialog] = useState(false)
   const [showConsolidateDialog, setShowConsolidateDialog] = useState(false)
+  const [showDataTable, setShowDataTable] = useState(false)
   const [showGoalSeekDialog, setShowGoalSeekDialog] = useState(false)
   const [showAllowEditRanges, setShowAllowEditRanges] = useState(false)
   const [showGoTo, setShowGoTo] = useState(false)
@@ -476,6 +481,7 @@ export function ExcelShell({
               setInsertFunctionCat(command.slice('insert-function-open:'.length))
             else if (command === 'subtotal-open') setShowSubtotalDialog(true)
             else if (command === 'consolidate-open') setShowConsolidateDialog(true)
+            else if (command === 'data-table-open') setShowDataTable(true)
             else if (command === 'goal-seek-open') setShowGoalSeekDialog(true)
             else if (command === 'allow-edit-ranges-open') setShowAllowEditRanges(true)
             else if (command === 'goto-open') setShowGoTo(true)
@@ -641,6 +647,7 @@ export function ExcelShell({
           onClose={() => setShowConsolidateDialog(false)}
         />
       )}
+      {showDataTable && <DataTableDialog initialRange={onGetConsolidateDefault()} onApply={onDataTable} onClose={() => setShowDataTable(false)} />}
       {showGoalSeekDialog && (
         <GoalSeekDialog
           initialSetCell={onGetActiveCell()}
@@ -2048,13 +2055,10 @@ function Ribbon({
           />
         </RibbonGroup>
         <RibbonGroup label={t('appGroupForecast')}>
-          <RibbonButton
-            large
-            label={t('appWhatIfAnalysis')}
-            detail="Goal Seek"
-            symbol="❔"
-            onClick={() => onCommand('goal-seek-open')}
-          />
+          {largeMenu(t('appWhatIfAnalysis'), '❔', t('appWhatIfAnalysis'), [
+            { value: 'goal-seek-open', label: t('dlgGoalSeekTitle') },
+            { value: 'data-table-open', label: t('dlgDataTableTitle') },
+          ])}
         </RibbonGroup>
         <RibbonGroup label={t('appGroupOutline')}>
           {largeMenu(t('appOutlineGroup'), '⊟', t('appOutlineGroupTitle'), [
