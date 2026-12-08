@@ -1,6 +1,8 @@
+// Modified by TandemFolio contributors for browser handout printing.
 import type { zh } from './zh'
 
 export const es = {
+  appSmartArtUnavailable: 'Esta acción no está disponible para este nodo SmartArt',
   appPhPromptTitle: 'Haga clic para agregar título',
   appPhPromptSubtitle: 'Haga clic para agregar subtítulo',
   appPhPromptBody: 'Haga clic para agregar texto',
@@ -55,8 +57,8 @@ export const es = {
   appStatusEquationInserted: 'Ecuación insertada',
   appStatusVideoInserted: 'Video insertado (incrustado en el .pptx; se reproduce en PowerPoint)',
   appStatusAudioInserted: 'Audio insertado (incrustado en el .pptx)',
-  appStatusModel3dInserted:
-    'Modelo 3D incrustado (el lienzo muestra un marcador de posición; el archivo del modelo se guarda en el .pptx)',
+  appStatusModel3dNoPreview: 'No se pudo dibujar el modelo 3D aquí; su imagen no cambia',
+  appStatusModel3dInserted: 'Modelo 3D insertado en la diapositiva',
   appStatusRecordingEmpty: 'La grabación está vacía; no se insertó nada',
   appStatusRecordingInserted:
     'Grabación de pantalla insertada en la diapositiva actual (webm incrustado)',
@@ -128,6 +130,7 @@ export const es = {
   appCtxMoveSectionDown: 'Bajar sección',
   appCtxCut: 'Cortar',
   appCtxCopy: 'Copiar',
+  appCtxCopyAsImage: 'Copiar como imagen',
   appCtxPaste: 'Pegar',
   appCtxInsertRowAbove: 'Insertar fila encima',
   appCtxInsertRowBelow: 'Insertar fila debajo',
@@ -148,7 +151,9 @@ export const es = {
   appPrintLayoutFull: 'Diapositivas de página completa',
   appPrintLayoutHandout2: 'Documentos (2 por página)',
   appPrintLayoutHandout3: 'Documentos (3 por página)',
+  appPrintLayoutHandout4: 'Documentos (4 por página)',
   appPrintLayoutHandout6: 'Documentos (6 por página)',
+  appPrintLayoutHandout9: 'Documentos (9 por página)',
   appPrintLayoutNotes: 'Páginas de notas',
   appPrintRange: 'Intervalo',
   appPrintRangeAll: 'Todas las diapositivas',
@@ -160,6 +165,9 @@ export const es = {
   appPrintPortrait: 'Vertical',
   appPrintLandscape: 'Horizontal',
   appPrintFrame: 'Enmarcar diapositivas',
+  appPrintOrderGroup: 'Orden de las diapositivas',
+  appPrintOrderHorizontal: 'Horizontal',
+  appPrintOrderVertical: 'Vertical',
   appPrintHidden: 'Imprimir diapositivas ocultas',
   appPrintPageCount: '{n} páginas',
   appPrintNoPages: 'No hay diapositivas para imprimir',
@@ -191,6 +199,7 @@ export const es = {
   appCtxAlignBottom: 'Alinear en la parte inferior',
   appCtxDistributeH: 'Distribuir horizontalmente',
   appCtxDistributeV: 'Distribuir verticalmente',
+  appCtxEditPoints: 'Modificar puntos',
   appCtxDelete: 'Eliminar',
   appMasterTitle: 'Patrón de diapositivas',
   appMasterClose: 'Cerrar vista Patrón',
@@ -221,6 +230,15 @@ export const es = {
   appStatusBarSlide: 'Diapositiva {current} de {total}',
   appStatusBarReady: 'Listo',
   appMediaCloseTitle: 'Cerrar (Esc)',
+  appRecordTitle: 'Grabar narración',
+  appRecordSummary:
+    'Duración de la grabación: {duration}. ¿Guardar la narración y el tiempo de cada diapositiva?',
+  appRecordDiscard: 'No guardar',
+  appRecordSave: 'Guardar',
+  appStatusRecordSaved:
+    'Narración guardada en {count} diapositivas (PowerPoint también la reproduce)',
+  appStatusRecordFailed: 'No se pudo guardar la grabación',
+  appStatusNarrationCleared: 'Narración borrada',
   appRehearseTitle: 'Ensayar intervalos',
   appRehearseSummary:
     'La duración total de la presentación fue {duration}. ¿Desea guardar los intervalos de las diapositivas para el avance automático?',

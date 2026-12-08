@@ -1,7 +1,8 @@
+// Modified by TandemFolio contributors for the native 3D model context tab.
 import type { RenderNode } from '@genoffice/pptx-render'
 
-export type ContextElementType = 'table' | 'chart' | 'picture' | 'shape' | 'textShape' | null
-export type ContextTab = 'tableDesign' | 'chartDesign' | 'pictureFormat'
+export type ContextElementType = 'table' | 'chart' | 'picture' | 'model3d' | 'shape' | 'textShape' | null
+export type ContextTab = 'tableDesign' | 'chartDesign' | 'pictureFormat' | 'model3dFormat'
 
 function nodeHasVisibleText(node: RenderNode): boolean {
   if (node.type === 'text' || node.type === 'shape') {
@@ -13,6 +14,7 @@ function nodeHasVisibleText(node: RenderNode): boolean {
 }
 
 export function contextElementTypeForNode(node: RenderNode): ContextElementType {
+  if (node.type === 'picture' && node.model3d) return 'model3d'
   if (node.type === 'table' || node.type === 'chart' || node.type === 'picture') return node.type
   if (node.type === 'shape') return nodeHasVisibleText(node) ? 'textShape' : 'shape'
   if (node.type === 'group') return nodeHasVisibleText(node) ? 'textShape' : 'shape'
@@ -22,6 +24,7 @@ export function contextElementTypeForNode(node: RenderNode): ContextElementType 
 export function contextTabForElement(type: ContextElementType): ContextTab | null {
   if (type === 'table') return 'tableDesign'
   if (type === 'chart') return 'chartDesign'
+  if (type === 'model3d') return 'model3dFormat'
   if (type === 'picture' || type === 'shape' || type === 'textShape') return 'pictureFormat'
   return null
 }

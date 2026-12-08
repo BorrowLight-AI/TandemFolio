@@ -445,6 +445,7 @@ resource/performance budgets.
 
 - DOCX comparisons produce independent redlines for ordinary table row and column edits. The review editor applies group decisions, native Undo and physical save/reopen. Footnote and comment text patching preserves empty paragraphs, fonts and entity spelling in unchanged runs.
 - The Sheets Select Data dialog and `xlsx.chart.set_series` share series types and primary/secondary axis assignments. The mounted pivot dialog, `xlsx.pivot.add` and `xlsx.pivot.update` share value modes and their base coordinates. Existing worksheet note artwork and author metadata are preserved during save.
+- PPTX can copy selected objects to the clipboard as a transparent PNG. Outline, fill and position are captured from the mounted presentation. Master and layout artwork can be inserted through the drawing canvas or `pptx.master.object.add`.
 | Docs | Native text revisions in corresponding header/footer parts, scoped summaries, accept/reject via TipTap history, physical save and reopen. Verified against matching and shared parts and a LibreOffice DOCX round trip. |
 | Markdown | Native Word note links with part-local relationships and formatted labels. A note edit retains the hyperlink’s unaffected text. Verified the repeated number and clickable destination in a LibreOffice PDF. |
 | Slides | Table Design and the existing typed style route write native GUIDs and row/column flags, retain direct cell formatting and share Undo, Redo and Save. |

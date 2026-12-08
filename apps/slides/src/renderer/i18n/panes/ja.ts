@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for native slide narration.
 import type { zh } from './zh'
 
 export const ja = {
@@ -274,6 +275,11 @@ export const ja = {
 
   paneShowEndedClick: 'スライドショーの最後です。クリックで終了。',
   paneShowEnded: 'スライドショーの最後です。',
+  paneShowRecording: '録音中',
+  paneShowRecordPaused: '一時停止中',
+  paneShowRecordPause: '一時停止',
+  paneShowRecordResume: '再開',
+  paneShowRecordFailed: '使用できるマイクがありません：録音されていません',
   paneShowRehearseTip: 'リハーサル：現在のスライドの時間 / 合計時間',
   paneShowRehearseTotal: '合計 {time}',
   paneFormatDelete: '要素を削除',

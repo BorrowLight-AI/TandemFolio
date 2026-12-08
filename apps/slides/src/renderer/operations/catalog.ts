@@ -1,10 +1,86 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import type { OperationCatalog } from '@tandemfolio/operation-contract'
+import { diagramLayouts, diagramNodeActions } from '../../shared/native-smartart'
+import { TABLE_STYLE_ID } from '../../shared/table-style'
 import { SHAPE_GALLERY_GROUPS } from '@genoffice/ui'
 
 const pptxObjectKinds = [
   'textbox',
   ...SHAPE_GALLERY_GROUPS.flatMap((group) => group.shapes.map((shape) => shape.prst)),
 ]
+
+const diagramPath = { type: 'array', maxItems: 128, items: { type: 'integer', minimum: 0 } } as const
+const modelTarget = {
+  slideIndex: { type: 'integer', minimum: 0, maximum: 100_000 },
+  objectId: { type: 'string', minLength: 1, maxLength: 256 },
+} as const
+const equationIndex = { type: 'integer', minimum: 0 } as const
+const equationLatex = { type: 'string', minLength: 1, maxLength: 32_768 } as const
+const equationAddress = {
+  groupId: modelTarget.objectId,
+  objectId: modelTarget.objectId,
+  paragraph: equationIndex,
+  cell: {
+    type: 'object',
+    properties: { row: equationIndex, column: equationIndex },
+    required: ['row', 'column'],
+    additionalProperties: false,
+  },
+} as const
+
+const modelAngle = {
+  type: 'number',
+  minimum: -2147483648 / 60_000,
+  maximum: 2147483647 / 60_000,
+} as const
+const modelAngles = { xDegrees: modelAngle, yDegrees: modelAngle, zDegrees: modelAngle } as const
+
+const narrationIndex = { type: 'integer', minimum: 0, maximum: 100_000 } as const
+const changedNarration = {
+  type: 'object',
+  properties: { changedSlides: { type: 'integer', minimum: 0, maximum: 10_000 } },
+  required: ['changedSlides'],
+  additionalProperties: false,
+} as const
+
+const pptxAnimationSchema = {
+  type: 'object',
+  properties: {
+    objectId: { type: 'string', minLength: 1, maxLength: 256 },
+    effect: {
+      type: 'string',
+      enum: [
+        'appear',
+        'fade',
+        'flyIn',
+        'wipe',
+        'wipeDown',
+        'splitIn',
+        'bounce',
+        'flipIn',
+        'zoom',
+        'pulse',
+        'spin',
+        'grow',
+        'teeter',
+        'disappear',
+        'fadeOut',
+        'flyOut',
+        'wipeOut',
+        'shrink',
+        'zoomOut',
+        'motionPath',
+      ],
+    },
+    trigger: { type: 'string', enum: ['onClick', 'withPrev', 'afterPrev'] },
+    durationMs: { type: 'number', minimum: 0, maximum: 86_400_000 },
+    delayMs: { type: 'number', minimum: 0, maximum: 86_400_000 },
+    motionPath: { type: 'string', minLength: 1, maxLength: 100_000 },
+    paragraph: { type: 'integer', minimum: 0, maximum: 100_000 },
+  },
+  required: ['objectId', 'effect', 'trigger', 'durationMs', 'delayMs'],
+  additionalProperties: false,
+} as const
 
 const pptxChartKinds = [
   'bar',
@@ -28,7 +104,7 @@ const pptxChartSeriesSchema = {
     name: { type: 'string', maxLength: 1_000 },
     values: {
       type: 'array',
-      items: { type: 'number', minimum: -1e15, maximum: 1e15 },
+      items: { type: ['number', 'null'], minimum: -1e15, maximum: 1e15 },
       minItems: 1,
       maxItems: 10_000,
     },
@@ -100,9 +176,81 @@ const pptxEditParagraphSchema = {
   additionalProperties: false,
 } as const
 
+const pptxArtworkProperties = {
+  kind: { type: 'string', enum: pptxObjectKinds },
+  xEmu: { type: 'number', minimum: -914_400_000, maximum: 914_400_000 },
+  yEmu: { type: 'number', minimum: -914_400_000, maximum: 914_400_000 },
+  widthEmu: { type: 'number', minimum: 0, maximum: 914_400_000 },
+  heightEmu: { type: 'number', minimum: 0, maximum: 914_400_000 },
+  text: { type: 'string', maxLength: 1_000_000 },
+  paragraphs: {
+    type: 'array',
+    items: pptxEditParagraphSchema,
+    minItems: 1,
+    maxItems: 1_000,
+  },
+  fillColor: { type: 'string', pattern: '^#[0-9A-Fa-f]{6}$' },
+  stroke: {
+    type: 'object',
+    properties: {
+      color: { type: 'string', pattern: '^#[0-9A-Fa-f]{6}$' },
+      widthEmu: { type: 'number', minimum: 1, maximum: 9_144_000 },
+    },
+    required: ['color', 'widthEmu'],
+    additionalProperties: false,
+  },
+} as const
+
 export const pptxOperationCatalog = {
   format: 'pptx',
   operations: [
+    {
+      id: 'pptx.animation.list',
+      format: 'pptx',
+      family: 'animation',
+      summary:
+        'Read a page of effects in the mounted animation pane, including native motion paths and object ids.',
+      visibility: 'agent',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          slideIndex: { type: 'integer', minimum: 0, maximum: 100_000 },
+          offset: { type: 'integer', minimum: 0 },
+          limit: { type: 'integer', minimum: 1, maximum: 100 },
+        },
+        required: ['slideIndex'],
+        additionalProperties: false,
+      },
+      outputSchema: {
+        type: 'object',
+        properties: {
+          items: {
+            type: 'array',
+            maxItems: 100,
+            items: {
+              type: 'object',
+              properties: {
+                ...pptxAnimationSchema.properties,
+                index: { type: 'integer', minimum: 0 },
+              },
+              required: [...pptxAnimationSchema.required, 'index'],
+              additionalProperties: false,
+            },
+          },
+          total: { type: 'integer', minimum: 0 },
+          nextOffset: { type: ['integer', 'null'], minimum: 0 },
+        },
+        required: ['items', 'total', 'nextOffset'],
+        additionalProperties: false,
+      },
+      risk: 'low',
+      context: ['document'],
+      effects: [],
+      mutates: false,
+      undoable: false,
+      atomic: true,
+      compatibilityAliases: [],
+    },
     {
       id: 'pptx.animation.set',
       format: 'pptx',
@@ -115,44 +263,7 @@ export const pptxOperationCatalog = {
           slideIndex: { type: 'integer', minimum: 0, maximum: 100_000 },
           animations: {
             type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                objectId: { type: 'string', minLength: 1, maxLength: 256 },
-                effect: {
-                  type: 'string',
-                  enum: [
-                    'appear',
-                    'fade',
-                    'flyIn',
-                    'wipe',
-                    'wipeDown',
-                    'splitIn',
-                    'bounce',
-                    'flipIn',
-                    'zoom',
-                    'pulse',
-                    'spin',
-                    'grow',
-                    'teeter',
-                    'disappear',
-                    'fadeOut',
-                    'flyOut',
-                    'wipeOut',
-                    'shrink',
-                    'zoomOut',
-                    'motionPath',
-                  ],
-                },
-                trigger: { type: 'string', enum: ['onClick', 'withPrev', 'afterPrev'] },
-                durationMs: { type: 'number', minimum: 0, maximum: 86_400_000 },
-                delayMs: { type: 'number', minimum: 0, maximum: 86_400_000 },
-                motionPath: { type: 'string', minLength: 1, maxLength: 100_000 },
-                paragraph: { type: 'integer', minimum: 0, maximum: 100_000 },
-              },
-              required: ['objectId', 'effect', 'trigger', 'durationMs', 'delayMs'],
-              additionalProperties: false,
-            },
+            items: pptxAnimationSchema,
             maxItems: 10_000,
           },
         },
@@ -163,6 +274,39 @@ export const pptxOperationCatalog = {
         type: 'object',
         properties: { animationCount: { type: 'integer', minimum: 0, maximum: 10_000 } },
         required: ['animationCount'],
+        additionalProperties: false,
+      },
+      risk: 'medium',
+      context: ['document'],
+      effects: ['document'],
+      mutates: true,
+      undoable: true,
+      atomic: true,
+      compatibilityAliases: [],
+    },
+    {
+      id: 'pptx.animation.set_motion_path',
+      format: 'pptx',
+      family: 'animation',
+      summary:
+        'Edit one native M/L/C/Z motion path by its animation-pane index and object id, preserving other effects.',
+      visibility: 'agent',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          slideIndex: { type: 'integer', minimum: 0, maximum: 100_000 },
+          index: { type: 'integer', minimum: 0 },
+          objectId: pptxAnimationSchema.properties.objectId,
+          motionPath: pptxAnimationSchema.properties.motionPath,
+          expectedPath: pptxAnimationSchema.properties.motionPath,
+        },
+        required: ['slideIndex', 'index', 'objectId', 'motionPath'],
+        additionalProperties: false,
+      },
+      outputSchema: {
+        type: 'object',
+        properties: { changed: { type: 'boolean' } },
+        required: ['changed'],
         additionalProperties: false,
       },
       risk: 'medium',
@@ -505,6 +649,39 @@ export const pptxOperationCatalog = {
       compatibilityAliases: [],
     },
     {
+      id: 'pptx.document.open_print_dialog',
+      format: 'pptx',
+      family: 'document',
+      summary:
+        'Open the mounted print dialog with a layout and slide order for the user to confirm.',
+      visibility: 'agent',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          layout: {
+            type: 'string',
+            enum: ['full', 'handout2', 'handout3', 'handout4', 'handout6', 'handout9', 'notes'],
+          },
+          order: { type: 'string', enum: ['horizontal', 'vertical'] },
+        },
+        required: [],
+        additionalProperties: false,
+      },
+      outputSchema: {
+        type: 'object',
+        properties: { opened: { type: 'boolean', enum: [true] } },
+        required: ['opened'],
+        additionalProperties: false,
+      },
+      risk: 'low',
+      context: ['document'],
+      effects: ['view'],
+      mutates: true,
+      undoable: false,
+      atomic: true,
+      compatibilityAliases: [],
+    },
+    {
       id: 'pptx.document.save',
       format: 'pptx',
       family: 'document',
@@ -566,6 +743,125 @@ export const pptxOperationCatalog = {
       effects: ['persistence'],
       mutates: true,
       undoable: false,
+      atomic: true,
+      compatibilityAliases: [],
+    },
+    {
+      id: 'pptx.equation.insert',
+      format: 'pptx',
+      family: 'equation',
+      visibility: 'agent',
+      summary:
+        'Insert native Office Math in a new text box or at a UTF-16 text offset in a paragraph or table cell.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          slideIndex: modelTarget.slideIndex,
+          latex: equationLatex,
+          target: {
+            type: 'object',
+            properties: { ...equationAddress, offset: equationIndex },
+            required: ['objectId', 'paragraph', 'offset'],
+            additionalProperties: false,
+          },
+        },
+        required: ['slideIndex', 'latex'],
+        additionalProperties: false,
+      },
+      outputSchema: {
+        type: 'object',
+        properties: { objectId: modelTarget.objectId },
+        required: ['objectId'],
+        additionalProperties: false,
+      },
+      risk: 'medium',
+      context: ['document'],
+      effects: ['document'],
+      mutates: true,
+      undoable: true,
+      atomic: true,
+      compatibilityAliases: [],
+    },
+    {
+      id: 'pptx.equation.list',
+      format: 'pptx',
+      family: 'equation',
+      visibility: 'agent',
+      summary:
+        'List equations in slide order with their native object, paragraph, run, optional cell and editable LaTeX.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          slideIndex: modelTarget.slideIndex,
+          objectId: modelTarget.objectId,
+          offset: equationIndex,
+          limit: { type: 'integer', minimum: 1, maximum: 100 },
+        },
+        required: ['slideIndex'],
+        additionalProperties: false,
+      },
+      outputSchema: {
+        type: 'object',
+        properties: {
+          total: equationIndex,
+          nextOffset: { type: ['integer', 'null'], minimum: 0 },
+          items: {
+            type: 'array',
+            maxItems: 100,
+            items: {
+              type: 'object',
+              properties: {
+                ...equationAddress,
+                run: equationIndex,
+                text: { type: 'string' },
+                latex: { type: ['string', 'null'] },
+              },
+              required: ['objectId', 'paragraph', 'run', 'text', 'latex'],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ['total', 'nextOffset', 'items'],
+        additionalProperties: false,
+      },
+      risk: 'low',
+      context: ['document'],
+      effects: [],
+      mutates: false,
+      undoable: false,
+      atomic: true,
+      compatibilityAliases: [],
+    },
+    {
+      id: 'pptx.equation.update',
+      format: 'pptx',
+      family: 'equation',
+      visibility: 'agent',
+      summary:
+        'Replace one native equation. Optionally check its previously read LaTeX before applying the edit.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          slideIndex: modelTarget.slideIndex,
+          ...equationAddress,
+          run: equationIndex,
+          latex: equationLatex,
+          expectedLatex: { type: 'string' },
+        },
+        required: ['slideIndex', 'objectId', 'paragraph', 'run', 'latex'],
+        additionalProperties: false,
+      },
+      outputSchema: {
+        type: 'object',
+        properties: { changed: { type: 'boolean' } },
+        required: ['changed'],
+        additionalProperties: false,
+      },
+      risk: 'medium',
+      context: ['document'],
+      effects: ['document'],
+      mutates: true,
+      undoable: true,
       atomic: true,
       compatibilityAliases: [],
     },
@@ -645,6 +941,7 @@ export const pptxOperationCatalog = {
             properties: {
               kind: { type: 'string', enum: ['url', 'slide'] },
               url: { type: 'string', minLength: 1, maxLength: 8_192 },
+              tooltip: { type: 'string', maxLength: 2_048 },
               slideIndex: { type: 'integer', minimum: 0, maximum: 100_000 },
             },
             required: ['kind'],
@@ -780,6 +1077,48 @@ export const pptxOperationCatalog = {
         type: 'object',
         properties: { objectId: { type: 'string', minLength: 1, maxLength: 256 } },
         required: ['objectId'],
+        additionalProperties: false,
+      },
+      risk: 'medium',
+      context: ['document'],
+      effects: ['document'],
+      mutates: true,
+      undoable: true,
+      atomic: true,
+      compatibilityAliases: [],
+    },
+    {
+      id: 'pptx.master.object.add',
+      format: 'pptx',
+      family: 'master',
+      summary:
+        'Insert a text box, preset shape, line, or connector into a slide master or layout part.',
+      visibility: 'agent',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          partPath: {
+            type: 'string',
+            pattern: '^ppt/(slideMasters/slideMaster|slideLayouts/slideLayout)[0-9]+\\.xml$',
+          },
+          ...pptxArtworkProperties,
+          flipH: { type: 'boolean' },
+          flipV: { type: 'boolean' },
+        },
+        required: ['partPath', 'kind', 'xEmu', 'yEmu', 'widthEmu', 'heightEmu'],
+        additionalProperties: false,
+      },
+      outputSchema: {
+        type: 'object',
+        properties: {
+          added: { type: 'boolean', enum: [true] },
+          partPath: {
+            type: 'string',
+            pattern: '^ppt/(slideMasters/slideMaster|slideLayouts/slideLayout)[0-9]+\\.xml$',
+          },
+          objectId: { type: 'string' },
+        },
+        required: ['added', 'partPath', 'objectId'],
         additionalProperties: false,
       },
       risk: 'medium',
@@ -1090,6 +1429,170 @@ export const pptxOperationCatalog = {
       compatibilityAliases: [],
     },
     {
+      id: 'pptx.model3d.get_rotation',
+      format: 'pptx',
+      family: 'model3d',
+      visibility: 'agent',
+      summary: 'Read the native x, y and z orientation of an embedded 3D model in degrees.',
+      inputSchema: {
+        type: 'object',
+        properties: modelTarget,
+        required: ['slideIndex', 'objectId'],
+        additionalProperties: false,
+      },
+      outputSchema: {
+        type: 'object',
+        properties: modelAngles,
+        required: ['xDegrees', 'yDegrees', 'zDegrees'],
+        additionalProperties: false,
+      },
+      risk: 'low',
+      context: ['document'],
+      effects: [],
+      mutates: false,
+      undoable: false,
+      atomic: true,
+      compatibilityAliases: [],
+    },
+    {
+      id: 'pptx.model3d.set_rotation',
+      format: 'pptx',
+      family: 'model3d',
+      visibility: 'agent',
+      summary:
+        'Rotate an embedded model in degrees and render its new native poster as one undo step.',
+      inputSchema: {
+        type: 'object',
+        properties: { ...modelTarget, ...modelAngles },
+        required: ['slideIndex', 'objectId', 'xDegrees', 'yDegrees', 'zDegrees'],
+        additionalProperties: false,
+      },
+      outputSchema: {
+        type: 'object',
+        properties: { changed: { type: 'boolean' } },
+        required: ['changed'],
+        additionalProperties: false,
+      },
+      risk: 'medium',
+      context: ['document'],
+      effects: ['document'],
+      mutates: true,
+      undoable: true,
+      atomic: true,
+      compatibilityAliases: [],
+    },
+    {
+      id: 'pptx.narration.clear',
+      format: 'pptx',
+      family: 'narration',
+      visibility: 'agent',
+      summary:
+        'Remove recorded narration from selected slides, preserving timings and other media.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          slideIndexes: { type: 'array', items: narrationIndex, minItems: 1, maxItems: 10_000 },
+        },
+        required: ['slideIndexes'],
+        additionalProperties: false,
+      },
+      outputSchema: changedNarration,
+      risk: 'medium',
+      context: ['document'],
+      effects: ['document'],
+      mutates: true,
+      undoable: true,
+      atomic: true,
+      compatibilityAliases: [],
+    },
+    {
+      id: 'pptx.narration.get',
+      format: 'pptx',
+      family: 'narration',
+      visibility: 'agent',
+      summary:
+        'Read embedded slide narration, its PCM duration, advance time and show playback settings.',
+      inputSchema: {
+        type: 'object',
+        properties: { slideIndex: narrationIndex },
+        required: ['slideIndex'],
+        additionalProperties: false,
+      },
+      outputSchema: {
+        type: 'object',
+        properties: {
+          slideIndex: narrationIndex,
+          advanceMs: { type: ['integer', 'null'], minimum: 0 },
+          showNarration: { type: 'boolean' },
+          useTimings: { type: 'boolean' },
+          recordings: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                objectId: { type: 'string' },
+                durationMs: { type: ['integer', 'null'], minimum: 0 },
+              },
+              required: ['objectId', 'durationMs'],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ['slideIndex', 'advanceMs', 'recordings', 'showNarration', 'useTimings'],
+        additionalProperties: false,
+      },
+      risk: 'low',
+      context: ['document'],
+      effects: [],
+      mutates: false,
+      undoable: false,
+      atomic: true,
+      compatibilityAliases: [],
+    },
+    {
+      id: 'pptx.narration.set',
+      format: 'pptx',
+      family: 'narration',
+      visibility: 'agent',
+      summary:
+        'Replace recorded audio and slide timings together with 16-bit PCM WAV data (100 MiB total).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          slides: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 10_000,
+            items: {
+              type: 'object',
+              properties: {
+                slideIndex: narrationIndex,
+                data: {
+                  type: 'string',
+                  minLength: 4,
+                  maxLength: 139_810_136,
+                  pattern: '^[A-Za-z0-9+/]*={0,2}$',
+                },
+                advanceMs: { type: 'integer', minimum: 0, maximum: 86_400_000 },
+              },
+              required: ['slideIndex', 'data'],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ['slides'],
+        additionalProperties: false,
+      },
+      outputSchema: changedNarration,
+      risk: 'high',
+      context: ['document'],
+      effects: ['document'],
+      mutates: true,
+      undoable: true,
+      atomic: true,
+      compatibilityAliases: [],
+    },
+    {
       id: 'pptx.notes.set',
       format: 'pptx',
       family: 'notes',
@@ -1128,28 +1631,7 @@ export const pptxOperationCatalog = {
         type: 'object',
         properties: {
           slideIndex: { type: 'integer', minimum: 0, maximum: 100_000 },
-          kind: { type: 'string', enum: pptxObjectKinds },
-          xEmu: { type: 'number', minimum: -914_400_000, maximum: 914_400_000 },
-          yEmu: { type: 'number', minimum: -914_400_000, maximum: 914_400_000 },
-          widthEmu: { type: 'number', minimum: 0, maximum: 914_400_000 },
-          heightEmu: { type: 'number', minimum: 0, maximum: 914_400_000 },
-          text: { type: 'string', maxLength: 1_000_000 },
-          paragraphs: {
-            type: 'array',
-            items: pptxEditParagraphSchema,
-            minItems: 1,
-            maxItems: 1_000,
-          },
-          fillColor: { type: 'string', pattern: '^#[0-9A-Fa-f]{6}$' },
-          stroke: {
-            type: 'object',
-            properties: {
-              color: { type: 'string', pattern: '^#[0-9A-Fa-f]{6}$' },
-              widthEmu: { type: 'number', minimum: 1, maximum: 9_144_000 },
-            },
-            required: ['color', 'widthEmu'],
-            additionalProperties: false,
-          },
+          ...pptxArtworkProperties,
         },
         required: ['slideIndex', 'kind', 'xEmu', 'yEmu', 'widthEmu', 'heightEmu'],
         additionalProperties: false,
@@ -1169,6 +1651,44 @@ export const pptxOperationCatalog = {
       effects: ['document', 'selection'],
       mutates: true,
       undoable: true,
+      atomic: true,
+      compatibilityAliases: [],
+    },
+    {
+      id: 'pptx.object.copy_as_image',
+      format: 'pptx',
+      family: 'object',
+      summary:
+        'Copy explicit objects from one slide to the system clipboard as one transparent PNG. The browser must permit clipboard writes.',
+      visibility: 'agent',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          slideIndex: { type: 'integer', minimum: 0, maximum: 100_000 },
+          objectIds: {
+            type: 'array',
+            items: { type: 'string', minLength: 1, maxLength: 256 },
+            minItems: 1,
+            maxItems: 100,
+          },
+        },
+        required: ['slideIndex', 'objectIds'],
+        additionalProperties: false,
+      },
+      outputSchema: {
+        type: 'object',
+        properties: {
+          width: { type: 'integer', minimum: 1, maximum: 8192 },
+          height: { type: 'integer', minimum: 1, maximum: 8192 },
+        },
+        required: ['width', 'height'],
+        additionalProperties: false,
+      },
+      risk: 'low',
+      context: ['document'],
+      effects: ['persistence'],
+      mutates: false,
+      undoable: false,
       atomic: true,
       compatibilityAliases: [],
     },
@@ -2639,8 +3159,8 @@ export const pptxOperationCatalog = {
       inputSchema: {
         type: 'object',
         properties: {
-          widthEmu: { type: 'integer', minimum: 914_400, maximum: 91_440_000 },
-          heightEmu: { type: 'integer', minimum: 914_400, maximum: 91_440_000 },
+          widthEmu: { type: 'integer', minimum: 914_400, maximum: 51_206_400 },
+          heightEmu: { type: 'integer', minimum: 914_400, maximum: 51_206_400 },
         },
         required: ['widthEmu', 'heightEmu'],
         additionalProperties: false,
@@ -2746,6 +3266,25 @@ export const pptxOperationCatalog = {
       undoable: true,
       atomic: true,
       compatibilityAliases: [],
+    },
+    {
+      id: 'pptx.smartart.edit',format:'pptx',family:'smartart',visibility:'agent',
+      summary:'Change native SmartArt node text or hierarchy, choose a supported layout, or change the colour scheme.',
+      inputSchema:{type:'object',properties:{...modelTarget,action:{type:'string',enum:[...diagramNodeActions,'setLayout','setColors']},path:diagramPath,
+        text:{type:'string',maxLength:32767},layout:{type:'string',enum:diagramLayouts},colors:{type:'string',minLength:1,maxLength:64}},
+        required:['slideIndex','objectId','action'],additionalProperties:false},
+      outputSchema:{type:'object',properties:{objectId:{type:'string'},path:diagramPath},required:['objectId','path'],additionalProperties:false},
+      risk:'medium',context:['document'],effects:['document'],mutates:true,undoable:true,atomic:true,compatibilityAliases:[],
+    },
+    {
+      id: 'pptx.smartart.inspect', format: 'pptx', family: 'smartart', visibility: 'agent',
+      summary: 'Read a native SmartArt frame, its layout and the paths of its editable diagram items.',
+      inputSchema: { type: 'object', properties: { ...modelTarget, offset:{type:'integer',minimum:0}, limit:{type:'integer',minimum:1,maximum:200} },
+        required:['slideIndex','objectId'], additionalProperties:false },
+      outputSchema: { type:'object', properties:{ layout:{type:'string'},colors:{type:'string'},textOnly:{type:'boolean'},total:{type:'integer'},
+        nodes:{type:'array',maxItems:200,items:{type:'object',properties:{path:diagramPath,text:{type:'string'}},required:['path','text'],additionalProperties:false}}},
+        required:['textOnly','total','nodes'], additionalProperties:false },
+      risk:'low',context:['document'],effects:[],mutates:false,undoable:false,atomic:true,compatibilityAliases:[],
     },
     {
       id: 'pptx.table.add',
@@ -3003,8 +3542,13 @@ export const pptxOperationCatalog = {
               'fullBorder',
             ],
           },
+          styleId: { type: 'string', maxLength: 38, pattern: TABLE_STYLE_ID.source },
           firstRow: { type: 'boolean' },
           bandedRows: { type: 'boolean' },
+          lastRow: { type: 'boolean' },
+          firstColumn: { type: 'boolean' },
+          lastColumn: { type: 'boolean' },
+          bandedColumns: { type: 'boolean' },
           shadingColor: { type: ['string', 'null'], pattern: '^(?:#[0-9A-Fa-f]{6}|none)$' },
           borderColor: { type: 'string', pattern: '^#[0-9A-Fa-f]{6}$' },
           borderWidthPt: { type: 'number', minimum: 0.01, maximum: 1_000 },

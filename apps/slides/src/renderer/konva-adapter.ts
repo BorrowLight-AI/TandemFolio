@@ -1173,6 +1173,7 @@ export function presetToShapeKind(preset: string | undefined): ShapeKind {
 /** Absolute positioning of one glyph run as Konva Text (relative to the text box top-left). */
 export interface GlyphDraw {
   text: string
+  image?: { url: string; width: number; height: number }
   x: number
   /** Konva Text y = top, derived from the baseline: baselineY - ascent ≈ fontSize*0.8 */
   y: number
@@ -1423,7 +1424,10 @@ export function glyphToDraw(run: GlyphRun): GlyphDraw {
   return {
     text: run.text,
     x: run.x,
-    y: run.baselineY - konvaBaselineAscent(family, run.fontSizePx, effectiveBold, run.italic),
+    y: run.baselineY - (run.equation ? (run.ascentPx ?? 0) : konvaBaselineAscent(family, run.fontSizePx, effectiveBold, run.italic)),
+    ...(run.image && run.equation ? { image: {
+      url: run.image, width: run.widthPx, height: (run.ascentPx ?? 0) + run.equation.descentPx,
+    } } : {}),
     fontSize: run.fontSizePx,
     fontFamily: family,
     fill: normalizeColor(run.color),

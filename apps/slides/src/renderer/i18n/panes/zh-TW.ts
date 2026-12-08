@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for native slide narration.
 import type { zh } from './zh'
 
 export const zhTW = {
@@ -272,6 +273,11 @@ export const zhTW = {
 
   paneShowEndedClick: '放映結束，按一下離開。',
   paneShowEnded: '放映結束。',
+  paneShowRecording: '正在錄製',
+  paneShowRecordPaused: '已暫停',
+  paneShowRecordPause: '暫停',
+  paneShowRecordResume: '繼續',
+  paneShowRecordFailed: '沒有可用的麥克風：未錄製任何內容',
   paneShowRehearseTip: '排練計時：目前頁停留 / 總時長',
   paneShowRehearseTotal: '總時長 {time}',
   paneFormatDelete: '刪除元素',

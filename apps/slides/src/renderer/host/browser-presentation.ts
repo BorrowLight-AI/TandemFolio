@@ -1,7 +1,17 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
+import { currentAfterHistory } from '../history-selection'
 import { Buffer } from 'buffer'
+import { TABLE_STYLE_ID } from '../../shared/table-style'
+import { isValidSlideLength } from '../slide-size'
+import { equationRun, equationLatex, insertEquationAt } from '../equation-run'
+import { parseMotionPath } from '../motion-path-edit'
+import { NO_ROTATION, type Model3dRotation } from '@genoffice/pptx-engine/model3d'
+import { elementDurableId } from '@genoffice/pptx-engine/identity'
+import { renderModelPoster } from '../model3d/scene'
 import { buildRenderSlide, EMU_PER_PX_96, type RenderSlide } from '@genoffice/pptx-render'
 import type {
   ElementClipboardItem,
+  NativeDiagramEdit,
   OpenedPptx,
   Paragraph,
   Slide,
@@ -10,6 +20,16 @@ import type {
   TextElement,
 } from '@genoffice/pptx-engine'
 import type {
+  NativeArtwork,
+  InsertEquationOp,
+  UpdateEquationOp,
+  EquationTextTarget,
+  SlideEquation,
+  MasterArtwork,
+  SetMotionPathOp,
+  SetModel3dViewOp,
+  NarrationSlideInput,
+  SlideNarration,
   DeleteElementOp,
   EditParagraph,
   EditTextOp,
@@ -96,7 +116,8 @@ function canReplaceElementText(element: SlideElement): boolean {
 interface PresentationHistoryEntry {
   readonly bytes: Uint8Array
   readonly activeSlide: number
-  readonly selectedIds: string[]
+  readonly selectedRefs: string[]
+  readonly narrationGenerations: ReadonlyMap<string, number>
   readonly dirty: boolean
 }
 
@@ -105,6 +126,8 @@ export class BrowserPresentation {
   #dirty = false
   #activeSlide = 0
   #selectedIds: string[] = []
+  #narrationGenerations: ReadonlyMap<string, number> = new Map()
+  #nextNarrationGeneration = 0
   #elementClipboard: { items: ElementClipboardItem[]; pasteCount: number } | null = null
   #slideClipboard: { bundle: SlideBundle; pictureData?: string } | null = null
   #lastSlidePaste: { afterIndex: number; historyLength: number } | null = null
@@ -149,6 +172,20 @@ export class BrowserPresentation {
     return this.#opened.deck.slides.length
   }
 
+  get slideKeys(): string[] {
+    return this.#opened.deck.slides.map(
+      (slide) => slide.path + '#' + (this.#narrationGenerations.get(slide.path) ?? 0),
+    )
+  }
+
+  #forgetNarrationSlide(path: string): void {
+    // PowerPoint part names can be reused after deletion, also on a new branch of history.
+    this.#narrationGenerations = new Map(this.#narrationGenerations).set(
+      path,
+      ++this.#nextNarrationGeneration,
+    )
+  }
+
   get size(): { cx: number; cy: number } {
     return { ...this.#opened.deck.size }
   }
@@ -162,27 +199,56 @@ export class BrowserPresentation {
   }
 
   async #snapshotHistory(): Promise<PresentationHistoryEntry> {
+    const bytes = await (await engine()).savePptx(this.#opened)
+    const elements = this.#opened.deck.slides[this.#activeSlide]?.elements ?? []
+    const selectedRefs = this.#selectedIds.flatMap((id) => {
+      const el = elements.find((element) => element.id === id)
+      const ref = el && elementDurableId(el)
+      return ref ? [ref] : []
+    })
     return {
-      bytes: await (await engine()).savePptx(this.#opened),
+      bytes,
       activeSlide: this.#activeSlide,
-      selectedIds: [...this.#selectedIds],
+      selectedRefs,
+      narrationGenerations: this.#narrationGenerations,
       dirty: this.#dirty,
     }
   }
 
-  async #restoreHistory(entry: PresentationHistoryEntry): Promise<void> {
+  async #restoreHistory(entry: PresentationHistoryEntry, keepCurrentPart = false): Promise<void> {
+    const before = this.#opened.deck.slides
+    const currentPart = before[this.#activeSlide]?.path
     this.#opened = await (await engine()).openPptx(entry.bytes)
-    this.#activeSlide = Math.min(entry.activeSlide, this.slideCount - 1)
-    this.#selectedIds = entry.selectedIds.filter((id) =>
-      this.#opened.deck.slides[this.#activeSlide]?.elements.some((element) => element.id === id),
+    this.#narrationGenerations = entry.narrationGenerations
+    const retained = new Set(this.#opened.deck.slides.map((s) => s.path))
+    for (const old of before) {
+      if (!retained.has(old.path)) this.#forgetNarrationSlide(old.path)
+    }
+    this.#activeSlide = currentAfterHistory(
+      this.#opened.deck.slides,
+      entry.activeSlide,
+      keepCurrentPart && before.length === this.slideCount ? currentPart : undefined,
     )
+    this.#restoreSelectedRefs(entry)
     this.#dirty = entry.dirty
     this.#transformPreview = false
     this.#masterParts.clear()
   }
 
-  async #recordHistory(): Promise<void> {
-    this.#history.push(await this.#snapshotHistory())
+  async #recordHistory(before?: PresentationHistoryEntry): Promise<void> {
+    this.#pushHistory(before ?? (await this.#snapshotHistory()))
+  }
+
+  #restoreSelectedRefs(entry: PresentationHistoryEntry): void {
+    this.#selectedIds = []
+    if (this.#activeSlide !== entry.activeSlide || !entry.selectedRefs.length) return
+    const elements = this.#opened.deck.slides[this.#activeSlide]?.elements ?? []
+    const idsByRef = new Map(elements.map((el) => [elementDurableId(el), el.id]))
+    this.#selectedIds = entry.selectedRefs.flatMap((ref) => idsByRef.get(ref) ?? [])
+  }
+
+  #pushHistory(before: PresentationHistoryEntry): void {
+    this.#history.push(before)
     if (this.#history.length > 50) this.#history.shift()
     this.#redo.length = 0
   }
@@ -195,13 +261,22 @@ export class BrowserPresentation {
     return null
   }
 
-  select(slideIndex: number, ids: readonly string[]): number {
-    if (!this.#opened.deck.slides[slideIndex]) throw new Error(`Unknown slide: ${slideIndex + 1}`)
+  get selection() {
+    return { slideIndex: this.#activeSlide, objectIds: [...this.#selectedIds] }
+  }
+
+  select(slideIndex: number, ids: readonly string[], fromCanvas = false): number {
+    if (!this.#opened.deck.slides[slideIndex]) {
+      if (fromCanvas) return -1
+      throw new Error(`Unknown slide: ${slideIndex + 1}`)
+    }
     const existing = new Set(
       this.#opened.deck.slides[slideIndex]!.elements.map((element) => element.id),
     )
-    if (ids.some((id) => !existing.has(id)))
+    if (ids.some((id) => !existing.has(id))) {
+      if (fromCanvas) return -1
       throw new Error('The selection contains an unknown object.')
+    }
     this.#activeSlide = slideIndex
     this.#selectedIds = [...new Set(ids)].slice(0, 100)
     return this.#selectedIds.length
@@ -269,10 +344,12 @@ export class BrowserPresentation {
 
   async deleteActiveSlide(slideIndex = this.#activeSlide): Promise<number> {
     if (this.slideCount <= 1) throw new Error('A presentation must keep at least one slide.')
-    if (!this.#opened.deck.slides[slideIndex]) throw new Error(`Unknown slide: ${slideIndex + 1}`)
+    const slide = this.#opened.deck.slides[slideIndex]
+    if (!slide) throw new Error(`Unknown slide: ${slideIndex + 1}`)
     await this.#recordHistory()
     const removed = (await engine()).deleteSlide(this.#opened, slideIndex)
     if (!removed) throw new Error('A presentation must keep at least one slide.')
+    this.#forgetNarrationSlide(slide.path)
     this.#activeSlide = Math.min(slideIndex, this.slideCount - 1)
     this.#selectedIds = []
     this.#dirty = true
@@ -532,27 +609,158 @@ export class BrowserPresentation {
     return this.render(op.slideIndex, width)
   }
 
+  listEquations(slideIndex: number): SlideEquation[] {
+    const slide = this.#opened.deck.slides[slideIndex]
+    if (!slide) throw new Error('Equation slide was not found.')
+    const items: SlideEquation[] = []
+    function collect(target: EquationTextTarget, paragraphs?: Paragraph[]) {
+      paragraphs?.forEach((p, paragraph) =>
+        p.runs.forEach((r, run) => {
+          if (r.rawXml && r.text === r.originalMathText)
+            items.push({ ...target, paragraph, run, latex: equationLatex(r), text: r.text })
+        }),
+      )
+    }
+    for (const element of slide.elements) {
+      if (element.type === 'text' || element.type === 'shape')
+        collect({ objectId: element.id }, element.text?.paragraphs)
+      if (element.type === 'group') {
+        for (const child of element.children)
+          if (child.type === 'text' || child.type === 'shape')
+            collect({ objectId: child.id, groupId: element.id }, child.text?.paragraphs)
+      }
+      if (element.type === 'table')
+        element.rows.forEach((cells, row) =>
+          cells.forEach((c, column) => {
+            if (!c.merged)
+              collect({ objectId: element.id, cell: { row, column } }, c.text?.paragraphs)
+          }),
+        )
+    }
+    return items
+  }
+
+  #equationElement(slide: Slide, target: EquationTextTarget) {
+    if (target.groupId) {
+      const group = slide.elements.find((el) => el.id === target.groupId)
+      return group?.type === 'group'
+        ? group.children.find((el) => el.id === target.objectId)
+        : undefined
+    }
+    return slide.elements.find((el) => el.id === target.objectId)
+  }
+
+  #equationParagraphs(slide: Slide, target: EquationTextTarget) {
+    const element = this.#equationElement(slide, target)
+    if (element?.type === 'table' && target.cell && !target.groupId) {
+      const cell = element.rows[target.cell.row]?.[target.cell.column]
+      if (cell && !cell.merged) return cell.text?.paragraphs
+    }
+    if (element && !target.cell && (element.type === 'text' || element.type === 'shape'))
+      return element.text?.paragraphs
+  }
+
+  async #writeTextParagraphs(slide: Slide, target: EquationTextTarget, paragraphs: Paragraph[]) {
+    const before = await this.#snapshotHistory()
+    if (target.cell) {
+      if (
+        !(await engine()).editTableCellText(
+          slide,
+          target.objectId,
+          target.cell.row,
+          target.cell.column,
+          paragraphs,
+        )
+      )
+        return false
+    } else {
+      const element = this.#equationElement(slide, target)
+      if (!element || (element.type !== 'text' && element.type !== 'shape') || !element.text)
+        return false
+      if (target.groupId) {
+        const member = { ...element, text: { ...element.text, paragraphs } } as TextElement
+        if (!(await engine()).patchGroupChildText(slide, target.groupId, member)) return false
+      } else element.dirty = true
+      element.text.paragraphs = paragraphs
+    }
+    this.#pushHistory(before)
+    this.#dirty = true
+    return true
+  }
+
+  async updateEquation(op: UpdateEquationOp, width = 960) {
+    const slide = this.#opened.deck.slides[op.slideIndex]
+    if (!slide) return null
+    const paragraphs = this.#equationParagraphs(slide, op)
+    const para = paragraphs?.[op.paragraph]
+    const old = para?.runs[op.run]
+    if (!para || !old?.rawXml || old.text !== old.originalMathText) return null
+    const current = equationLatex(old)
+    if (op.expectedLatex !== undefined && current !== op.expectedLatex)
+      throw new Error('The selected equation has changed.')
+    if (current === null) throw new Error('This equation cannot be changed losslessly as LaTeX.')
+    if (!op.latex.trim()) throw new Error('Provide a nonempty LaTeX equation.')
+    const next = equationRun(op.latex, /<m:oMathPara\b/.test(old.rawXml))
+    if (equationLatex(next) === current)
+      return { changed: false, slide: this.render(op.slideIndex, width) }
+    const updated = paragraphs!.slice()
+    const runs = para.runs.slice()
+    runs[op.run] = { ...old, ...next }
+    updated[op.paragraph] = { ...para, runs }
+    if (!(await this.#writeTextParagraphs(slide, op, updated))) return null
+    return { changed: true, slide: this.render(op.slideIndex, width) }
+  }
+
+  async insertEquation(op: InsertEquationOp, width = 960) {
+    const slide = this.#opened.deck.slides[op.slideIndex]
+    if (!slide) return null
+    if (!op.latex.trim()) throw new Error('Provide a nonempty LaTeX equation.')
+    if (op.target) {
+      const paragraphs = this.#equationParagraphs(slide, op.target)
+      if (!paragraphs) return null
+      const index = op.target.paragraph
+      const p = paragraphs[index] ?? (!paragraphs.length && index === 0 ? { runs: [] } : undefined)
+      if (!p) return null
+      const updated = paragraphs.slice()
+      updated[index] = insertEquationAt(p, op.target.offset, op.latex)
+      if (!(await this.#writeTextParagraphs(slide, op.target, updated))) return null
+      return { objectId: op.target.objectId, slide: this.render(op.slideIndex, width) }
+    }
+    const run = equationRun(op.latex)
+    const pptx = await engine()
+    const size = Math.min(this.size.cx, this.size.cy, 914400)
+    const x = Math.round((this.size.cx - size) / 2)
+    const y = Math.round((this.size.cy - size) / 2)
+    await this.#recordHistory()
+    const element = pptx.addElement(slide, {
+      kind: 'textbox',
+      offset: { x, y, cx: size, cy: size },
+      paragraphs: [{ runs: [run] }],
+      bodyPr: { wrap: 'none', autoFit: 'resize', insetsEmu: { l: 0, r: 0, t: 0, b: 0 } },
+    })
+    this.#dirty = true
+    return { objectId: element.id, slide: this.render(op.slideIndex, width) }
+  }
+
   async addElementEmu(
-    input: {
-      slideIndex: number
-      kind: string
-      xEmu: number
-      yEmu: number
-      widthEmu: number
-      heightEmu: number
-      text?: string
-      paragraphs?: EditParagraph[]
-      fillColor?: string
-      stroke?: { color: string; widthEmu: number }
-    },
+    input: NativeArtwork & ({ slideIndex: number } | MasterArtwork),
     width = 960,
   ): Promise<{ slide: RenderSlide; objectId: string } | null> {
-    const slide = this.#opened.deck.slides[input.slideIndex]
+    const pptx = await engine()
+    let slide: Slide | undefined | null
+    if ('partPath' in input) {
+      if (
+        !pptx.listMasterParts(this.#opened.archive).some((part) => part.partPath === input.partPath)
+      )
+        return null
+      slide =
+        this.#masterParts.get(input.partPath) ??
+        pptx.parseMasterPart(this.#opened.archive, input.partPath)
+    } else slide = this.#opened.deck.slides[input.slideIndex]
     if (!slide) return null
     await this.#recordHistory()
-    const pptx = await engine()
     const paragraphs = input.paragraphs?.length
-      ? input.paragraphs
+      ? applyEditParagraphs([], [...input.paragraphs])
       : input.text !== undefined
         ? input.text.split('\n').map((line) => ({ runs: [{ text: line }] }))
         : undefined
@@ -568,6 +776,16 @@ export class BrowserPresentation {
       ...(input.fillColor ? { fillColor: input.fillColor } : {}),
       ...(input.stroke ? { stroke: input.stroke } : {}),
     })
+    if ('partPath' in input) {
+      if (input.flipH || input.flipV) {
+        element.transform.flipH = Boolean(input.flipH)
+        element.transform.flipV = Boolean(input.flipV)
+        element.dirtyTransform = true
+      }
+      this.#masterParts.set(input.partPath, slide)
+      await this.#commitMasterPart(input.partPath, slide, pptx)
+      return { slide: this.#renderSlide(slide, width), objectId: element.id }
+    }
     this.#dirty = true
     return { slide: this.render(input.slideIndex, width), objectId: element.id }
   }
@@ -1149,8 +1367,11 @@ export class BrowserPresentation {
   }
 
   async setSlideSize(widthEmu: number, heightEmu: number, width = 960) {
+    if (!isValidSlideLength(widthEmu) || !isValidSlideLength(heightEmu)) return null
+    const current = this.#opened.deck.size
+    if (current.cx === widthEmu && current.cy === heightEmu) return null
     await this.#recordHistory()
-    if (!(await engine()).setSlideSize(this.#opened, Math.round(widthEmu), Math.round(heightEmu))) {
+    if (!(await engine()).setSlideSize(this.#opened, widthEmu, heightEmu)) {
       this.#history.pop()
       return null
     }
@@ -1216,7 +1437,7 @@ export class BrowserPresentation {
     return { slides: this.renderAll(width), changed: targets.length }
   }
 
-  async animations(slideIndex: number) {
+  async #animationRows(slideIndex: number) {
     const slide = this.#opened.deck.slides[slideIndex]
     if (!slide) return []
     const pptx = await engine()
@@ -1225,23 +1446,58 @@ export class BrowserPresentation {
       const spid = pptx.elementSpid(element)
       if (spid !== null && !bySpid.has(spid)) bySpid.set(spid, element)
     }
-    return pptx.getSlideAnimations(slide).flatMap((animation) => {
+    return pptx.getSlideAnimations(slide).flatMap((animation, nativeIndex) => {
       const element = bySpid.get(animation.spid)
       return element
         ? [
             {
-              sourceId: element.id,
-              targetName: element.name || element.type,
-              effect: animation.effect,
-              trigger: animation.trigger,
-              durationMs: animation.durationMs,
-              delayMs: animation.delayMs,
-              ...(animation.motionPath !== undefined ? { motionPath: animation.motionPath } : {}),
-              ...(animation.paragraph !== undefined ? { paragraph: animation.paragraph } : {}),
+              nativeIndex,
+              item: {
+                sourceId: element.id,
+                targetName: element.name || element.type,
+                effect: animation.effect,
+                trigger: animation.trigger,
+                durationMs: animation.durationMs,
+                delayMs: animation.delayMs,
+                ...(animation.motionPath !== undefined ? { motionPath: animation.motionPath } : {}),
+                ...(animation.paragraph !== undefined ? { paragraph: animation.paragraph } : {}),
+              },
             },
           ]
         : []
     })
+  }
+
+  async animations(slideIndex: number) {
+    return (await this.#animationRows(slideIndex)).map(({ item }) => item)
+  }
+
+  async setMotionPath(op: SetMotionPathOp): Promise<boolean | null> {
+    const slide = this.#opened.deck.slides[op.slideIndex]
+    if (!slide || !parseMotionPath(op.motionPath)) return null
+    const original = slide.bodySuffix
+    const row = (await this.#animationRows(op.slideIndex))[op.index]
+    if (
+      !row ||
+      row.item.sourceId !== op.objectId ||
+      row.item.effect !== 'motionPath' ||
+      !row.item.motionPath ||
+      !parseMotionPath(row.item.motionPath) ||
+      (op.expectedPath !== undefined && op.expectedPath !== row.item.motionPath)
+    )
+      return null
+    if (row.item.motionPath === op.motionPath) return false
+    const next = (await engine()).patchSlideMotionPathXml(original, row.nativeIndex, op.motionPath)
+    if (next === null) return null
+    if (next === original) return false
+    const before = await this.#snapshotHistory()
+    if (this.#opened.deck.slides[op.slideIndex] !== slide || slide.bodySuffix !== original)
+      return null
+    this.#pushHistory(before)
+    slide.bodySuffix = next
+    slide.structureDirty = true
+    this.#dirty = true
+    return true
   }
 
   async shapeKeys(slideIndex: number) {
@@ -1330,8 +1586,8 @@ export class BrowserPresentation {
     slideIndex: number,
     objectId: string,
     target:
-      | { readonly kind: 'url'; readonly url: string }
-      | { readonly kind: 'slide'; readonly slideIndex: number }
+      | { readonly kind: 'url'; readonly url: string; readonly tooltip?: string }
+      | { readonly kind: 'slide'; readonly slideIndex: number; readonly tooltip?: string }
       | null,
     width = 960,
   ) {
@@ -1773,21 +2029,13 @@ export class BrowserPresentation {
     width = 960,
   ) {
     const slide = this.#opened.deck.slides[input.slideIndex]
-    if (!slide) return null
-    await this.#recordHistory()
-    if (
-      !(await engine()).editTableCellText(
-        slide,
-        input.tableId,
-        input.row,
-        input.column,
-        input.paragraphs as Paragraph[],
-      )
-    ) {
-      this.#history.pop()
-      return null
-    }
-    this.#dirty = true
+    const table = slide?.elements.find(el => el.id === input.tableId)
+    const cell = table?.type === 'table' && table.rows[input.row]?.[input.column]
+    if (!slide || !cell || cell.merged) return null
+    const traced = input.paragraphs.some(p => p.srcPara != null || p.runs.some(r => r.srcRun != null))
+    const paragraphs = applyEditParagraphs(traced ? (cell.text?.paragraphs ?? []) : [], [...input.paragraphs])
+    const target = { objectId: input.tableId, cell: { row: input.row, column: input.column } }
+    if (!(await this.#writeTextParagraphs(slide, target, paragraphs))) return null
     return this.render(input.slideIndex, width)
   }
 
@@ -1908,8 +2156,13 @@ export class BrowserPresentation {
         | 'headerOrange'
         | 'noBorder'
         | 'fullBorder'
+      readonly styleId?: string
       readonly firstRow?: boolean
       readonly bandedRows?: boolean
+      readonly lastRow?: boolean
+      readonly firstColumn?: boolean
+      readonly lastColumn?: boolean
+      readonly bandedColumns?: boolean
       readonly rtl?: boolean
       readonly shadingColor?: string | null
       readonly borderColor?: string
@@ -1920,11 +2173,16 @@ export class BrowserPresentation {
     width = 960,
   ) {
     const slide = this.#opened.deck.slides[input.slideIndex]
-    const index = slide?.elements.findIndex((element) => element.id === input.tableId) ?? -1
+    const index =
+      slide?.elements.findIndex(
+        (element) => element.type === 'table' && element.id === input.tableId,
+      ) ?? -1
     if (!slide || index < 0) return null
     const pptx = await engine()
     let edit: Parameters<typeof pptx.editTableStyle>[2]
     let stylePart: { styleId: string; styleDefXml: string } | null = null
+    if (input.styleId !== undefined && (input.styleName || !TABLE_STYLE_ID.test(input.styleId)))
+      return null
     if (input.styleName) {
       const preset = pptx.TABLE_STYLE_PRESETS[input.styleName]
       if (!preset) return null
@@ -1944,7 +2202,12 @@ export class BrowserPresentation {
       }
     } else {
       edit = {
+        ...(input.styleId !== undefined ? { styleId: input.styleId } : {}),
         ...(input.firstRow !== undefined ? { firstRow: input.firstRow } : {}),
+        lastRow: input.lastRow,
+        firstCol: input.firstColumn,
+        lastCol: input.lastColumn,
+        bandCol: input.bandedColumns,
         ...(input.bandedRows !== undefined ? { bandRow: input.bandedRows } : {}),
         ...(input.rtl !== undefined ? { rtl: input.rtl } : {}),
         ...(input.shadingColor !== undefined ? { shadingColor: input.shadingColor } : {}),
@@ -1997,7 +2260,10 @@ export class BrowserPresentation {
         | 'comboBarLine'
       readonly title?: string
       readonly categories: readonly string[]
-      readonly series: readonly { readonly name: string; readonly values: readonly number[] }[]
+      readonly series: readonly {
+        readonly name: string
+        readonly values: readonly (number | null)[]
+      }[]
       readonly xEmu: number
       readonly yEmu: number
       readonly widthEmu: number
@@ -2030,6 +2296,20 @@ export class BrowserPresentation {
     }
     this.#dirty = true
     return { slide: this.render(input.slideIndex, width), chartId: added.elementId }
+  }
+
+  async nativeSmartArt(slideIndex: number, objectId: string) {
+    return (await engine()).inspectNativeDiagram(this.#opened, slideIndex, objectId)
+  }
+
+  async editNativeSmartArt(slideIndex: number, objectId: string, edit: NativeDiagramEdit, width = 960) {
+    const mod = await engine()
+    const before = await this.#snapshotHistory()
+    const changed = mod.editNativeDiagram(this.#opened, slideIndex, objectId, edit)
+    if (!changed) return null
+    await this.#recordHistory(before)
+    this.#dirty = true
+    return { ...changed, slide: this.render(slideIndex, width) }
   }
 
   async addSmartArtEmu(
@@ -2389,6 +2669,128 @@ export class BrowserPresentation {
     return result
   }
 
+  async getNarration(slideIndex: number): Promise<SlideNarration | null> {
+    const pptx = await engine()
+    const slide = this.#opened.deck.slides[slideIndex]
+    if (!slide) return null
+    const targets = new Set(pptx.narrationSpids(slide))
+    const recordings = slide.elements.flatMap((el) => {
+      if (
+        el.type !== 'picture' ||
+        el.media?.kind !== 'audio' ||
+        !el.media.target ||
+        el.media.external ||
+        !targets.has(pptx.elementSpid(el) ?? -1)
+      )
+        return []
+      const bytes = this.#opened.archive.readBytes(el.media.target)
+      return [{ objectId: el.id, durationMs: bytes ? pptx.wavDurationMs(bytes) : null }]
+    })
+    return {
+      slideIndex,
+      recordings,
+      advanceMs: pptx.getSlideAdvanceTime(slide),
+      ...pptx.getShowPlayback(this.#opened),
+    }
+  }
+
+  async setNarration(inputs: NarrationSlideInput[]): Promise<number | null> {
+    const pptx = await engine()
+    const opened = this.#opened
+    if (
+      !inputs.length ||
+      inputs.length > 10_000 ||
+      new Set(inputs.map((i) => i.slideIndex)).size !== inputs.length
+    )
+      return null
+    const clips = []
+    let totalBytes = 0
+    for (const { slideIndex, data, advanceMs } of inputs) {
+      const slide = opened.deck.slides[slideIndex]
+      if (
+        !Number.isInteger(slideIndex) ||
+        !slide ||
+        typeof data !== 'string' ||
+        data.length > 139_810_136 ||
+        data.length % 4 !== 0
+      )
+        return null
+      const bytes = Buffer.from(data, 'base64')
+      totalBytes += bytes.length
+      if (totalBytes > 100 * 1024 * 1024 || bytes.toString('base64') !== data) return null
+      const durationMs = pptx.wavDurationMs(bytes)
+      const time = advanceMs ?? durationMs
+      if (
+        durationMs === null ||
+        time === null ||
+        !Number.isInteger(time) ||
+        time < 0 ||
+        time > 86_400_000
+      )
+        return null
+      clips.push({ slideIndex, slide, bytes, durationMs, time })
+    }
+    const before = await this.#snapshotHistory()
+    if (
+      opened !== this.#opened ||
+      clips.some((clip) => opened.deck.slides[clip.slideIndex] !== clip.slide)
+    )
+      return null
+    try {
+      for (const clip of clips) {
+        const added = pptx.addNarration(opened, clip.slideIndex, {
+          bytes: clip.bytes,
+          ext: 'wav',
+          durationMs: clip.durationMs,
+        })
+        if (!added) throw new Error('Slide narration could not be written.')
+        pptx.setSlideAdvanceTime(added.slide, clip.time)
+      }
+      pptx.setShowNarration(opened)
+    } catch {
+      await this.#restoreHistory(before)
+      return null
+    }
+    if (clips.some((clip) => clip.slideIndex === this.#activeSlide))
+      this.#restoreSelectedRefs(before)
+    this.#pushHistory(before)
+    this.#dirty = true
+    return clips.length
+  }
+
+  async clearNarration(slideIndexes: number[]): Promise<number | null> {
+    const pptx = await engine()
+    const opened = this.#opened
+    if (
+      !slideIndexes.length ||
+      new Set(slideIndexes).size !== slideIndexes.length ||
+      slideIndexes.some((i) => !Number.isInteger(i) || !opened.deck.slides[i])
+    )
+      return null
+    const targets = slideIndexes
+      .map((index) => ({ index, slide: opened.deck.slides[index]! }))
+      .filter(({ slide }) => pptx.narrationSpids(slide).length > 0)
+    if (!targets.length) return 0
+    const before = await this.#snapshotHistory()
+    if (opened !== this.#opened || targets.some((t) => opened.deck.slides[t.index] !== t.slide))
+      return null
+    let changed = 0
+    try {
+      for (const { index } of targets) {
+        if (pptx.clearNarration(opened, index)) changed++
+      }
+    } catch {
+      await this.#restoreHistory(before)
+      return null
+    }
+    if (changed) {
+      if (targets.some((t) => t.index === this.#activeSlide)) this.#restoreSelectedRefs(before)
+      this.#pushHistory(before)
+      this.#dirty = true
+    }
+    return changed
+  }
+
   async addMediaBytes(
     input: {
       readonly slideIndex: number
@@ -2439,10 +2841,28 @@ export class BrowserPresentation {
     },
     width = 960,
   ) {
-    if (!this.#opened.deck.slides[input.slideIndex]) return null
-    await this.#recordHistory()
+    const slide = this.#opened.deck.slides[input.slideIndex]
+    if (!slide) return null
+    const bytes = new Uint8Array(Buffer.from(input.data, 'base64'))
+    let poster: { bytes: Uint8Array; ext: string } | undefined
+    if (typeof document !== 'undefined') {
+      try {
+        const png = await renderModelPoster(
+          bytes,
+          input.widthEmu / EMU_PER_PX_96,
+          input.heightEmu / EMU_PER_PX_96,
+          NO_ROTATION,
+        )
+        poster = { bytes: png, ext: 'png' }
+      } catch {
+        // The original model can still be embedded on a device without a 3D renderer.
+      }
+    }
+    const before = await this.#snapshotHistory()
+    if (this.#opened.deck.slides[input.slideIndex] !== slide) return null
     const added = (await engine()).addModel3d(this.#opened, input.slideIndex, {
-      bytes: new Uint8Array(Buffer.from(input.data, 'base64')),
+      bytes,
+      ...(poster ? { poster } : {}),
       ext: input.extension,
       offset: {
         x: input.xEmu,
@@ -2452,12 +2872,69 @@ export class BrowserPresentation {
       },
       ...(input.name ? { name: input.name } : {}),
     })
-    if (!added) {
-      this.#history.pop()
-      return null
-    }
+    if (!added) return null
+    this.#pushHistory(before)
     this.#dirty = true
     return { slide: this.render(input.slideIndex, width), objectId: added.elementId }
+  }
+
+  #modelPicture(slideIndex: number, objectId: string) {
+    const el = this.#opened.deck.slides[slideIndex]?.elements.find((e) => e.id === objectId)
+    return el?.type === 'picture' && el.model3d?.target ? el : null
+  }
+
+  model3dData(slideIndex: number, objectId: string) {
+    const target = this.#modelPicture(slideIndex, objectId)?.model3d?.target
+    return target ? this.#opened.archive.readBytes(target) : null
+  }
+
+  model3dRotation(slideIndex: number, objectId: string) {
+    const rot = this.#modelPicture(slideIndex, objectId)?.model3d?.rot
+    return rot ? { ...rot } : null
+  }
+
+  async setModel3dView(op: SetModel3dViewOp, width: number) {
+    const { slideIndex, objectId, rot } = op
+    const slide = this.#opened.deck.slides[slideIndex]
+    const el = this.#modelPicture(slideIndex, objectId)
+    const current = el?.model3d?.rot
+    if (
+      !slide ||
+      !el ||
+      !current ||
+      !Object.values(rot).every(
+        (n) => Number.isSafeInteger(n) && n >= -2147483648 && n <= 2147483647,
+      )
+    )
+      return null
+    const same = (a: Model3dRotation, b: Model3dRotation) =>
+      a.ax === b.ax && a.ay === b.ay && a.az === b.az
+    if (op.expected && !same(op.expected, current)) return null
+    if (same(current, rot)) return { slide: this.render(slideIndex, width), changed: false }
+    const bytes = this.model3dData(slideIndex, objectId)
+    if (!bytes) return null
+    const { cx, cy } = el.transform.offset
+    const png =
+      op.poster ?? (await renderModelPoster(bytes, cx / EMU_PER_PX_96, cy / EMU_PER_PX_96, rot))
+    const pptx = await engine()
+    const before = await this.#snapshotHistory()
+    if (
+      this.#modelPicture(slideIndex, objectId) !== el ||
+      el.model3d?.rot !== current ||
+      el.transform.offset.cx !== cx ||
+      el.transform.offset.cy !== cy
+    )
+      return null
+    if (
+      !pptx.setModel3dView(this.#opened, slide, objectId, {
+        rot,
+        poster: { bytes: png, ext: 'png' },
+      })
+    )
+      return null
+    this.#pushHistory(before)
+    this.#dirty = true
+    return { slide: this.render(slideIndex, width), changed: true }
   }
 
   async applyThemeSpec(
@@ -2550,7 +3027,10 @@ export class BrowserPresentation {
         | 'comboBarLine'
       readonly title?: string
       readonly categories?: readonly string[]
-      readonly series?: readonly { readonly name: string; readonly values: readonly number[] }[]
+      readonly series?: readonly {
+        readonly name: string
+        readonly values: readonly (number | null)[]
+      }[]
       readonly colors?: readonly string[]
       readonly legendPosition?: 'bottom' | 'top' | 'right' | 'left' | 'none'
       readonly dataLabels?: boolean
@@ -2587,51 +3067,64 @@ export class BrowserPresentation {
       none: 'none',
     } as const
     const pptx = await engine()
-    await this.#recordHistory()
-    if (imported && !pptx.markChartEditable(slide, input.chartId)) {
-      this.#history.pop()
-      return null
+    const before = await this.#snapshotHistory()
+    let edited = false
+    try {
+      edited = pptx.editChartElement(
+        this.#opened,
+        input.slideIndex,
+        input.chartId,
+        {
+          ...(input.kind !== undefined
+            ? {
+                kind: input.kind === 'barH' ? ('bar' as const) : input.kind,
+                ...(input.kind === 'barH' ? { barDir: 'bar' as const } : {}),
+              }
+            : {}),
+          ...(input.title !== undefined ? { title: input.title } : {}),
+          ...(input.categories ? { categories: [...input.categories] } : {}),
+          ...(input.series
+            ? {
+                series: input.series.map((series) => ({
+                  name: series.name,
+                  values: [...series.values],
+                })),
+              }
+            : {}),
+          ...(input.colors ? { colorScheme: [...input.colors] } : {}),
+          ...(input.legendPosition ? { legendPos: legendPositions[input.legendPosition] } : {}),
+          ...(input.dataLabels !== undefined ? { dataLabels: input.dataLabels } : {}),
+          ...(input.gridlines !== undefined ? { gridlines: input.gridlines } : {}),
+          ...(input.categoryAxisTitle !== undefined
+            ? { catAxisTitle: input.categoryAxisTitle }
+            : {}),
+          ...(input.valueAxisTitle !== undefined ? { valAxisTitle: input.valueAxisTitle } : {}),
+          ...(input.gapWidthPercent !== undefined ? { gapWidthPct: input.gapWidthPercent } : {}),
+          ...(input.switchRowsAndColumns !== undefined
+            ? { switchRowCol: input.switchRowsAndColumns }
+            : {}),
+          ...(input.pointColors ? { pointColors } : {}),
+        },
+        input.allowImportedSimplification,
+      )
+      if (!edited) return null
+      if (!pptx.materializeSlide(this.#opened, input.slideIndex)) {
+        await this.#restoreHistory(before)
+        return null
+      }
+      const chartId = this.#opened.deck.slides[input.slideIndex]?.elements[index]?.id
+      if (!chartId) {
+        await this.#restoreHistory(before)
+        return null
+      }
+      const rendered = this.render(input.slideIndex, width)
+      await this.#recordHistory(before)
+      this.#dirty = true
+      return { slide: rendered, chartId }
+    } catch (error) {
+      if (edited) await this.#restoreHistory(before)
+      throw error
     }
-    const edited = pptx.editChartElement(this.#opened, input.slideIndex, input.chartId, {
-      ...(input.kind !== undefined
-        ? {
-            kind: input.kind === 'barH' ? ('bar' as const) : input.kind,
-            ...(input.kind === 'barH' ? { barDir: 'bar' as const } : {}),
-          }
-        : {}),
-      ...(input.title !== undefined ? { title: input.title } : {}),
-      ...(input.categories ? { categories: [...input.categories] } : {}),
-      ...(input.series
-        ? {
-            series: input.series.map((series) => ({
-              name: series.name,
-              values: [...series.values],
-            })),
-          }
-        : {}),
-      ...(input.colors ? { colorScheme: [...input.colors] } : {}),
-      ...(input.legendPosition ? { legendPos: legendPositions[input.legendPosition] } : {}),
-      ...(input.dataLabels !== undefined ? { dataLabels: input.dataLabels } : {}),
-      ...(input.gridlines !== undefined ? { gridlines: input.gridlines } : {}),
-      ...(input.categoryAxisTitle !== undefined ? { catAxisTitle: input.categoryAxisTitle } : {}),
-      ...(input.valueAxisTitle !== undefined ? { valAxisTitle: input.valueAxisTitle } : {}),
-      ...(input.gapWidthPercent !== undefined ? { gapWidthPct: input.gapWidthPercent } : {}),
-      ...(input.switchRowsAndColumns !== undefined
-        ? { switchRowCol: input.switchRowsAndColumns }
-        : {}),
-      ...(input.pointColors ? { pointColors } : {}),
-    })
-    if (!edited || !pptx.materializeSlide(this.#opened, input.slideIndex)) {
-      this.#history.pop()
-      return null
-    }
-    const chartId = this.#opened.deck.slides[input.slideIndex]?.elements[index]?.id
-    if (!chartId) {
-      this.#history.pop()
-      return null
-    }
-    this.#dirty = true
-    return { slide: this.render(input.slideIndex, width), chartId }
   }
 
   async chartData(slideIndex: number, chartId: string) {
@@ -2753,7 +3246,7 @@ export class BrowserPresentation {
     if (!previous) return false
     this.#redo.push(await this.#snapshotHistory())
     if (this.#redo.length > 50) this.#redo.shift()
-    await this.#restoreHistory(previous)
+    await this.#restoreHistory(previous, true)
     return true
   }
 
@@ -2762,7 +3255,7 @@ export class BrowserPresentation {
     if (!next) return false
     this.#history.push(await this.#snapshotHistory())
     if (this.#history.length > 50) this.#history.shift()
-    await this.#restoreHistory(next)
+    await this.#restoreHistory(next, true)
     return true
   }
 
@@ -2848,6 +3341,12 @@ export class BrowserPresentation {
 
   async #commitMasterPart(partPath: string, slide: Slide, pptx: PptxEngine): Promise<void> {
     this.#opened.archive.entries.set(partPath, Buffer.from(pptx.patchSlideXml(slide), 'utf8'))
+    if (partPath.startsWith('ppt/slideMasters/')) {
+      // Layout render trees cache the decorations inherited from this master.
+      for (const path of this.#masterParts.keys()) {
+        if (path.startsWith('ppt/slideLayouts/')) this.#masterParts.delete(path)
+      }
+    }
     for (let index = 0; index < this.slideCount; index++) pptx.materializeSlide(this.#opened, index)
     this.#dirty = true
   }

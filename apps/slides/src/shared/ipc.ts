@@ -1,3 +1,6 @@
+import type { NativeDiagramEdit, NativeDiagramInfo } from './native-smartart'
+// Modified by TandemFolio contributors for browser handout printing.
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 /**
  * slides main-process <-> renderer IPC contract (Phase 3: open/save/edit, AI not included yet).
  *
@@ -7,8 +10,10 @@
  * renderer sends edit intents (text/geometry changes) back to the main process, which applies
  * them to the model and rebuilds the RenderSlide.
  */
+import type { PrintDialogOptions, PrintLayout, PrintOrder } from './print-html'
 import type { RenderSlide } from '@genoffice/pptx-render'
-import type { SlideComment, SectionInfo } from '@genoffice/pptx-engine'
+import type { Model3dRotation } from '@genoffice/pptx-engine/model3d'
+import type { NewChartOptions, SlideComment, SectionInfo } from '@genoffice/pptx-engine'
 
 export type { SlideComment, SectionInfo } from '@genoffice/pptx-engine'
 
@@ -34,6 +39,9 @@ export interface SetEffectsPatch {
 }
 
 export interface OpenResult {
+  /** The mounted presentation also publishes this view after an Agent edit or history step. */
+  dirty?: boolean
+  selection?: { slideIndex: number; objectIds: string[] }
   path: string
   slides: RenderSlide[]
   /** Slide page size in EMU */
@@ -230,6 +238,23 @@ export interface FindReplaceOp {
 export type InsertKind = 'textbox' | (string & {})
 
 /** Add-element intent: pixel coordinates (relative to the fitWidth viewport); the main process converts back to EMU. */
+export interface NativeArtwork {
+  kind: string
+  xEmu: number
+  yEmu: number
+  widthEmu: number
+  heightEmu: number
+  text?: string
+  paragraphs?: readonly EditParagraph[]
+  fillColor?: string
+  stroke?: { color: string; widthEmu: number }
+}
+export interface MasterArtwork extends NativeArtwork {
+  partPath: string
+  flipH?: boolean
+  flipV?: boolean
+}
+
 export interface AddElementOp {
   slideIndex: number
   kind: InsertKind
@@ -452,6 +477,22 @@ export interface ShapeKey {
 export interface SetAnimationsOp {
   slideIndex: number
   items: Array<Omit<AnimationItem, 'targetName'>>
+}
+
+export interface SetMotionPathOp {
+  slideIndex: number
+  index: number
+  objectId: string
+  motionPath: string
+  expectedPath?: string
+}
+
+export interface SetModel3dViewOp {
+  slideIndex: number
+  objectId: string
+  rot: Model3dRotation
+  expected?: Model3dRotation
+  poster?: Uint8Array
 }
 
 /** Set the transition effect; slideIndex=-1 applies to all pages. */
@@ -751,7 +792,7 @@ export interface AddChartOp {
     | 'comboBarLine'
   title?: string
   categories: string[]
-  series: Array<{ name: string; values: number[] }>
+  series: NewChartOptions['series']
   xPx: number
   yPx: number
   wPx: number
@@ -797,6 +838,54 @@ export interface ReplacePictureBytesOp {
 }
 
 /** Insert renderer-recorded media bytes (screen-recording webm etc.). */
+export interface NarrationSlideInput {
+  slideIndex: number
+  /** Base64-encoded 16-bit PCM WAV. */
+  data: string
+  advanceMs?: number
+}
+
+/** Captured when a presenter starts recording so a late take stays with its original slides. */
+export interface NarrationTarget {
+  documentId: number
+  slideKeys: string[]
+}
+
+export interface EquationTextTarget {
+  objectId: string
+  groupId?: string
+  cell?: { row: number; column: number }
+}
+
+export interface SlideEquation extends EquationTextTarget {
+  paragraph: number
+  run: number
+  latex: string | null
+  text: string
+}
+
+export interface UpdateEquationOp extends EquationTextTarget {
+  expectedLatex?: string
+  slideIndex: number
+  paragraph: number
+  run: number
+  latex: string
+}
+
+export interface InsertEquationOp {
+  slideIndex: number
+  latex: string
+  target?: EquationTextTarget & { paragraph: number; offset: number }
+}
+
+export interface SlideNarration {
+  slideIndex: number
+  recordings: { objectId: string; durationMs: number | null }[]
+  advanceMs: number | null
+  showNarration: boolean
+  useTimings: boolean
+}
+
 export interface AddMediaBytesOp {
   slideIndex: number
   kind: 'video' | 'audio'
@@ -807,7 +896,9 @@ export interface AddMediaBytesOp {
 }
 
 /** Element hyperlink target. */
-export type LinkTargetOp = { kind: 'url'; url: string } | { kind: 'slide'; slideIndex: number }
+export type LinkTargetOp =
+  | { kind: 'url'; url: string; tooltip?: string }
+  | { kind: 'slide'; slideIndex: number; tooltip?: string }
 
 export interface SetLinkOp {
   slideIndex: number
@@ -832,8 +923,14 @@ export interface EditTableStyleOp {
   sourceId: string
   /** Preset style name (see TABLE_STYLE_PRESETS); takes precedence over the other fields */
   styleName?: string
+  /** Built-in or imported native table style. */
+  styleId?: string
   /** Header row toggle (first-row emphasis) */
   firstRow?: boolean
+  lastRow?: boolean
+  firstCol?: boolean
+  lastCol?: boolean
+  bandCol?: boolean
   /** Banded rows toggle */
   bandRow?: boolean
   /** Mirror the table grid and cell order for right-to-left layout. */
@@ -871,7 +968,7 @@ export interface EditChartOp {
     | 'comboBarLine'
   /** Replace data (rebuilds the chart part); undefined = unchanged */
   categories?: string[]
-  series?: Array<{ name: string; values: number[] }>
+  series?: NewChartOptions['series']
   /** Color scheme name (see CHART_COLOR_SCHEMES); undefined = unchanged */
   colorScheme?: string
   title?: string
@@ -892,13 +989,14 @@ export interface EditChartOp {
 
 // ── Export (PDF / images) ─────────────────────────────────────────────
 
-/** Export as images: the renderer has already rendered hi-res PNGs; the main process only writes them to disk. */
+/** Export the visible slides as raster images through the browser file/download adapter. */
 export interface ExportImagesOp {
   /** Target directory (absolute path chosen via pickExportDir) */
   dir: string
   /** File base name (without extension), written as <baseName>-01.png / -02.png … */
   baseName: string
-  /** base64 per page PNG (without the data: prefix), in page order */
+  format?: 'png' | 'jpg'
+  /** Encoded pages in the selected format. The original property name is kept for PNG callers. */
   pngsBase64: string[]
 }
 
@@ -932,7 +1030,8 @@ export interface PrintSlidesOp {
   widthPx: number
   heightPx: number
   /** Layout: full slides / handouts (N per page) / notes pages (slide + notes text) */
-  layout?: 'full' | 'handout2' | 'handout3' | 'handout6' | 'notes'
+  layout?: PrintLayout
+  order?: PrintOrder
   /** Per-page notes text for the notes layout (same order as pngsBase64) */
   notes?: string[]
 }
@@ -1125,6 +1224,7 @@ export interface SlidesApi {
   >
   /** Copy elements to the in-app clipboard; returns the number actually copied */
   copyElements: (op: CopyElementsOp) => Promise<number>
+  copyObjectsAsImage: (op: { slideIndex: number; objectIds: string[] }) => Promise<{ width: number; height: number }>
   /** Paste; empty clipboard or failure returns null. Note the whole page's element ids update, requiring a whole-page replace */
   pasteElements: (
     op: PasteElementsOp,
@@ -1138,6 +1238,9 @@ export interface SlidesApi {
   /** Insert a chart (writes the chart part + graphicFrame); returns the updated page + new element id */
   addChart: (op: AddChartOp) => Promise<{ slide: RenderSlide; sourceId: string } | null>
   /** Insert SmartArt (simplified shape-group version) */
+  getNativeSmartArt: (slideIndex: number, objectId: string) => Promise<NativeDiagramInfo | null>
+  editNativeSmartArt: (slideIndex: number, objectId: string, edit: NativeDiagramEdit, width: number) =>
+    Promise<{ slide: RenderSlide; objectId: string; path: number[] } | null>
   addSmartArt: (op: AddSmartArtOp) => Promise<{ slide: RenderSlide; sourceId: string } | null>
   /** Insert a renderer-generated bitmap (rasterized icon library etc.) */
   addImageBytes: (
@@ -1162,7 +1265,17 @@ export interface SlidesApi {
     slideIndex: number,
     sourceId: string,
   ) => Promise<{ kind: 'video' | 'audio'; dataUrl: string } | null>
-  /** Show a dialog to pick a 3D model (glb/gltf), embed + poster placeholder */
+  getSlideIdentity: (slideIndex: number) => string | null
+  listEquations: (slideIndex: number) => Promise<SlideEquation[] | null>
+  insertEquation: (op: InsertEquationOp) => Promise<{ objectId: string; slide: RenderSlide } | null>
+  updateEquation: (op: UpdateEquationOp) => Promise<{ changed: boolean; slide: RenderSlide } | null>
+  getNarration: (slideIndex: number) => Promise<SlideNarration | null>
+  getNarrationTarget: () => NarrationTarget | null
+  setNarration: (slides: NarrationSlideInput[], target?: NarrationTarget) => Promise<number | null>
+  clearNarration: (slideIndexes: number[]) => Promise<number | null>
+  getModel3dData: (slideIndex: number, objectId: string) => Promise<Uint8Array | null>
+  setModel3dView: (op: SetModel3dViewOp) => Promise<RenderSlide | null>
+  /** Pick a local glTF model and store it with its poster. */
   insertModel3d: (
     slideIndex: number,
     fitWidthPx: number,
@@ -1199,6 +1312,7 @@ export interface SlidesApi {
   getShapeKeys: (slideIndex: number) => Promise<ShapeKey[]>
   /** Overwrite-set the whole page's animation list (takes effect in PowerPoint shows of the saved pptx); returns success */
   setAnimations: (op: SetAnimationsOp) => Promise<boolean>
+  setMotionPath: (op: SetMotionPathOp) => Promise<boolean | null>
   /** Hide/unhide a slide; returns the updated page's RenderSlide (hidden flag), null on failure */
   setSlideHidden: (op: SetSlideHiddenOp) => Promise<RenderSlide | null>
   /** The current document's section list ([] when there are no sections) */
@@ -1227,6 +1341,7 @@ export interface SlidesApi {
   /** System clipboard while text-editing (webContents.cut/copy/paste, for menu command echo) */
   nativeClipboard: (op: 'cut' | 'copy' | 'paste') => Promise<void>
   /** Undo/redo (main-process snapshot history): returns the restored full RenderSlide array, null when nothing to undo */
+  restoreHistory: (direction: 'undo' | 'redo') => Promise<{ slides: RenderSlide[]; index: number; objectIds?: string[] } | null>
   undo: () => Promise<RenderSlide[] | null>
   redo: () => Promise<RenderSlide[] | null>
   // slides: after saving, the main process reopens the file (clears dirty + refreshes byte
@@ -1254,7 +1369,7 @@ export interface SlidesApi {
     kind: string
     title: string
     categories: string[]
-    series: Array<{ name: string; values: number[] }>
+    series: NewChartOptions['series']
     seriesColors: Array<string | undefined>
     pointColors: Array<Array<string | undefined> | undefined>
   } | null>
@@ -1267,6 +1382,7 @@ export interface SlidesApi {
   /** Main process printToPDF via a hidden window, written to disk */
   exportPdf: (op: ExportPdfOp) => Promise<ExportPdfResult>
   /** Print (system dialog; cancel counts as ok=false without an error) */
+  onPrintDialog: (listener: (options: PrintDialogOptions) => void) => () => void
   printSlides: (op: PrintSlidesOp) => Promise<{ ok: boolean; error?: string }>
   save: () => Promise<{ ok: boolean; path?: string; error?: string; slides?: RenderSlide[] }>
   saveAs: (
@@ -1287,6 +1403,8 @@ export interface SlidesApi {
   getRecentFiles: () => Promise<string[]>
   onMenuCommand: (handler: (command: MenuCommand) => void) => () => void
   onOpened: (handler: (result: OpenResult) => void) => () => void
+  onSelectionChanged?: (handler: (slideIndex: number, objectIds: string[]) => void) => () => void
+  reportSelection?: (slideIndex: number, objectIds: string[]) => void
   /** The file was renamed externally (shell Home list rename) — pushes the new path, the renderer updates the title bar */
   onRenamed: (handler: (newPath: string) => void) => () => void
   /** New blank page (with a specific layout): inserted after slide sourceIndex, rels pointing at the chosen layout */
@@ -1306,6 +1424,7 @@ export interface SlidesApi {
   masterEditTransform: (op: MasterEditTransformOp) => Promise<RenderSlide | null>
   masterEditFill: (op: MasterEditFillOp) => Promise<RenderSlide | null>
   masterEditStroke: (op: MasterEditStrokeOp) => Promise<RenderSlide | null>
+  masterAddElement: (op: MasterArtwork) => Promise<{ slide: RenderSlide; objectId: string } | null>
   masterDeleteElement: (op: MasterDeleteElementOp) => Promise<RenderSlide | null>
   // ── Presenter-view multi-screen show ────────────────────────────────
   /** Enter presenter view: detects multiple displays and opens a fullscreen audience show window on the external screen (sharing this session's document) */

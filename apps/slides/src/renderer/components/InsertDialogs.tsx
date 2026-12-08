@@ -1,9 +1,10 @@
+// Modified by TandemFolio contributors.
 /**
  * The Insert tab's three dialogs: hyperlink / header & footer / equation.
  * Reuses SettingsModal's .modal-backdrop/.modal styles.
  */
 import React, { useEffect, useState } from 'react'
-import type { LinkTargetOp } from '../../shared/ipc'
+import type { LinkTargetOp, SlideEquation } from '../../shared/ipc'
 import { EQUATION_GALLERY } from '../insert-presets'
 import { useI18n } from '../i18n/locale'
 
@@ -34,12 +35,13 @@ export function LinkDialog({
   )
 
   const apply = () => {
+    const metadata = initial?.tooltip ? { tooltip: initial.tooltip } : {}
     if (mode === 'url') {
       const trimmed = url.trim()
       if (!trimmed || trimmed === 'https://') return
-      onApply({ kind: 'url', url: trimmed })
+      onApply({ kind: 'url', url: trimmed, ...metadata })
     } else {
-      onApply({ kind: 'slide', slideIndex })
+      onApply({ kind: 'slide', slideIndex, ...metadata })
     }
   }
 
@@ -195,13 +197,30 @@ export function HeaderFooterDialog({ initial, onApply, onClose }: HeaderFooterDi
 // ── Equation ───────────────────────────────────────────────────────
 
 interface EquationDialogProps {
-  onInsert: (text: string) => void
+  items: SlideEquation[]
+  initial: number
+  onInsert: (text: string, existing?: SlideEquation) => Promise<void>
   onClose: () => void
 }
 
-export function EquationDialog({ onInsert, onClose }: EquationDialogProps) {
+export function EquationDialog({ items, initial, onInsert, onClose }: EquationDialogProps) {
   const { t } = useI18n()
-  const [text, setText] = useState('')
+  const [index, setIndex] = useState(initial)
+  const [text, setText] = useState(items[initial]?.latex ?? '')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const existing = items[index]
+  const submit = async () => {
+    if (!text.trim() || busy || existing?.latex === null) return
+    setBusy(true)
+    try {
+      await onInsert(text.trim(), existing)
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : String(issue))
+    } finally {
+      setBusy(false)
+    }
+  }
 
   // Esc closes
   useEffect(() => {
@@ -213,14 +232,33 @@ export function EquationDialog({ onInsert, onClose }: EquationDialogProps) {
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal modal-wide" onClick={(e) => e.stopPropagation()}>
-        <h2>{t('ribbonDlgInsertEquation')}</h2>
+        <h2>{t(existing ? 'ribbonDlgEditEquation' : 'ribbonDlgInsertEquation')}</h2>
+        {items.length > 0 && (
+          <select
+            aria-label={t('ribbonEquation')}
+            value={index}
+            onChange={(e) => {
+              const next = Number(e.target.value)
+              setIndex(next)
+              setText(items[next]?.latex ?? '')
+              setError('')
+            }}
+          >
+            <option value={-1}>{t('ribbonInsertNewEquation')}</option>
+            {items.map((item, i) => (
+              <option key={i} value={i} disabled={item.latex === null}>
+                {item.text}
+              </option>
+            ))}
+          </select>
+        )}
         <div className="eq-gallery">
           {EQUATION_GALLERY.map((eq) => (
             <button
               key={eq.text}
               className="eq-item"
               data-tip={eq.label}
-              onClick={() => setText(eq.text)}
+              onClick={() => setText(eq.latex)}
             >
               <span className="eq-preview">{eq.text}</span>
               <span className="eq-label">{eq.label}</span>
@@ -231,16 +269,23 @@ export function EquationDialog({ onInsert, onClose }: EquationDialogProps) {
           {t('ribbonDlgEquationLabel')}
           <input
             type="text"
+            autoFocus
+            maxLength={32768}
             value={text}
             onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && text.trim() && onInsert(text.trim())}
+            onKeyDown={(e) => e.key === 'Enter' && void submit()}
             placeholder={t('ribbonDlgEquationPlaceholder')}
           />
         </label>
+        {error && <div role="alert">{error}</div>}
         <div className="modal-actions">
           <button onClick={onClose}>{t('ribbonCancel')}</button>
-          <button className="primary" disabled={!text.trim()} onClick={() => onInsert(text.trim())}>
-            {t('ribbonInsert')}
+          <button
+            className="primary"
+            disabled={!text.trim() || busy || existing?.latex === null}
+            onClick={() => void submit()}
+          >
+            {t(existing ? 'ribbonApply' : 'ribbonInsert')}
           </button>
         </div>
       </div>

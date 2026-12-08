@@ -1,6 +1,8 @@
+// Modified by TandemFolio contributors for browser handout printing.
 import type { zh } from './zh'
 
 export const nl = {
+  appSmartArtUnavailable: 'Deze actie is niet beschikbaar voor dit SmartArt-knooppunt',
   appPhPromptTitle: 'Klik om een titel toe te voegen',
   appPhPromptSubtitle: 'Klik om een ondertitel toe te voegen',
   appPhPromptBody: 'Klik om tekst toe te voegen',
@@ -57,8 +59,9 @@ export const nl = {
   appStatusVideoInserted:
     'Video ingevoegd (ingesloten in het .pptx-bestand; afspeelbaar in PowerPoint)',
   appStatusAudioInserted: 'Audio ingevoegd (ingesloten in het .pptx-bestand)',
-  appStatusModel3dInserted:
-    '3D-model ingesloten (het canvas toont een tijdelijke aanduiding; het modelbestand is opgeslagen in het .pptx-bestand)',
+  appStatusModel3dNoPreview:
+    'Het 3D-model kan hier niet worden getekend; de afbeelding blijft ongewijzigd',
+  appStatusModel3dInserted: '3D-model in de dia ingevoegd',
   appStatusRecordingEmpty: 'De opname is leeg; er is niets ingevoegd',
   appStatusRecordingInserted: 'Schermopname ingevoegd op de huidige dia (ingesloten webm)',
   appStatusRecording:
@@ -131,6 +134,7 @@ export const nl = {
   appCtxMoveSectionDown: 'Sectie omlaag verplaatsen',
   appCtxCut: 'Knippen',
   appCtxCopy: 'Kopiëren',
+  appCtxCopyAsImage: 'Kopiëren als afbeelding',
   appCtxPaste: 'Plakken',
   appCtxInsertRowAbove: 'Rij erboven invoegen',
   appCtxInsertRowBelow: 'Rij eronder invoegen',
@@ -151,7 +155,9 @@ export const nl = {
   appPrintLayoutFull: "Dia's op volledige pagina",
   appPrintLayoutHandout2: 'Hand-outs (2 per pagina)',
   appPrintLayoutHandout3: 'Hand-outs (3 per pagina)',
+  appPrintLayoutHandout4: 'Hand-outs (4 per pagina)',
   appPrintLayoutHandout6: 'Hand-outs (6 per pagina)',
+  appPrintLayoutHandout9: 'Hand-outs (9 per pagina)',
   appPrintLayoutNotes: "Notitiepagina's",
   appPrintRange: 'Afdrukbereik',
   appPrintRangeAll: "Alle dia's",
@@ -163,6 +169,9 @@ export const nl = {
   appPrintPortrait: 'Staand',
   appPrintLandscape: 'Liggend',
   appPrintFrame: "Kader om dia's",
+  appPrintOrderGroup: 'Diavolgorde',
+  appPrintOrderHorizontal: 'Horizontaal',
+  appPrintOrderVertical: 'Verticaal',
   appPrintHidden: "Verborgen dia's afdrukken",
   appPrintPageCount: "{n} pagina's",
   appPrintNoPages: "Geen dia's om af te drukken",
@@ -195,6 +204,7 @@ export const nl = {
   appCtxAlignBottom: 'Onder uitlijnen',
   appCtxDistributeH: 'Horizontaal verdelen',
   appCtxDistributeV: 'Verticaal verdelen',
+  appCtxEditPoints: 'Punten bewerken',
   appCtxDelete: 'Verwijderen',
   appMasterTitle: 'Diamodel',
   appMasterClose: 'Modelweergave sluiten',
@@ -225,6 +235,14 @@ export const nl = {
   appStatusBarSlide: 'Dia {current} van {total}',
   appStatusBarReady: 'Gereed',
   appMediaCloseTitle: 'Sluiten (Esc)',
+  appRecordTitle: 'Gesproken tekst opnemen',
+  appRecordSummary: 'Opnameduur {duration}. De gesproken tekst en de tijd van elke dia opslaan?',
+  appRecordDiscard: 'Niet opslaan',
+  appRecordSave: 'Opslaan',
+  appStatusRecordSaved:
+    'Gesproken tekst opgeslagen op {count} dia’s (PowerPoint speelt die ook af)',
+  appStatusRecordFailed: 'De opname kan niet worden opgeslagen',
+  appStatusNarrationCleared: 'Gesproken tekst gewist',
   appRehearseTitle: 'Try-out',
   appRehearseSummary:
     'De totale duur van de voorstelling was {duration}. Wilt u de diatijden opslaan voor automatische diadoorloop?',

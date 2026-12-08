@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 /**
  * Context-menu item builder extracted from App.tsx. Builds the
  * thumbnail/section/canvas/element menus from the latest App state (ActionCtx);
@@ -265,6 +266,7 @@ export function buildCtxItems(ctx: ActionCtx): Array<CtxItem | null> {
     ...tableItems,
     { label: t('appCtxCut'), hint: '⌘X', onClick: () => void clipboardActions.cutSelected(ctx) },
     { label: t('appCtxCopy'), hint: '⌘C', onClick: () => void clipboardActions.copySelected(ctx) },
+    { label: t('appCtxCopyAsImage'), onClick: () => void clipboardActions.copySelectedAsImage(ctx) },
     {
       label: t('appCtxPaste'),
       hint: '⌘V',

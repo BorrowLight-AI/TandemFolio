@@ -1,11 +1,15 @@
+// Modified by TandemFolio contributors for browser handout layouts.
 /**
  * Print page assembly shared by the main process (hidden print window) and the
  * renderer's print-preview pane, so the preview is pixel-identical to the printout.
  * Pure string building — no Electron or DOM imports.
  */
 
-export type PrintLayout = 'full' | 'handout2' | 'handout3' | 'handout6' | 'notes'
+export type PrintLayout =
+  'full' | 'handout2' | 'handout3' | 'handout4' | 'handout6' | 'handout9' | 'notes'
 export type PrintOrientation = 'portrait' | 'landscape'
+export type PrintOrder = 'horizontal' | 'vertical'
+export type PrintDialogOptions = { layout: PrintLayout; order: PrintOrder }
 
 export interface PrintDocOptions {
   /** One image URL per slide, in print order (data: or blob: URLs) */
@@ -17,6 +21,8 @@ export interface PrintDocOptions {
   notes?: string[]
   /** Paper orientation for handouts/notes pages ('full' pages always follow the slide ratio) */
   orientation?: PrintOrientation
+  /** Thumbnail order across the handout grid (row-first vs column-first) */
+  order?: PrintOrder
   /** Draw a thin border around full-page slides (handout/notes thumbnails are always framed) */
   frame?: boolean
   /** Preview mode: page gaps/shadows + page-number badges instead of a printable document */
@@ -39,10 +45,49 @@ export function parsePrintRange(text: string, max: number): number[] | null {
   return [...out].sort((x, y) => x - y)
 }
 
+/** Thumbnails per printed sheet for each handout layout (1 for full/notes) */
+export function printThumbnailsPerPage(layout: PrintLayout): number {
+  switch (layout) {
+    case 'handout2':
+      return 2
+    case 'handout3':
+      return 3
+    case 'handout4':
+      return 4
+    case 'handout6':
+      return 6
+    case 'handout9':
+      return 9
+    default:
+      return 1
+  }
+}
+
 export function printPageCount(slideCount: number, layout: PrintLayout): number {
-  const perPage =
-    layout === 'handout2' ? 2 : layout === 'handout3' ? 3 : layout === 'handout6' ? 6 : 1
-  return Math.ceil(slideCount / perPage)
+  return Math.ceil(slideCount / printThumbnailsPerPage(layout))
+}
+
+// Handout grid geometry (columns × rows). handout3 keeps its single column of
+// slide + ruled lines, so it is not a grid and the order option has nothing
+// to swap there. handout2 follows the order option like PowerPoint's: a
+// landscape sheet lays the pair out side by side only in horizontal order.
+function handoutGrid(
+  layout: PrintLayout,
+  landscape: boolean,
+  order: PrintOrder,
+): { cols: number; rows: number } | null {
+  switch (layout) {
+    case 'handout2':
+      return order === 'vertical' || !landscape ? { cols: 1, rows: 2 } : { cols: 2, rows: 1 }
+    case 'handout4':
+      return { cols: 2, rows: 2 }
+    case 'handout6':
+      return landscape ? { cols: 3, rows: 2 } : { cols: 2, rows: 3 }
+    case 'handout9':
+      return { cols: 3, rows: 3 }
+    default:
+      return null
+  }
 }
 
 /** A4 in inches; slide height for the 'full' layout follows the PDF export (7.5in) */
@@ -57,20 +102,24 @@ export function buildPrintDocumentHtml(o: PrintDocOptions): string {
   const slideW = Math.round(o.ratio * SLIDE_H * 1000) / 1000
   const pageW = isFull ? slideW : landscape ? A4_H : A4_W
   const pageH = isFull ? SLIDE_H : landscape ? A4_W : A4_H
-  const perPage =
-    layout === 'handout2' ? 2 : layout === 'handout3' ? 3 : layout === 'handout6' ? 6 : 1
+  const perPage = printThumbnailsPerPage(layout)
   const esc = (x: string) =>
     x.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]!)
+  const escAttr = (x: string) =>
+    x.replace(
+      /[&<>"']/g,
+      (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!,
+    )
 
   let body: string
   if (isFull) {
-    body = o.srcs.map((src) => `<div class="page"><img src="${src}"></div>`).join('')
+    body = o.srcs.map((src) => `<div class="page"><img src="${escAttr(src)}"></div>`).join('')
   } else if (layout === 'notes') {
     // Notes page: slide on top + notes text below
     body = o.srcs
       .map(
         (src, i) =>
-          `<div class="page notes"><img src="${src}">` +
+          `<div class="page notes"><img src="${escAttr(src)}">` +
           `<div class="note">${esc(o.notes?.[i] ?? '').replace(/\n/g, '<br>')}</div></div>`,
       )
       .join('')
@@ -82,7 +131,7 @@ export function buildPrintDocumentHtml(o: PrintDocOptions): string {
         .slice(i, i + perPage)
         .map(
           (src) =>
-            `<div class="cell"><img src="${src}">` +
+            `<div class="cell"><img src="${escAttr(src)}">` +
             (perPage === 3 ? '<div class="rules"></div>' : '') +
             '</div>',
         )
@@ -92,8 +141,12 @@ export function buildPrintDocumentHtml(o: PrintDocOptions): string {
     body = pages.join('')
   }
 
-  // h6 grid: 2×3 portrait, 3×2 landscape
-  const h6Cols = landscape ? '1fr 1fr 1fr' : '1fr 1fr'
+  // Thumbnail grids: geometry per layout/orientation/order (handout3 stays flex)
+  const grid = handoutGrid(layout, landscape, o.order ?? 'horizontal')
+  const tracks = (n: number) => Array.from({ length: n }, () => '1fr').join(' ')
+  const handoutGridCss = grid
+    ? `.page.handout.h${perPage} { display: grid; grid-auto-flow: ${o.order === 'vertical' ? 'column' : 'row'}; grid-template-columns: ${tracks(grid.cols)}; grid-template-rows: ${tracks(grid.rows)}; }`
+    : ''
   const frameCss = o.frame && isFull ? '.page > img { border: 1px solid #bbb; }' : ''
   // Preview chrome (never printed): gray gaps, page shadows, PowerPoint-style page badges
   const total = printPageCount(o.srcs.length, layout)
@@ -117,16 +170,17 @@ html, body { margin: 0; padding: 0; font-family: -apple-system, 'Segoe UI', sans
 .page { width: ${pageW}in; height: ${pageH}in; overflow: hidden; page-break-after: always; box-sizing: border-box; }
 .page:last-of-type { page-break-after: auto; }
 .page > img { display: block; width: 100%; height: 100%; }
-.page.handout { padding: 0.4in; display: flex; flex-direction: ${landscape && perPage === 2 ? 'row' : 'column'}; gap: 0.24in; }
+.page.handout { padding: 0.4in; gap: 0.24in; }
+.page.handout.h3 { display: flex; flex-direction: column; }
+${handoutGridCss}
 .page.handout .cell { display: flex; gap: 0.2in; align-items: center; flex: 1; min-width: 0; min-height: 0; }
 .page.handout .cell img { border: 1px solid #bbb; object-fit: contain; max-height: 100%; }
-.page.handout.h2 .cell img, .page.handout.h6 .cell img { width: 100%; height: auto; max-height: 100%; }
+.page.handout.h2 .cell img, .page.handout.h4 .cell img, .page.handout.h6 .cell img, .page.handout.h9 .cell img { width: 100%; height: auto; max-height: 100%; }
 .page.handout.h3 .cell img { width: 55%; height: auto; }
 .page.handout.h3 .rules {
   flex: 1; align-self: stretch;
   background: repeating-linear-gradient(#fff 0 0.28in, #ccc 0.28in calc(0.28in + 1px));
 }
-.page.handout.h6 { display: grid; grid-template-columns: ${h6Cols}; grid-auto-rows: 1fr; }
 .page.notes { padding: 0.5in; display: flex; flex-direction: column; }
 .page.notes img { width: ${landscape ? 'auto' : '100%'}; ${landscape ? 'max-height: 55%; align-self: center;' : 'height: auto;'} border: 1px solid #bbb; }
 .page.notes .note { margin-top: 0.3in; font-size: 11pt; line-height: 1.5; white-space: pre-wrap; }

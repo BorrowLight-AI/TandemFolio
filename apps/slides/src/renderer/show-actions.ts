@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for browser-owned per-slide recording.
 /**
  * Slide-show tab actions extracted from App.tsx: starting shows,
  * presenter view, custom shows, rehearsal timings, and hiding slides.
@@ -7,6 +8,8 @@ import type { ActionCtx } from './action-context'
 import { writeSafeStorageItem } from '@tandemfolio/host-bridge'
 import type { CustomShow } from './slideshow-utils'
 import { t } from './i18n/locale'
+import { recordedSlides } from './narration/encode'
+import type { NarrationTake } from './narration/use-recording'
 
 export function startSlideShow(ctx: ActionCtx, fromStart: boolean): void {
   if (ctx.slides.length === 0 || ctx.slideShow || ctx.presenter) return
@@ -74,6 +77,56 @@ export async function saveRehearseTimings(ctx: ActionCtx): Promise<void> {
     ctx.setDirty(true)
     ctx.setStatus(t('appStatusRehearseSaved', { count: times.length }))
   }
+}
+
+export function startRecordShow(ctx: ActionCtx, fromStart: boolean): void {
+  if (!ctx.slides.length || ctx.slideShow || ctx.presenter) return
+  const target = window.slidesApi.getNarrationTarget()
+  if (!target) return
+  ctx.setEditing(null)
+  ctx.setCtxMenu(null)
+  const first = ctx.slides.findIndex((s) => !s.hidden)
+  ctx.setSlideShow({
+    startAt: fromStart ? Math.max(0, first) : ctx.current,
+    record: { target, slides: ctx.slides },
+  })
+}
+
+export function onRecordDone(ctx: ActionCtx, take: Promise<NarrationTake | null>): void {
+  const target = ctx.slideShow?.record?.target
+  if (!target) return
+  void take
+    .then((recorded) => {
+      if (recorded?.audio.size && recorded.endMs > 0)
+        ctx.setPendingRecording({ ...recorded, target })
+    })
+    .catch(() => ctx.setStatus(t('appStatusRecordFailed')))
+}
+
+export async function saveRecording(ctx: ActionCtx): Promise<void> {
+  const take = ctx.pendingRecording
+  if (!take) return
+  ctx.setPendingRecording(null)
+  try {
+    const slides = await recordedSlides(take.audio, take.marks, take.endMs)
+    const changed = await window.slidesApi.setNarration(slides, take.target)
+    if (!changed) throw new Error('The recording could not be saved.')
+    const rendered = await window.slidesApi.getRenderSlides()
+    if (rendered) ctx.setSlides(rendered)
+    ctx.setDirty(true)
+    ctx.setStatus(t('appStatusRecordSaved', { count: changed }))
+  } catch {
+    ctx.setStatus(t('appStatusRecordFailed'))
+  }
+}
+
+export async function clearNarration(ctx: ActionCtx, all: boolean): Promise<void> {
+  const indexes = all ? ctx.slides.map((_, i) => i) : [ctx.current]
+  if (!(await window.slidesApi.clearNarration(indexes))) return
+  const rendered = await window.slidesApi.getRenderSlides()
+  if (rendered) ctx.setSlides(rendered)
+  ctx.setDirty(true)
+  ctx.setStatus(t('appStatusNarrationCleared'))
 }
 
 /** Presenter view (single-window version, entry aligned with the show) */

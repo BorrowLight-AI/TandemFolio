@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for native slide narration.
 import type { zh } from './zh'
 
 export const hi = {
@@ -275,6 +276,11 @@ export const hi = {
 
   paneShowEndedClick: 'स्लाइड शो समाप्त। बाहर निकलने के लिए क्लिक करें।',
   paneShowEnded: 'स्लाइड शो समाप्त।',
+  paneShowRecording: 'रिकॉर्ड हो रहा है',
+  paneShowRecordPaused: 'रोका गया',
+  paneShowRecordPause: 'रोकें',
+  paneShowRecordResume: 'फिर से शुरू करें',
+  paneShowRecordFailed: 'कोई माइक्रोफ़ोन उपलब्ध नहीं: कुछ भी रिकॉर्ड नहीं हो रहा है',
   paneShowRehearseTip: 'समय का पूर्वाभ्यास: इस स्लाइड पर समय / कुल समय',
   paneShowRehearseTotal: 'कुल {time}',
   paneFormatDelete: 'तत्व हटाएँ',

@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for native slide narration.
 import type { zh } from './zh'
 
 export const ms = {
@@ -277,6 +278,11 @@ export const ms = {
 
   paneShowEndedClick: 'Persembahan slaid tamat. Klik untuk keluar.',
   paneShowEnded: 'Persembahan slaid tamat.',
+  paneShowRecording: 'Merakam',
+  paneShowRecordPaused: 'Dijeda',
+  paneShowRecordPause: 'Jeda',
+  paneShowRecordResume: 'Sambung',
+  paneShowRecordFailed: 'Tiada mikrofon tersedia: tiada apa-apa dirakam',
   paneShowRehearseTip: 'Raptai Pemasaan: masa pada slaid ini / jumlah masa',
   paneShowRehearseTotal: 'Jumlah {time}',
   paneFormatDelete: 'Padam Elemen',

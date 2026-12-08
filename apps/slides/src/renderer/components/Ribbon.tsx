@@ -16,10 +16,12 @@ import type { AnimEffectKind, AnimTrigger, TransitionKind } from '../../shared/i
 import type { ChartStyleInfo } from '@genoffice/pptx-render'
 import { readSafeStorageItem, writeSafeStorageItem } from '@tandemfolio/host-bridge'
 import { EditorFileIcon, EditorLanguageMenu, EditorSaveIcon } from '@genoffice/ui'
+import { isPortrait, matchSlideSizePreset, presetSize } from '../slide-size'
 import { ICON_COLORS } from '../insert-presets'
 import { THEME_PRESETS, type SlideThemePreset } from '../themes'
 import { restoreEditSelection } from '../TextEditOverlay'
 import { armColorInput, toPickerHex } from '../color-input'
+import { TABLE_STYLE_ID } from '../../shared/table-style'
 import { TABLE_SHADING_COLORS } from './table-shading-colors'
 import { useI18n, type StringKey } from '../i18n/locale'
 import {
@@ -76,7 +78,10 @@ import {
   IconPathDiagonal,
   IconPathCircle,
   IconPathZigzag,
+  Icon3d,
 } from './icons'
+import { MODEL3D_VIEWS } from '../model3d/views'
+import { NO_ROTATION } from '@genoffice/pptx-engine/model3d'
 import iconTransparency from '../assets/icon-transparency.png'
 import iconCrop from '../assets/icon-crop.png'
 import { ChartTypeDialog } from './ChartTypeDialog'
@@ -141,6 +146,7 @@ const TAB_LABEL: Record<MainTab | ContextTab, StringKey> = {
   tableDesign: 'ribbonTabTableDesign',
   chartDesign: 'ribbonTabChartDesign',
   pictureFormat: 'ribbonTabPictureFormat',
+  model3dFormat: 'ribbonTabModel3d',
 }
 
 // display names only — tp.name stays as written into theme*.xml
@@ -638,6 +644,7 @@ function TableToggleBtn({
   return (
     <button
       className={`rb-icon ${on ? 'active' : ''}`}
+      aria-pressed={on}
       disabled={disabled}
       data-tip={t(on ? 'ribbonToggleOffTip' : 'ribbonToggleOnTip', { name: label })}
       onClick={() => (on ? offClick() : onClick())}
@@ -720,6 +727,7 @@ export function Ribbon({
   onExportPdf,
   onPrint,
   onExportImages,
+  onExportImagesJpg,
   onFormat,
   zoom,
   onZoom,
@@ -765,7 +773,8 @@ export function Ribbon({
   onSetLayout,
   onResetLayout,
   onSlideSize,
-  slideSizeKey,
+  getSlideSize,
+  onCustomSlideSize,
   onParagraphFormat,
   onInsertTable,
   transition,
@@ -777,6 +786,10 @@ export function Ribbon({
   onAnimHoverEnd,
   onAddAnimation,
   onApplyMotionPath,
+  onAnimTabOpen,
+  canEditMotionPath,
+  animPathEditing,
+  onAnimEditPath,
   onAnimTiming,
   animPaneOpen,
   onToggleAnimPane,
@@ -786,6 +799,8 @@ export function Ribbon({
   onPresenterView,
   onCustomShow,
   onRehearse,
+  onRecordShow,
+  onClearNarration,
   currentHidden,
   onToggleHidden,
   inkTool,
@@ -829,7 +844,7 @@ export function Ribbon({
   recording,
   onToggleScreenRecord,
   contextElementType,
-  contextElementId: _contextElementId,
+  contextElementId,
   contextSlideIndex: _contextSlideIndex,
   contextChartStyle,
   chartColorSchemes,
@@ -844,6 +859,7 @@ export function Ribbon({
   tableStyleFlags,
   tableActiveCell,
   onEditChart,
+  onModel3dView,
   onOpenChartDataDialog,
   onArrange,
   onFlip,
@@ -856,6 +872,7 @@ export function Ribbon({
   const autoContextTab = autoContextTabForElement(contextElementType ?? null)
 
   const [tab, setTab] = useState<MainTab | ContextTab>('home')
+  useEffect(() => onAnimTabOpen(tab === 'animations'), [onAnimTabOpen, tab])
   const [fileOpen, setFileOpen] = useState(false)
   const [colorOpen, setColorOpen] = useState(false)
   const [fontOpen, setFontOpen] = useState(false)
@@ -864,6 +881,7 @@ export function Ribbon({
   const [paraOpen, setParaOpen] = useState(false)
   const [layoutPickOpen, setLayoutPickOpen] = useState(false)
   const [slideSizeOpen, setSlideSizeOpen] = useState(false)
+  const [deckSize, setDeckSize] = useState<{ cx: number; cy: number } | null>(null)
   const [transparencyOpen, setTransparencyOpen] = useState(false)
   const [pictureBorderOpen, setPictureBorderOpen] = useState(false)
   // Debounced picture-border commit: color drags fire repeatedly, and a pending
@@ -912,7 +930,7 @@ export function Ribbon({
   const [slideShowFromStart, setSlideShowFromStart] = useState(false)
   // Insert tab dropdown galleries (at most one open at a time)
   const [insertDrop, setInsertDrop] = useState<
-    'shapes' | 'icons' | 'chart' | 'smartart' | 'wordart' | 'zoom' | 'addanim' | null
+    'shapes' | 'icons' | 'chart' | 'smartart' | 'wordart' | 'zoom' | 'addanim' | 'narration' | null
   >(null)
   // Chart design: dropdown panels (add chart element / change colors, at most one open at a time)
   const [chartDrop, setChartDrop] = useState<'elements' | 'colors' | null>(null)
@@ -1378,6 +1396,15 @@ export function Ribbon({
                 >
                   {t('ribbonFileExportImages')}
                 </button>
+                <button
+                  disabled={!hasDoc}
+                  onClick={() => {
+                    setFileOpen(false)
+                    onExportImagesJpg()
+                  }}
+                >
+                  {t('ribbonFileExportImagesJpg')}
+                </button>
               </div>
             )}
           </div>
@@ -1441,6 +1468,7 @@ export function Ribbon({
         {TABS.filter((tb) => tb !== 'file').map((tb) => (
           <button
             key={tb}
+            onMouseDown={tb === 'insert' ? e => { if (document.activeElement instanceof HTMLElement && document.activeElement.isContentEditable) e.preventDefault() } : undefined}
             className={`ribbon-tab ${tab === tb ? 'active' : ''}`}
             onClick={() => {
               setTab(tb)
@@ -1718,7 +1746,13 @@ export function Ribbon({
                     e.stopPropagation()
                     closeSiblingPanels(e, closePanels, 'slideSize')
                   }}
-                  onClick={() => setSlideSizeOpen((v) => !v)}
+                  onClick={() => {
+                    if (!slideSizeOpen) {
+                      setDeckSize(null)
+                      void getSlideSize().then(setDeckSize)
+                    }
+                    setSlideSizeOpen((open) => !open)
+                  }}
                   data-tip={t('ribbonSlideSizeTip')}
                 >
                   <span className="rb-big-icon">
@@ -1731,21 +1765,58 @@ export function Ribbon({
                   <div className="rb-drop rb-menu" onMouseDown={(e) => e.stopPropagation()}>
                     {(
                       [
-                        ['16:9', t('ribbonSlideSize169'), 12192000, 6858000],
-                        ['4:3', t('ribbonSlideSize43'), 9144000, 6858000],
+                        ['16:9', t('ribbonSlideSize169')],
+                        ['4:3', t('ribbonSlideSize43')],
+                        ['A4', t('ribbonSlideSizeA4')],
+                        ['A3', t('ribbonSlideSizeA3')],
                       ] as const
-                    ).map(([key, label, cx, cy]) => (
+                    ).map(([key, label]) => (
                       <button
                         key={key}
-                        className={slideSizeKey === key ? 'on' : ''}
+                        disabled={!deckSize}
+                        className={
+                          deckSize && matchSlideSizePreset(deckSize) === key ? 'active' : ''
+                        }
                         onClick={() => {
                           setSlideSizeOpen(false)
+                          // a preset keeps the deck's orientation
+                          const { cx, cy } = presetSize(key, !!deckSize && isPortrait(deckSize))
                           onSlideSize(cx, cy)
                         }}
                       >
                         {label}
                       </button>
                     ))}
+                    <div className="rb-menu-sep" />
+                    {(
+                      [
+                        [false, t('ribbonSlideSizeLandscape')],
+                        [true, t('ribbonSlideSizePortrait')],
+                      ] as const
+                    ).map(([portrait, label]) => (
+                      <button
+                        key={label}
+                        className={deckSize && isPortrait(deckSize) === portrait ? 'active' : ''}
+                        disabled={!deckSize}
+                        onClick={() => {
+                          setSlideSizeOpen(false)
+                          if (deckSize && isPortrait(deckSize) !== portrait)
+                            onSlideSize(deckSize.cy, deckSize.cx)
+                        }}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                    <div className="rb-menu-sep" />
+                    <button
+                      disabled={!deckSize}
+                      onClick={() => {
+                        setSlideSizeOpen(false)
+                        if (deckSize) onCustomSlideSize(deckSize)
+                      }}
+                    >
+                      {t('ribbonSlideSizeCustom')}
+                    </button>
                   </div>
                 )}
               </div>
@@ -1889,6 +1960,18 @@ export function Ribbon({
             </Group>
             <div className="ribbon-sep" />
             <Group label={t('ribbonGroupAdvancedAnim')}>
+              {canEditMotionPath && (
+                <button
+                  className={`rb-big ${animPathEditing ? 'active' : ''}`}
+                  aria-pressed={animPathEditing}
+                  onClick={onAnimEditPath}
+                >
+                  <span className="rb-big-icon rb-anim-glyph rb-anim-path">
+                    <IconPathZigzag size={BIG} />
+                  </span>
+                  <span>{t('appCtxEditPoints')}</span>
+                </button>
+              )}
               {dropBig(
                 'addanim',
                 <IconSparkle size={BIG} />,
@@ -2086,7 +2169,18 @@ export function Ribbon({
                 </span>
                 <span>{t('ribbonRehearse')}</span>
               </button>
-              <DisabledBig icon={<IconRecord size={BIG} />} label={t('ribbonRecord')} />
+              {dropBig('narration', <IconRecord size={BIG} />, t('ribbonRecord'), t('ribbonRecordTip'),
+                <div className="rb-menu">
+                  {([
+                    ['ribbonRecordFromBeginning', () => onRecordShow(true)],
+                    ['ribbonRecordFromCurrent', () => onRecordShow(false)],
+                    ['ribbonClearNarrationCurrent', () => onClearNarration(false)],
+                    ['ribbonClearNarrationAll', () => onClearNarration(true)],
+                  ] as const).map(([key, action]) => (
+                    <button key={key} onClick={() => { setInsertDrop(null); action() }}>{t(key)}</button>
+                  ))}
+                </div>
+              )}
             </Group>
           </>
         ) : tab === 'review' ? (
@@ -2269,22 +2363,58 @@ export function Ribbon({
                 </button>
               ))}
             </Group>
+            <Group label={`${t('ribbonGroupTableStyles')} ID`}>
+              <form
+                key={JSON.stringify([contextElementId, tableStyleFlags?.styleId])}
+                className="rb-table-style-id"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  const id = new FormData(event.currentTarget).get('styleId')
+                  if (
+                    typeof id === 'string' &&
+                    id !== tableStyleFlags?.styleId &&
+                    TABLE_STYLE_ID.test(id)
+                  )
+                    onEditTableStyle?.({ styleId: id })
+                }}
+              >
+                <input
+                  name="styleId"
+                  aria-label={`${t('ribbonGroupTableStyles')} ID`}
+                  defaultValue={tableStyleFlags?.styleId ?? ''}
+                  pattern={TABLE_STYLE_ID.source}
+                  maxLength={38}
+                  size={14}
+                  required
+                  spellCheck={false}
+                  disabled={!onEditTableStyle}
+                />
+                <button type="submit" className="rb-small" disabled={!onEditTableStyle}>
+                  {t('ribbonApply')}
+                </button>
+              </form>
+            </Group>
             <div className="ribbon-sep" />
             <Group label={t('ribbonGroupTableOptions')}>
-              <TableToggleBtn
-                label={t('ribbonHeaderRow')}
-                on={tableStyleFlags?.firstRow ?? false}
-                disabled={!onEditTableStyle}
-                onClick={() => onEditTableStyle?.({ firstRow: true })}
-                offClick={() => onEditTableStyle?.({ firstRow: false })}
-              />
-              <TableToggleBtn
-                label={t('ribbonBandedRows')}
-                on={tableStyleFlags?.bandRow ?? false}
-                disabled={!onEditTableStyle}
-                onClick={() => onEditTableStyle?.({ bandRow: true })}
-                offClick={() => onEditTableStyle?.({ bandRow: false })}
-              />
+              {(
+                [
+                  ['firstRow', 'ribbonHeaderRow'],
+                  ['lastRow', 'ribbonLastRow'],
+                  ['firstCol', 'ribbonFirstColumn'],
+                  ['lastCol', 'ribbonLastColumn'],
+                  ['bandRow', 'ribbonBandedRows'],
+                  ['bandCol', 'ribbonBandedColumns'],
+                ] as const
+              ).map(([flag, label]) => (
+                <TableToggleBtn
+                  key={flag}
+                  label={t(label)}
+                  on={tableStyleFlags?.[flag] ?? false}
+                  disabled={!onEditTableStyle}
+                  onClick={() => onEditTableStyle?.({ [flag]: true })}
+                  offClick={() => onEditTableStyle?.({ [flag]: false })}
+                />
+              ))}
               <TableToggleBtn
                 label="RTL"
                 on={tableStyleFlags?.rtl ?? false}
@@ -2621,6 +2751,34 @@ export function Ribbon({
               />
             )}
           </>
+        ) : tab === 'model3dFormat' ? (
+          <Group label={t('ribbonModel3dViews')}>
+            <button
+              className="rb-big"
+              disabled={!onModel3dView}
+              onClick={() => onModel3dView?.(NO_ROTATION)}
+            >
+              <span className="rb-big-icon">
+                <Icon3d size={BIG} />
+              </span>
+              <span>{t('ribbonModel3dReset')}</span>
+            </button>
+            {[0, 3, 6].map((start) => (
+              <div key={start} className="rb-col">
+                {MODEL3D_VIEWS.slice(start, start + 3).map(({ label, rot }) => (
+                  <button
+                    key={label}
+                    className="rb-small"
+                    disabled={!onModel3dView}
+                    onClick={() => onModel3dView?.(rot)}
+                  >
+                    <Icon3d size={18} />
+                    <span>{t(label)}</span>
+                  </button>
+                ))}
+              </div>
+            ))}
+          </Group>
         ) : tab === 'pictureFormat' ? (
           <>
             <Group label={t('ribbonGroupAdjust')}>

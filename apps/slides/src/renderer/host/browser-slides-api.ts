@@ -1,3 +1,5 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
+import { buildPrintDocumentHtml, type PrintDialogOptions } from '../../shared/print-html'
 import type { RenderSlide } from '@genoffice/pptx-render'
 import type {
   LiveEditorAdapter,
@@ -12,8 +14,10 @@ import type {
   AudienceNavAction,
   GetLayoutsResult,
   OpenResult,
+  PrintSlidesOp,
   SectionInfo,
   ShapeKey,
+  SetMotionPathOp,
   ShowInkEvent,
   ShowSyncState,
   SlideComment,
@@ -188,14 +192,17 @@ function escapeHtml(value: string): string {
     .replaceAll("'", '&#39;')
 }
 
-function printableSlidesHtml(input: {
-  readonly pngsBase64: readonly string[]
-  readonly widthPx: number
-  readonly heightPx: number
-  readonly layout?: 'full' | 'handout2' | 'handout3' | 'handout6' | 'notes'
-  readonly notes?: readonly string[]
-}): string {
+function printableSlidesHtml(input: PrintSlidesOp): string {
   const layout = input.layout ?? 'full'
+  if (layout !== 'full' && layout !== 'notes') {
+    return buildPrintDocumentHtml({
+      srcs: input.pngsBase64.map((png) => `data:image/png;base64,${png}`),
+      ratio: Math.max(1, input.widthPx) / Math.max(1, input.heightPx),
+      layout,
+      orientation: 'landscape',
+      order: input.order,
+    })
+  }
   const ratio = `${Math.max(1, input.widthPx)} / ${Math.max(1, input.heightPx)}`
   const cards = input.pngsBase64.map(
     (png, index) =>
@@ -203,15 +210,9 @@ function printableSlidesHtml(input: {
         layout === 'notes' ? `<pre>${escapeHtml(input.notes?.[index] ?? '')}</pre>` : ''
       }</article>`,
   )
-  const perPage =
-    layout === 'handout2' ? 2 : layout === 'handout3' ? 3 : layout === 'handout6' ? 6 : 1
-  const sheets: string[] = []
-  for (let index = 0; index < cards.length; index += perPage) {
-    sheets.push(`<section class="sheet">${cards.slice(index, index + perPage).join('')}</section>`)
-  }
-  const columns = layout === 'handout6' ? 2 : 1
+  const sheets = cards.map((card) => `<section class="sheet">${card}</section>`)
   return `<!doctype html><html><head><meta charset="utf-8"><title>Print slides</title><style>
-@page{size:landscape;margin:8mm}*{box-sizing:border-box}html,body{margin:0;font-family:system-ui,sans-serif}.sheet{break-after:page;min-height:95vh;display:grid;grid-template-columns:repeat(${columns},minmax(0,1fr));gap:8mm;align-content:center}.sheet:last-child{break-after:auto}.card{break-inside:avoid;display:grid;gap:5mm;align-content:center}.card img{display:block;width:100%;aspect-ratio:${ratio};object-fit:contain}.card pre{font:14px/1.5 system-ui,sans-serif;white-space:pre-wrap;margin:0;padding:0 8mm}.sheet:has(.card:only-child){grid-template-columns:1fr}.sheet:has(.card:only-child) .card img{max-height:88vh}
+@page{size:landscape;margin:8mm}*{box-sizing:border-box}html,body{margin:0;font-family:system-ui,sans-serif}.sheet{break-after:page;min-height:95vh;display:grid;grid-template-columns:minmax(0,1fr);gap:8mm;align-content:center}.sheet:last-child{break-after:auto}.card{break-inside:avoid;display:grid;gap:5mm;align-content:center}.card img{display:block;width:100%;aspect-ratio:${ratio};object-fit:contain}.card pre{font:14px/1.5 system-ui,sans-serif;white-space:pre-wrap;margin:0;padding:0 8mm}.sheet:has(.card:only-child){grid-template-columns:1fr}.sheet:has(.card:only-child) .card img{max-height:88vh}
 </style></head><body>${sheets.join('')}</body></html>`
 }
 
@@ -283,9 +284,68 @@ type PresenterMessage =
 
 export function createBrowserSlidesHost(): BrowserSlidesHost {
   let presentation: BrowserPresentation | null = null
+  let documentId = 0
   let activeFileName = ''
   let activeSaveHandle: FileSystemFileHandle | null = null
   let latestClipboardKind: 'slide' | 'internal' | null = null
+  let clipboardVersion = 0
+  let editableImageMarker: string | null = null
+
+  async function writeSelectionImage(
+    slideIndex: number,
+    ids: string[],
+    version: number,
+    marker?: string,
+  ) {
+    const clipboard = globalThis.navigator?.clipboard
+    if (!clipboard?.write || typeof ClipboardItem === 'undefined')
+      throw new Error(
+        'Open the editor in a secure browser that supports PNG clipboard writes, then choose Copy as Picture.',
+      )
+    if (!presentation || slideIndex < 0 || slideIndex >= presentation.slideCount)
+      throw new Error('The requested slide is unavailable.')
+    const slide = presentation.render(slideIndex, fitWidthPx)
+    const capture = import('../selection-image').then(({ renderSelectionToPng }) =>
+      renderSelectionToPng(slide, ids),
+    )
+    const png = capture.then(({ blob }) => {
+      if (version !== clipboardVersion) throw new Error('A newer copy superseded this selection.')
+      return blob
+    })
+    const formats: Record<string, Promise<Blob>> = { 'image/png': png }
+    if (marker) {
+      formats['text/html'] = png.then(
+        (blob) =>
+          new Promise<Blob>((resolve, reject) => {
+            const reader = new FileReader()
+            reader.onload = () =>
+              resolve(
+                new Blob([`<img data-tandemfolio-copy="${marker}" src="${reader.result}">`], {
+                  type: 'text/html',
+                }),
+              )
+            reader.onerror = () => reject(reader.error)
+            reader.readAsDataURL(blob)
+          }),
+      )
+    }
+    // Dispatch the write during the click/keyboard gesture. The browser awaits
+    // the PNG representation while the same mounted renderer draws the selection.
+    for (const representation of Object.values(formats)) void representation.catch(() => {})
+    try {
+      await clipboard.write([new ClipboardItem(formats)])
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'NotAllowedError') {
+        throw new Error(
+          'Clipboard access was denied. Allow clipboard writes for this site and its embedding host, then choose Copy as Picture in the slide editor.',
+        )
+      }
+      throw error
+    }
+    const { width, height } = await capture
+    return { width, height }
+  }
+
   let activeMasterPartPath: string | null = null
   let latestContext: Record<string, unknown> | null = null
   let recoveryVersion = 0
@@ -298,7 +358,9 @@ export function createBrowserSlidesHost(): BrowserSlidesHost {
   let audienceAnimations: AnimationItem[][] = []
   let audienceTransitions: TransitionKind[] = []
   let audienceShapeKeys: ShapeKey[][] = []
+  const printDialogListeners = new Set<(options: PrintDialogOptions) => void>()
   const openedListeners = new Set<(result: OpenResult) => void>()
+  const selectionListeners = new Set<(slideIndex: number, objectIds: string[]) => void>()
   const historyListeners = new Set<(state: { canUndo: boolean; canRedo: boolean }) => void>()
   const showSyncListeners = new Set<(state: ShowSyncState) => void>()
   const showInkListeners = new Set<(event: ShowInkEvent) => void>()
@@ -321,6 +383,8 @@ export function createBrowserSlidesHost(): BrowserSlidesHost {
     if (!presentation) throw new Error('No presentation is open.')
     return {
       path: activeFileName,
+      selection: presentation.selection,
+      dirty: presentation.dirty,
       slides: presentation.renderAll(width),
       size: presentation.size,
     }
@@ -329,6 +393,7 @@ export function createBrowserSlidesHost(): BrowserSlidesHost {
     latestContext = presentation ? await presentation.context() : null
   }
   const setPresentation = async (next: BrowserPresentation, width: number): Promise<OpenResult> => {
+    documentId++
     presentation = next
     activeFileName = next.name
     activeSaveHandle = null
@@ -437,6 +502,7 @@ export function createBrowserSlidesHost(): BrowserSlidesHost {
     return {
       slides: presentation.renderAll(fitWidthPx),
       index: presentation.activeSlide,
+      objectIds: presentation.selection.objectIds,
     }
   }
   const deleteObjectAt = async (slideIndex: number, objectId: string) => {
@@ -545,7 +611,111 @@ export function createBrowserSlidesHost(): BrowserSlidesHost {
     }
   }
 
+  const setMotionPath = async (op: SetMotionPathOp): Promise<boolean | null> => {
+    if (!presentation) return null
+    const changed = await presentation.setMotionPath(op)
+    if (changed) {
+      await refreshContext()
+      publishHistory()
+    }
+    return changed
+  }
+  const changeModelView = async (op: Parameters<SlidesApi['setModel3dView']>[0]) => {
+    const owner = presentation
+    if (!owner) return null
+    const result = await owner.setModel3dView(op, fitWidthPx)
+    if (presentation !== owner) return null
+    if (result?.changed) {
+      await refreshContext()
+      publishHistory()
+    }
+    return result
+  }
+  let pendingEquation = Promise.resolve()
+  function changeEquation<T extends { slide: RenderSlide; changed?: boolean }>(apply: (owner: BrowserPresentation) => Promise<T | null>) {
+    const owner = presentation
+    const result = pendingEquation.then(async () => {
+      if (!owner || presentation !== owner) return null
+      const edit = await apply(owner)
+      if (presentation !== owner) return null
+      if (edit && edit.changed !== false) {
+        await refreshContext()
+        publishHistory()
+      }
+      return edit
+    })
+    pendingEquation = result.then(() => {}, () => {})
+    return result
+  }
+  const listEquations: SlidesApi['listEquations'] = async index => {
+    const owner = presentation
+    await pendingEquation
+    if (!owner || owner !== presentation || index < 0 || index >= owner.slideCount) return null
+    return owner.listEquations(index)
+  }
+  const insertEquation: SlidesApi['insertEquation'] = op => changeEquation(owner => owner.insertEquation(op, fitWidthPx))
+  const updateEquation: SlidesApi['updateEquation'] = op => changeEquation(owner => owner.updateEquation(op, fitWidthPx))
+
+  let pendingNarration = Promise.resolve()
+  const changeNarration = (apply: (owner: BrowserPresentation) => Promise<number | null>) => {
+    const owner = presentation
+    const result = pendingNarration.then(async () => {
+      if (!owner || presentation !== owner) return null
+      const changed = await apply(owner)
+      if (presentation !== owner) return null
+      if (changed) {
+        await refreshContext()
+        publishHistory()
+      }
+      return changed
+    })
+    pendingNarration = result.then(() => {}, () => {})
+    return result
+  }
+  const getNarration: SlidesApi['getNarration'] = async (index) =>
+    presentation?.getNarration(index) ?? null
+  const setNarration: SlidesApi['setNarration'] = async (slides, target) =>
+    changeNarration((owner) => {
+      if (!target) return owner.setNarration(slides)
+      if (target.documentId !== documentId) return Promise.resolve(null)
+      const byKey = new Map(owner.slideKeys.map((key, i) => [key, i]))
+      const resolved = slides.map((s) => ({
+        ...s,
+        slideIndex: byKey.get(target.slideKeys[s.slideIndex] ?? '') ?? -1,
+      }))
+      return owner.setNarration(resolved)
+    })
+  const clearNarration: SlidesApi['clearNarration'] = async (indexes) =>
+    changeNarration((owner) => owner.clearNarration(indexes))
   const implemented: SlidesApi = {
+    getSlideIdentity: index => {
+      const key = presentation?.slideKeys[index]
+      return key === undefined ? null : documentId + ':' + key
+    },
+    listEquations, insertEquation, updateEquation,
+    getNarrationTarget: () => presentation && ({ documentId, slideKeys: presentation.slideKeys }),
+    getNarration,
+    setNarration,
+    clearNarration,
+    onSelectionChanged: (listener) => {
+      selectionListeners.add(listener)
+      return () => selectionListeners.delete(listener)
+    },
+    reportSelection: (slideIndex, ids) => {
+      if (!presentation || slideIndex >= presentation.slideCount) return
+      const previous = presentation.selection
+      if (
+        previous.slideIndex === slideIndex &&
+        previous.objectIds.length === ids.length &&
+        previous.objectIds.every((id, i) => id === ids[i])
+      )
+        return
+      if (presentation.select(slideIndex, ids, true) >= 0) void refreshContext()
+    },
+    getModel3dData: async (slideIndex, objectId) =>
+      presentation?.model3dData(slideIndex, objectId) ?? null,
+    setModel3dView: async (op) => (await changeModelView(op))?.slide ?? null,
+    setMotionPath,
     getLanguage: async () => 'zh',
     onLanguageChanged: () => () => undefined,
     getTheme: async () => 'system',
@@ -593,6 +763,15 @@ export function createBrowserSlidesHost(): BrowserSlidesHost {
     masterClose: async () => {
       activeMasterPartPath = null
       return presentation?.renderAll(fitWidthPx) ?? null
+    },
+    masterAddElement: async (op) => {
+      if (!presentation) return null
+      const added = await presentation.addElementEmu(op, fitWidthPx)
+      if (added) {
+        await refreshContext()
+        publishHistory()
+      }
+      return added
     },
     masterDeleteElement: async (op) => {
       if (!presentation || !activeMasterPartPath) return null
@@ -1223,7 +1402,11 @@ export function createBrowserSlidesHost(): BrowserSlidesHost {
       const copied = presentation
         ? await presentation.copySlideForPaste(slideIndex, pngBase64)
         : false
-      if (copied) latestClipboardKind = 'slide'
+      if (copied) {
+        clipboardVersion++
+        latestClipboardKind = 'slide'
+        editableImageMarker = null
+      }
       return copied
     },
     hasSlideClipboard: async () => presentation?.hasSlideClipboard ?? false,
@@ -1467,7 +1650,12 @@ export function createBrowserSlidesHost(): BrowserSlidesHost {
                   | 'fullBorder',
               }
             : {}),
+          ...(op.styleId !== undefined ? { styleId: op.styleId } : {}),
           ...(op.firstRow !== undefined ? { firstRow: op.firstRow } : {}),
+          lastRow: op.lastRow,
+          firstColumn: op.firstCol,
+          lastColumn: op.lastCol,
+          bandedColumns: op.bandCol,
           ...(op.bandRow !== undefined ? { bandedRows: op.bandRow } : {}),
           ...(op.rtl !== undefined ? { rtl: op.rtl } : {}),
           ...(op.shadingColor !== undefined ? { shadingColor: op.shadingColor } : {}),
@@ -1509,6 +1697,12 @@ export function createBrowserSlidesHost(): BrowserSlidesHost {
         publishHistory()
       }
       return added ? { slide: added.slide, sourceId: added.chartId } : null
+    },
+    getNativeSmartArt: async (index,id) => presentation ? presentation.nativeSmartArt(index,id) : null,
+    editNativeSmartArt: async (index,id,edit,width) => {
+      const updated = await presentation?.editNativeSmartArt(index,id,edit,width)
+      if (updated) { await refreshContext(); publishHistory() }
+      return updated ?? null
     },
     addSmartArt: async (op) => {
       if (!presentation) return null
@@ -1672,17 +1866,49 @@ export function createBrowserSlidesHost(): BrowserSlidesHost {
       return duplicated ? { slide: duplicated.slide, sourceIds: duplicated.objectIds } : null
     },
     copyElements: async (op) => {
-      const copied = presentation ? await presentation.copyObjects(op.slideIndex, op.sourceIds) : 0
-      if (copied) latestClipboardKind = 'internal'
+      if (!presentation || !op.sourceIds.length) return 0
+      const version = ++clipboardVersion
+      const marker = crypto.randomUUID()
+      editableImageMarker = null
+      void writeSelectionImage(op.slideIndex, op.sourceIds, version, marker).then(
+        () => {
+          if (version === clipboardVersion) editableImageMarker = marker
+        },
+        () => {
+          /* Editable object paste remains available when a host denies OS clipboard access. */
+        },
+      )
+      const copied = await presentation.copyObjects(op.slideIndex, op.sourceIds)
+      if (copied && version === clipboardVersion) latestClipboardKind = 'internal'
       return copied
     },
+    copyObjectsAsImage: async ({ slideIndex, objectIds }) => {
+      const version = ++clipboardVersion
+      const result = await writeSelectionImage(slideIndex, objectIds, version)
+      if (version === clipboardVersion) {
+        latestClipboardKind = null
+        editableImageMarker = null
+      }
+      return result
+    },
     clipboardExternal: async () => {
-      if (latestClipboardKind) return { kind: latestClipboardKind }
+      if (latestClipboardKind && !editableImageMarker) return { kind: latestClipboardKind }
       const clipboard = globalThis.navigator?.clipboard
-      if (!clipboard) return { kind: 'none' }
+      if (!clipboard) return { kind: latestClipboardKind ?? 'none' }
       try {
         if ('read' in clipboard && typeof clipboard.read === 'function') {
           const items = await clipboard.read()
+          if (editableImageMarker) {
+            for (const item of items) {
+              if (item.types.includes('text/html')) {
+                const html = await (await item.getType('text/html')).text()
+                if (html.includes(`data-tandemfolio-copy="${editableImageMarker}"`))
+                  return { kind: 'internal' }
+              }
+            }
+            latestClipboardKind = null
+            editableImageMarker = null
+          }
           for (const item of items) {
             const imageType = item.types.find((type) => type.startsWith('image/'))
             if (imageType) {
@@ -1712,7 +1938,7 @@ export function createBrowserSlidesHost(): BrowserSlidesHost {
           if (text) return { kind: 'text', text }
         }
       } catch {
-        return { kind: 'none' }
+        return { kind: latestClipboardKind ?? 'none' }
       }
       return { kind: 'none' }
     },
@@ -1909,13 +2135,15 @@ export function createBrowserSlidesHost(): BrowserSlidesHost {
       exportDirectory = null
       return 'Downloads'
     },
-    exportImages: async ({ dir, baseName, pngsBase64 }) => {
+    exportImages: async ({ dir, baseName, pngsBase64, format = 'png' }) => {
       try {
         const paths: string[] = []
         const digits = Math.max(2, String(pngsBase64.length).length)
-        for (const [index, png] of pngsBase64.entries()) {
-          const name = `${baseName}-${String(index + 1).padStart(digits, '0')}.png`
-          const blob = new Blob([toArrayBuffer(base64Bytes(png))], { type: 'image/png' })
+        for (const [index, page] of pngsBase64.entries()) {
+          const name = `${baseName}-${String(index + 1).padStart(digits, '0')}.${format}`
+          const blob = new Blob([toArrayBuffer(base64Bytes(page))], {
+            type: format === 'jpg' ? 'image/jpeg' : 'image/png',
+          })
           if (exportDirectory) {
             const handle = await exportDirectory.getFileHandle(name, { create: true })
             const writable = await handle.createWritable()
@@ -2028,6 +2256,7 @@ export function createBrowserSlidesHost(): BrowserSlidesHost {
     isDirty: async () => presentation?.dirty ?? false,
     save: () => saveCurrent(),
     saveAs: (defaultName) => saveCurrent(defaultName, true),
+    restoreHistory,
     undo: async (): Promise<RenderSlide[] | null> => (await restoreHistory('undo'))?.slides ?? null,
     redo: async (): Promise<RenderSlide[] | null> => (await restoreHistory('redo'))?.slides ?? null,
     nativeClipboard: async (operation) => {
@@ -2046,6 +2275,12 @@ export function createBrowserSlidesHost(): BrowserSlidesHost {
       return () => deckChangedListeners.delete(listener)
     },
     onMenuCommand: () => () => undefined,
+    onPrintDialog: (listener) => {
+      printDialogListeners.add(listener)
+      return () => {
+        printDialogListeners.delete(listener)
+      }
+    },
     onOpened: (listener) => {
       openedListeners.add(listener)
       return () => openedListeners.delete(listener)
@@ -2067,6 +2302,11 @@ export function createBrowserSlidesHost(): BrowserSlidesHost {
   const execute = async (command: LiveEditorCommand): Promise<LiveEditorExecution> => {
     try {
       const registered = await executePptxOperation(command, {
+        openPrintDialog: (options) => {
+          if (!presentation || !printDialogListeners.size) return false
+          for (const listener of printDialogListeners) listener(options)
+          return true
+        },
         createBlank: async ({ confirmReplace }) => {
           // A clean restored file or an undone edit still belongs to an existing document.
           if (
@@ -2097,8 +2337,12 @@ export function createBrowserSlidesHost(): BrowserSlidesHost {
             ? { ok: true, fileName: saved.path }
             : { ok: false, message: saved.error ?? 'PPTX save-as was cancelled.' }
         },
-        setSelection: ({ slideIndex, objectIds }) =>
-          presentation?.select(slideIndex, objectIds) ?? 0,
+        setSelection: ({ slideIndex, objectIds }) => {
+          if (!presentation) return 0
+          const count = presentation.select(slideIndex, objectIds)
+          for (const listener of selectionListeners) listener(slideIndex, presentation.selection.objectIds)
+          return count
+        },
         replaceSelectedText: ({ text }) => presentation?.replaceSelectedText(text) ?? 0,
         moveSelectedObjects: ({ deltaXEmu, deltaYEmu }) =>
           presentation?.moveSelected(deltaXEmu, deltaYEmu) ?? 0,
@@ -2548,6 +2792,8 @@ export function createBrowserSlidesHost(): BrowserSlidesHost {
           }
           return result?.chartId ?? ''
         },
+        getNativeSmartArt: api.getNativeSmartArt,
+        editNativeSmartArt: (index,id,edit) => api.editNativeSmartArt(index,id,edit,fitWidthPx),
         addSmartArt: async (input) => {
           if (!presentation) return ''
           const result = await presentation.addSmartArtEmu(input, fitWidthPx)
@@ -2593,6 +2839,7 @@ export function createBrowserSlidesHost(): BrowserSlidesHost {
           }
           return result?.objectIds ?? []
         },
+        copyObjectsAsImage: (input) => api.copyObjectsAsImage(input),
         copyObjectsTo: async (input) => {
           if (!presentation) return []
           const result = await presentation.copyObjectsTo(input, fitWidthPx)
@@ -2617,6 +2864,7 @@ export function createBrowserSlidesHost(): BrowserSlidesHost {
               }
             : null
         },
+        addMasterObject: async (input) => (await api.masterAddElement(input))?.objectId ?? '',
         deleteMasterObject: async (input) => {
           if (!presentation) return false
           const result = await presentation.deleteMasterObject(input, fitWidthPx)
@@ -2671,6 +2919,15 @@ export function createBrowserSlidesHost(): BrowserSlidesHost {
           }
           return result?.objectId ?? ''
         },
+        listEquations,
+        insertEquation,
+        updateEquation,
+        getNarration,
+        setNarration,
+        clearNarration,
+        getModel3dRotation: (slideIndex, objectId) =>
+          presentation?.model3dRotation(slideIndex, objectId) ?? null,
+        setModel3dRotation: async (op) => (await changeModelView(op))?.changed ?? null,
         addModel3d: async (input) => {
           if (!presentation) return ''
           const result = await presentation.addModel3dBytes(input, fitWidthPx)
@@ -2745,6 +3002,11 @@ export function createBrowserSlidesHost(): BrowserSlidesHost {
           }
           return result?.changed ?? 0
         },
+        listAnimations: async (slideIndex) =>
+          presentation && slideIndex < presentation.slideCount
+            ? presentation.animations(slideIndex)
+            : null,
+        setMotionPath,
         setAnimations: async ({ slideIndex, animations }) => {
           if (!presentation) return -1
           const result = await presentation.setAnimations(slideIndex, animations)

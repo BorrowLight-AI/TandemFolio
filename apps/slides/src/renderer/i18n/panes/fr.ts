@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for native slide narration.
 import type { zh } from './zh'
 
 export const fr = {
@@ -278,6 +279,11 @@ export const fr = {
 
   paneShowEndedClick: 'Fin du diaporama. Cliquez pour quitter.',
   paneShowEnded: 'Fin du diaporama.',
+  paneShowRecording: 'Enregistrement',
+  paneShowRecordPaused: 'En pause',
+  paneShowRecordPause: 'Pause',
+  paneShowRecordResume: 'Reprendre',
+  paneShowRecordFailed: 'Aucun micro disponible : rien n’est enregistré',
   paneShowRehearseTip: 'Vérification du minutage : temps sur cette diapositive / temps total',
   paneShowRehearseTotal: 'Total {time}',
   paneFormatDelete: 'Supprimer l’élément',

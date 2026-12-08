@@ -1,6 +1,8 @@
+// Modified by TandemFolio contributors for mounted motion-path editing.
 /**
  * 3.1/3.2 Konva canvas — renders one RenderSlide + selection/transform + text-edit triggering.
  */
+import { MotionPathHandles } from './MotionPathHandles'
 import React, {
   useEffect,
   useLayoutEffect,
@@ -313,6 +315,8 @@ interface Props {
   onDrawCancel?: () => void
   /** Yellow adjust-handle drag: full avLst map; preview=true during the drag, false on release */
   onAdjust?: (sourceId: string, adjust: Record<string, number>, preview: boolean) => void
+  motionPath?: { sourceId: string; path: string; editing: boolean; effectKey: string } | null
+  onMotionPath?: (path: string) => Promise<boolean>
 }
 
 /**
@@ -531,6 +535,8 @@ export function SlideCanvas({
   onDrawCommit,
   onDrawCancel,
   onAdjust,
+  motionPath,
+  onMotionPath,
 }: Props) {
   const trRef = useRef<Konva.Transformer>(null)
   const layerRef = useRef<Konva.Layer>(null)
@@ -1288,6 +1294,28 @@ export function SlideCanvas({
                 zoom={zoom}
                 chromeScale={chromeScale}
                 onAdjust={(adjust, preview) => onAdjust(id, adjust, preview)}
+              />
+            )
+          })()}
+        {motionPath &&
+          onMotionPath &&
+          !editingText &&
+          (() => {
+            const node = slide.nodes.find(
+              (n) => n.sourceId === motionPath.sourceId && !n.decoration,
+            )
+            if (!node) return null
+            return (
+              <MotionPathHandles
+                key={motionPath.effectKey}
+                path={motionPath.path}
+                origin={{ x: node.box.x + node.box.w / 2, y: node.box.y + node.box.h / 2 }}
+                slideW={slide.widthPx}
+                slideH={slide.heightPx}
+                zoom={zoom}
+                chromeScale={chromeScale}
+                editing={motionPath.editing}
+                onChange={onMotionPath}
               />
             )
           })()}

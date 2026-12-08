@@ -1,9 +1,11 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 /**
  * Incremental image loading: each decoded image is surfaced in small batches
  * instead of waiting for the whole deck (385 pictures used to render nothing
  * until the last one settled). Loaded/in-flight urls are tracked across calls
  * so re-collecting urls after an edit never reloads or discards progress.
  */
+import type { RenderFill, RenderNode, RenderTextLayout } from '@genoffice/pptx-render'
 import { metafileToDataUrl } from '@genoffice/docx-engine/metafile'
 
 export type ApplyImages = (entries: ReadonlyArray<readonly [string, HTMLImageElement]>) => void
@@ -20,6 +22,51 @@ async function rasterizeMetafile(url: string): Promise<string | null> {
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
   const mime = m[1]!.includes('emf') ? 'image/x-emf' : 'image/x-wmf'
   return metafileToDataUrl(bytes, mime)
+}
+
+/** Collect only image resources used by this render tree. */
+export function collectSlideImageUrls(
+  nodes: readonly RenderNode[],
+  urls: Set<string>,
+  background?: RenderFill,
+): void {
+  const addFill = (fill?: RenderFill) => {
+    if (fill?.kind === 'image' && fill.dataUrl) urls.add(fill.dataUrl)
+  }
+  const addText = (text?: RenderTextLayout) => {
+    for (const line of text?.lines ?? [])
+      for (const run of line.runs) if (run.image) urls.add(run.image)
+  }
+  addFill(background)
+  for (const node of nodes) {
+    if (node.type === 'picture' && node.dataUrl) urls.add(node.dataUrl)
+    if (node.type === 'picture' || node.type === 'shape' || node.type === 'text') addFill(node.fill)
+    if (node.type === 'shape' || node.type === 'text') {
+      addFill(node.fillOverlay)
+      addText(node.text)
+    }
+    if (node.type === 'chart') {
+      addFill(node.bgFill)
+      addFill(node.plotRect?.fill)
+    }
+    if (node.type === 'table') {
+      addFill(node.bgFill)
+      for (const cell of node.cells) {
+        addFill(cell.fill)
+        addText(cell.text)
+      }
+    }
+    if (node.type === 'group') collectSlideImageUrls(node.children, urls)
+  }
+}
+
+export async function decodeSlideImage(url: string): Promise<HTMLImageElement> {
+  const src = METAFILE_RE.test(url) ? await rasterizeMetafile(url) : url
+  if (!src) throw new Error('The selected image could not be decoded.')
+  const image = new Image()
+  image.src = src
+  await image.decode()
+  return image
 }
 
 export function createImageLoader(apply: ApplyImages, batchSize = 16, delayMs = 100) {
@@ -45,28 +92,19 @@ export function createImageLoader(apply: ApplyImages, batchSize = 16, delayMs = 
       for (const u of urls) {
         if (loaded.has(u) || loading.has(u)) continue
         loading.add(u)
-        const img = new Image()
-        const done = (ok: boolean) => {
-          loading.delete(u)
-          if (ok) {
-            loaded.set(u, img)
-            if (!disposed) buf.set(u, img)
-          }
-          if (buf.size >= batchSize || loading.size === 0) flush()
-          else if (!timer && buf.size > 0) timer = setTimeout(flush, delayMs)
-        }
-        img.onload = () => done(true)
-        img.onerror = () => done(false)
-        if (METAFILE_RE.test(u)) {
-          void rasterizeMetafile(u)
-            .then((png) => {
-              if (png) img.src = png
-              else done(false)
-            })
-            .catch(() => done(false))
-        } else {
-          img.src = u
-        }
+        void decodeSlideImage(u)
+          .then(
+            (img) => {
+              loaded.set(u, img)
+              if (!disposed) buf.set(u, img)
+            },
+            () => {},
+          )
+          .finally(() => {
+            loading.delete(u)
+            if (buf.size >= batchSize || loading.size === 0) flush()
+            else if (!timer && buf.size > 0) timer = setTimeout(flush, delayMs)
+          })
       }
     },
     // Only guards setState after unmount; in-flight loads keep filling `loaded`

@@ -1,6 +1,8 @@
+// Modified by TandemFolio contributors for browser handout printing.
 import type { zh } from './zh'
 
 export const it = {
+  appSmartArtUnavailable: 'Azione non disponibile per questo nodo SmartArt',
   appPhPromptTitle: 'Fai clic per aggiungere un titolo',
   appPhPromptSubtitle: 'Fai clic per aggiungere un sottotitolo',
   appPhPromptBody: 'Fai clic per aggiungere del testo',
@@ -56,8 +58,9 @@ export const it = {
   appStatusVideoInserted:
     'Video inserito (incorporato nel file .pptx; riproducibile in PowerPoint)',
   appStatusAudioInserted: 'Audio inserito (incorporato nel file .pptx)',
-  appStatusModel3dInserted:
-    "Modello 3D incorporato (l'area di lavoro mostra un segnaposto; il file del modello è salvato nel .pptx)",
+  appStatusModel3dNoPreview:
+    'Impossibile disegnare qui il modello 3D; la sua immagine resta invariata',
+  appStatusModel3dInserted: 'Modello 3D inserito nella diapositiva',
   appStatusRecordingEmpty: 'La registrazione è vuota; non è stato inserito nulla',
   appStatusRecordingInserted:
     'Registrazione dello schermo inserita nella diapositiva corrente (webm incorporato)',
@@ -130,6 +133,7 @@ export const it = {
   appCtxMoveSectionDown: 'Sposta sezione in basso',
   appCtxCut: 'Taglia',
   appCtxCopy: 'Copia',
+  appCtxCopyAsImage: 'Copia come immagine',
   appCtxPaste: 'Incolla',
   appCtxInsertRowAbove: 'Inserisci riga sopra',
   appCtxInsertRowBelow: 'Inserisci riga sotto',
@@ -150,7 +154,9 @@ export const it = {
   appPrintLayoutFull: 'Diapositive a pagina intera',
   appPrintLayoutHandout2: 'Stampati (2 per pagina)',
   appPrintLayoutHandout3: 'Stampati (3 per pagina)',
+  appPrintLayoutHandout4: 'Stampati (4 per pagina)',
   appPrintLayoutHandout6: 'Stampati (6 per pagina)',
+  appPrintLayoutHandout9: 'Stampati (9 per pagina)',
   appPrintLayoutNotes: 'Pagine note',
   appPrintRange: 'Intervallo',
   appPrintRangeAll: 'Tutte le diapositive',
@@ -162,6 +168,9 @@ export const it = {
   appPrintPortrait: 'Verticale',
   appPrintLandscape: 'Orizzontale',
   appPrintFrame: 'Cornice alle diapositive',
+  appPrintOrderGroup: 'Ordine delle diapositive',
+  appPrintOrderHorizontal: 'Orizzontale',
+  appPrintOrderVertical: 'Verticale',
   appPrintHidden: 'Stampa diapositive nascoste',
   appPrintPageCount: '{n} pagine',
   appPrintNoPages: 'Nessuna diapositiva da stampare',
@@ -194,6 +203,7 @@ export const it = {
   appCtxAlignBottom: 'Allinea in basso',
   appCtxDistributeH: 'Distribuisci orizzontalmente',
   appCtxDistributeV: 'Distribuisci verticalmente',
+  appCtxEditPoints: 'Modifica punti',
   appCtxDelete: 'Elimina',
   appMasterTitle: 'Schema diapositiva',
   appMasterClose: 'Chiudi visualizzazione schema',
@@ -224,6 +234,14 @@ export const it = {
   appStatusBarSlide: 'Diapositiva {current} di {total}',
   appStatusBarReady: 'Pronto',
   appMediaCloseTitle: 'Chiudi (Esc)',
+  appRecordTitle: 'Registra commento',
+  appRecordSummary:
+    'Durata della registrazione: {duration}. Salvare il commento e la durata di ogni diapositiva?',
+  appRecordDiscard: 'Non salvare',
+  appRecordSave: 'Salva',
+  appStatusRecordSaved: 'Commento salvato in {count} diapositive (riprodotto anche da PowerPoint)',
+  appStatusRecordFailed: 'Impossibile salvare la registrazione',
+  appStatusNarrationCleared: 'Commento cancellato',
   appRehearseTitle: 'Prova intervalli',
   appRehearseSummary:
     "Il tempo totale della presentazione è stato {duration}. Vuoi salvare gli intervalli delle diapositive per l'avanzamento automatico?",

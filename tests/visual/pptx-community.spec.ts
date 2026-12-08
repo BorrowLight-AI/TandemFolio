@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { expect, test, type Page } from '@playwright/test'
+import { addTable, createBlankPptx, openPptx, savePptx } from '../../packages/pptx-engine/src/index'
 
 const fixturePath = fileURLToPath(
   new URL('../../packages/pptx-engine/tests/fixtures/01_standard_business.pptx', import.meta.url),
@@ -43,6 +44,76 @@ async function thumbnailPixels(page: Page, slideIndex: number): Promise<string> 
     .first()
     .evaluate((canvas) => (canvas as HTMLCanvasElement).toDataURL())
 }
+
+test('PPTX Table Design applies a native style ID, shares undo with MCP and saves the chosen style', async ({
+  page,
+}) => {
+  const deck = await openPptx(await createBlankPptx())
+  addTable(deck, 0, { rows: 2, cols: 2, offset: { x: 0, y: 0, cx: 6_000_000, cy: 3_000_000 } })
+  await page.goto('/?format=pptx&width=1332&height=900')
+  await waitForCommunityRenderer(page)
+  const editor = page.frameLocator('#editor-frame')
+  await editor.getByRole('button', { name: '文件', exact: true }).click()
+  await editor.getByRole('button', { name: /打开/ }).click()
+  await editor.locator('input[type=file][accept=".pptx"]').setInputFiles({
+    name: 'table.pptx',
+    buffer: Buffer.from(await savePptx(deck)),
+    mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  })
+  await expect(editor.locator('.status-bar')).toContainText('table.pptx')
+  const box = (await editor.locator('.stage-rel').boundingBox())!
+  await page.mouse.click(box.x + box.width / 5, box.y + box.height / 4)
+  await editor.getByRole('button', { name: '表格设计', exact: true }).click()
+  const field = editor.getByRole('textbox', { name: '表格样式 ID' })
+  await expect(field).toHaveValue('{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}', { timeout: 4000 })
+  const chosen = '{3C2FFA5D-87B4-456A-9821-1D502468CF0F}'
+  await field.fill(chosen)
+  await field.press('Enter')
+  const table = () =>
+    editor
+      .locator('body')
+      .evaluate(
+        async () =>
+          (await (window as ClipboardTestWindow).slidesApi.getRenderSlides())![0]!.nodes.find(
+            (n) => n.type === 'table',
+          )?.styleId,
+      )
+  await expect.poll(table).toBe(chosen)
+  for (const [index, action] of ['undo', 'redo'].entries()) {
+    await page.evaluate(
+      ({ index, action }) =>
+        window.__codexVisualHost.enqueueCommand({
+          commandId: action,
+          baseRevision: index,
+          operation: 'pptx.history.' + action,
+          arguments: {},
+        }),
+      { index, action },
+    )
+    await expect
+      .poll(() =>
+        page.evaluate(
+          (id) => window.__codexVisualHost.acknowledgements.find((a) => a.commandId === id)?.ok,
+          action,
+        ),
+      )
+      .toBe(true)
+    await expect.poll(table).toBe(index ? chosen : '{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}')
+  }
+  await page.mouse.click(box.x + box.width / 5, box.y + box.height / 4)
+  await editor.getByRole('button', { name: '表格设计', exact: true }).click()
+  const lastColumn = editor.getByRole('button', { name: '末列', exact: true })
+  await lastColumn.click()
+  await expect(lastColumn).toHaveAttribute('aria-pressed', 'true')
+  const download = page.waitForEvent('download')
+  await editor.getByRole('button', { name: /^保存/ }).click()
+  const reopened = await openPptx(await readFile((await (await download).path())!))
+  expect(reopened.deck.slides[0]!.elements.find((e) => e.type === 'table')).toMatchObject({
+    styleId: chosen,
+    styleFlags: { lastCol: true },
+  })
+  expect(await page.evaluate(() => window.__codexVisualHost.editorLoads)).toBe(1)
+})
 
 test('the product boots the pinned community App and its original Ribbon', async ({ page }) => {
   await page.goto('/?format=pptx&width=1332&height=900')
@@ -760,4 +831,239 @@ test('PPTX community renderer exits fullscreen without remounting its iframe', a
   expect(state.editorLoads).toBe(1)
   expect(state.polls).toBeGreaterThan(0)
   expect(state.errors).toEqual([])
+})
+
+type ClipboardTestWindow = Window & {
+  slidesApi: import('../../apps/slides/src/shared/ipc').SlidesApi
+}
+
+async function selectionObjects(page: Page) {
+  return page
+    .frameLocator('#editor-frame')
+    .locator('body')
+    .evaluate(async () => {
+      const slide = (await (window as ClipboardTestWindow).slidesApi.getRenderSlides())![0]!
+      return slide.nodes
+        .filter((node) => !node.decoration)
+        .map((node) => ({ id: node.sourceId, backdrop: !!node.background, type: node.type }))
+    })
+}
+
+async function copyAsPng(page: Page, commandId: string, objectIds: string[]) {
+  await page.evaluate(
+    ({ commandId, objectIds }) =>
+      window.__codexVisualHost.enqueueCommand({
+        commandId,
+        baseRevision: 0,
+        operation: 'pptx.object.copy_as_image',
+        arguments: { slideIndex: 0, objectIds },
+      }),
+    { commandId, objectIds },
+  )
+  const ack = () =>
+    page.evaluate(
+      (id) => window.__codexVisualHost.acknowledgements.find((a) => a.commandId === id),
+      commandId,
+    )
+  await expect.poll(ack).toBeDefined()
+  return (await ack())!
+}
+
+async function sampleClipboardPng(page: Page) {
+  return page.evaluate(async () => {
+    const item = (await navigator.clipboard.read()).find((i) => i.types.includes('image/png'))!
+    const image = await createImageBitmap(await item.getType('image/png'))
+    const canvas = document.createElement('canvas')
+    canvas.width = image.width
+    canvas.height = image.height
+    const ctx = canvas.getContext('2d')!
+    ctx.drawImage(image, 0, 0)
+    const pixel = (x: number, y: number) =>
+      Array.from(
+        ctx.getImageData(Math.floor(canvas.width * x), Math.floor(canvas.height * y), 1, 1).data,
+      )
+    image.close()
+    return {
+      width: canvas.width,
+      height: canvas.height,
+      upperLeft: pixel(0.1, 0.2),
+      overlap: pixel(0.6, 0.55),
+      upperRight: pixel(0.9, 0.2),
+      center: pixel(0.5, 0.5),
+    }
+  })
+}
+
+test.describe('PPTX selection clipboard', () => {
+  test.beforeEach(async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+    const { default: PptxGenJS } = await import('pptxgenjs')
+    const deck = new PptxGenJS()
+    deck.layout = 'LAYOUT_WIDE'
+    const slide = deck.addSlide()
+    slide.background = { color: 'FF00FF' }
+    slide.addShape(deck.ShapeType.rect, {
+      objectName: 'Selectable backdrop',
+      x: 0,
+      y: 0,
+      w: 40 / 3,
+      h: 7.5,
+      fill: { color: 'FFFF00' },
+      line: { transparency: 100 },
+    })
+    for (const [name, x, y, color] of [
+      ['Red', 1, 1, 'FF0000'],
+      ['Unselected', 1, 1, '00FF00'],
+      ['Blue', 2, 1.5, '0000FF'],
+    ] as const)
+      slide.addShape(deck.ShapeType.rect, {
+        objectName: name,
+        x,
+        y,
+        w: 2,
+        h: 1,
+        fill: { color },
+        line: { transparency: 100 },
+      })
+    slide.addImage({
+      objectName: 'Off-slide photo',
+      x: -2,
+      y: -2,
+      w: 2,
+      h: 1,
+      rotate: 90,
+      data: 'image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNg+M8AAAICAQB7CYF4AAAAAElFTkSuQmCC',
+    })
+    await page.goto(hostUrl(FULLSCREEN))
+    await waitForCommunityRenderer(page)
+    const editor = page.frameLocator('#editor-frame')
+    await editor.getByRole('button', { name: '文件' }).click()
+    await editor.getByRole('button', { name: /打开/ }).click()
+    await editor.locator('input[type="file"][accept=".pptx"]').setInputFiles({
+      name: 'selection.pptx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      buffer: Buffer.from((await deck.write({ outputType: 'arraybuffer' })) as ArrayBuffer),
+    })
+    await expect.poll(() => selectionObjects(page)).toHaveLength(5)
+  })
+
+  test('typed MCP captures only the requested objects in slide order, with rotation and off-slide bounds', async ({
+    page,
+  }) => {
+    const objects = await selectionObjects(page)
+    const [red, , blue, photo] = objects.filter((n) => !n.backdrop)
+    const selected = await copyAsPng(page, 'copy-colors', [blue!.id, red!.id])
+    expect(selected).toMatchObject({ ok: true })
+    const sample = await sampleClipboardPng(page)
+    expect(sample).toMatchObject({
+      upperLeft: [255, 0, 0, 255],
+      overlap: [0, 0, 255, 255],
+      upperRight: [0, 0, 0, 0],
+    })
+    expect(sample.width / sample.height).toBeCloseTo(2, 1)
+    expect(selected.output).toEqual({ width: sample.width, height: sample.height })
+
+    expect(await copyAsPng(page, 'copy-photo', [photo!.id])).toMatchObject({ ok: true })
+    const rotated = await sampleClipboardPng(page)
+    expect(rotated.center).toEqual([0, 255, 0, 255])
+    expect(rotated.height / rotated.width).toBeCloseTo(2, 1)
+    expect(await copyAsPng(page, 'missing-photo', [photo!.id, 'missing-object'])).toMatchObject({
+      ok: false,
+    })
+    expect(await sampleClipboardPng(page)).toEqual(rotated)
+    expect(
+      await copyAsPng(page, 'copy-backdrop', [objects.find((n) => n.backdrop)!.id]),
+    ).toMatchObject({ ok: true })
+    expect((await sampleClipboardPng(page)).center).toEqual([255, 255, 0, 255])
+    const editor = page.frameLocator('#editor-frame')
+    expect(
+      await editor
+        .locator('body')
+        .evaluate(() => (window as ClipboardTestWindow).slidesApi.isDirty()),
+    ).toBe(false)
+    expect(
+      await editor
+        .locator('body')
+        .evaluate(() => (window as ClipboardTestWindow).slidesApi.restoreHistory('undo')),
+    ).toBeNull()
+  })
+
+  test('Copy as Picture uses the object menu and normal Copy pastes an editable object', async ({
+    page,
+  }) => {
+    const editor = page.frameLocator('#editor-frame')
+    const bounds = (await editor.locator('.stage-rel').boundingBox())!
+    // Click the green rectangle above the red rectangle at slide position (1.5in, 1.25in).
+    await page.mouse.click(
+      bounds.x + (bounds.width * 1.5) / (40 / 3),
+      bounds.y + (bounds.height * 1.25) / 7.5,
+      { button: 'right' },
+    )
+    await editor.getByRole('button', { name: '复制为图片' }).click()
+    await expect
+      .poll(async () => {
+        const image = await sampleClipboardPng(page)
+        return image.width / image.height
+      })
+      .toBeCloseTo(2, 1)
+    expect((await sampleClipboardPng(page)).center).toEqual([0, 255, 0, 255])
+    const body = editor.locator('body')
+    await body.press('ControlOrMeta+c')
+    await expect
+      .poll(() =>
+        page.evaluate(async () => {
+          for (const item of await navigator.clipboard.read()) {
+            if (
+              item.types.includes('image/png') &&
+              item.types.includes('text/html') &&
+              (await (await item.getType('text/html')).text()).includes('data-tandemfolio-copy=')
+            )
+              return true
+          }
+          return false
+        }),
+      )
+      .toBe(true)
+    const clipboardKind = () =>
+      body.evaluate(() => (window as ClipboardTestWindow).slidesApi.clipboardExternal())
+    expect(await clipboardKind()).toMatchObject({ kind: 'internal' })
+    await body.press('ControlOrMeta+v')
+    await expect
+      .poll(
+        async () =>
+          (await selectionObjects(page)).filter((n) => n.type === 'shape' && !n.backdrop).length,
+      )
+      .toBe(4)
+    await page.evaluate(() => navigator.clipboard.writeText('copied in another app'))
+    expect(await clipboardKind()).toEqual({ kind: 'text', text: 'copied in another app' })
+  })
+
+  test('reports denied browser clipboard writes and preserves ordinary editable copy', async ({
+    page,
+    context,
+  }) => {
+    const cdp = await context.newCDPSession(page)
+    await cdp.send('Browser.setPermission', {
+      permission: { name: 'clipboard-write', allowWithoutGesture: true },
+      setting: 'denied',
+      browserContextId: (await cdp.send('Target.getTargetInfo')).targetInfo.browserContextId,
+      origin: new URL(page.url()).origin,
+    })
+    const id = (await selectionObjects(page)).find((n) => !n.backdrop)!.id
+    expect(await copyAsPng(page, 'denied-copy', [id])).toMatchObject({
+      ok: false,
+      message: expect.stringMatching(/clipboard.*(host|site).*Copy as Picture/i),
+    })
+    const body = page.frameLocator('#editor-frame').locator('body')
+    await body.press('Tab')
+    await body.press('ControlOrMeta+c')
+    await expect
+      .poll(() =>
+        body.evaluate(() => (window as ClipboardTestWindow).slidesApi.clipboardExternal()),
+      )
+      .toMatchObject({ kind: 'internal' })
+    expect(await body.evaluate(() => (window as ClipboardTestWindow).slidesApi.isDirty())).toBe(
+      false,
+    )
+  })
 })

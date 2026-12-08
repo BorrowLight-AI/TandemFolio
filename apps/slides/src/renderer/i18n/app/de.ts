@@ -1,6 +1,8 @@
+// Modified by TandemFolio contributors for browser handout printing.
 import type { zh } from './zh'
 
 export const de = {
+  appSmartArtUnavailable: 'Diese Aktion ist für diesen SmartArt-Knoten nicht verfügbar',
   appPhPromptTitle: 'Titel durch Klicken hinzufügen',
   appPhPromptSubtitle: 'Untertitel durch Klicken hinzufügen',
   appPhPromptBody: 'Text durch Klicken hinzufügen',
@@ -56,8 +58,9 @@ export const de = {
   appStatusVideoInserted:
     'Video eingefügt (in die .pptx-Datei eingebettet; abspielbar in PowerPoint)',
   appStatusAudioInserted: 'Audio eingefügt (in die .pptx-Datei eingebettet)',
-  appStatusModel3dInserted:
-    '3D-Modell eingebettet (die Zeichenfläche zeigt einen Platzhalter; die Modelldatei ist in der .pptx-Datei gespeichert)',
+  appStatusModel3dNoPreview:
+    'Das 3D-Modell konnte hier nicht gezeichnet werden; sein Bild bleibt unverändert',
+  appStatusModel3dInserted: '3D-Modell in die Folie eingefügt',
   appStatusRecordingEmpty: 'Die Aufzeichnung ist leer; nichts wurde eingefügt',
   appStatusRecordingInserted:
     'Bildschirmaufzeichnung auf der aktuellen Folie eingefügt (eingebettetes WebM)',
@@ -132,6 +135,7 @@ export const de = {
   appCtxMoveSectionDown: 'Abschnitt nach unten verschieben',
   appCtxCut: 'Ausschneiden',
   appCtxCopy: 'Kopieren',
+  appCtxCopyAsImage: 'Als Bild kopieren',
   appCtxPaste: 'Einfügen',
   appCtxInsertRowAbove: 'Zeile oberhalb einfügen',
   appCtxInsertRowBelow: 'Zeile unterhalb einfügen',
@@ -152,7 +156,9 @@ export const de = {
   appPrintLayoutFull: 'Ganzseitige Folien',
   appPrintLayoutHandout2: 'Handzettel (2 pro Seite)',
   appPrintLayoutHandout3: 'Handzettel (3 pro Seite)',
+  appPrintLayoutHandout4: 'Handzettel (4 pro Seite)',
   appPrintLayoutHandout6: 'Handzettel (6 pro Seite)',
+  appPrintLayoutHandout9: 'Handzettel (9 pro Seite)',
   appPrintLayoutNotes: 'Notizenseiten',
   appPrintRange: 'Druckbereich',
   appPrintRangeAll: 'Alle Folien',
@@ -164,6 +170,9 @@ export const de = {
   appPrintPortrait: 'Hochformat',
   appPrintLandscape: 'Querformat',
   appPrintFrame: 'Folien einrahmen',
+  appPrintOrderGroup: 'Folienreihenfolge',
+  appPrintOrderHorizontal: 'Horizontal',
+  appPrintOrderVertical: 'Vertikal',
   appPrintHidden: 'Ausgeblendete Folien drucken',
   appPrintPageCount: '{n} Seiten',
   appPrintNoPages: 'Keine Folien zum Drucken',
@@ -196,6 +205,7 @@ export const de = {
   appCtxAlignBottom: 'Unten ausrichten',
   appCtxDistributeH: 'Horizontal verteilen',
   appCtxDistributeV: 'Vertikal verteilen',
+  appCtxEditPoints: 'Punkte bearbeiten',
   appCtxDelete: 'Löschen',
   appMasterTitle: 'Folienmaster',
   appMasterClose: 'Masteransicht schließen',
@@ -226,6 +236,14 @@ export const de = {
   appStatusBarSlide: 'Folie {current} von {total}',
   appStatusBarReady: 'Bereit',
   appMediaCloseTitle: 'Schließen (Esc)',
+  appRecordTitle: 'Kommentar aufzeichnen',
+  appRecordSummary: 'Aufnahmedauer {duration}. Kommentar und Anzeigedauer jeder Folie speichern?',
+  appRecordDiscard: 'Nicht speichern',
+  appRecordSave: 'Speichern',
+  appStatusRecordSaved:
+    'Kommentar auf {count} Folien gespeichert (PowerPoint spielt ihn ebenfalls ab)',
+  appStatusRecordFailed: 'Die Aufnahme konnte nicht gespeichert werden',
+  appStatusNarrationCleared: 'Kommentar gelöscht',
   appRehearseTitle: 'Neue Einblendezeiten testen',
   appRehearseSummary:
     'Die Gesamtdauer der Bildschirmpräsentation betrug {duration}. Möchten Sie die Anzeigedauer der einzelnen Folien für den automatischen Folienwechsel speichern?',

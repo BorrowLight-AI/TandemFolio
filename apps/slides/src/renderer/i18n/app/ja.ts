@@ -1,6 +1,8 @@
+// Modified by TandemFolio contributors for browser handout printing.
 import type { zh } from './zh'
 
 export const ja = {
+  appSmartArtUnavailable: 'この SmartArt ノードでは操作できません',
   appPhPromptTitle: 'クリックしてタイトルを追加',
   appPhPromptSubtitle: 'クリックしてサブタイトルを追加',
   appPhPromptBody: 'クリックしてテキストを追加',
@@ -54,8 +56,8 @@ export const ja = {
   appStatusEquationInserted: '数式を挿入しました',
   appStatusVideoInserted: 'ビデオを挿入しました（pptx に埋め込み済み。PowerPoint で再生可能）',
   appStatusAudioInserted: 'オーディオを挿入しました（pptx に埋め込み済み）',
-  appStatusModel3dInserted:
-    '3D モデルを埋め込みました（キャンバスにはプレースホルダーを表示。モデル ファイルは pptx に保存済み）',
+  appStatusModel3dNoPreview: 'ここでは 3D モデルを描画できませんでした。画像は変更されていません',
+  appStatusModel3dInserted: 'スライドに 3D モデルを挿入しました',
   appStatusRecordingEmpty: '録画内容が空のため、挿入しませんでした',
   appStatusRecordingInserted: '画面録画を現在のスライドに挿入しました（webm 埋め込み）',
   appStatusRecording: '画面録画中…もう一度「画面録画」をクリックすると停止して挿入',
@@ -120,6 +122,7 @@ export const ja = {
   appCtxMoveSectionDown: 'セクションを下へ移動',
   appCtxCut: '切り取り',
   appCtxCopy: 'コピー',
+  appCtxCopyAsImage: '図としてコピー',
   appCtxPaste: '貼り付け',
   appCtxInsertRowAbove: '上に行を挿入',
   appCtxInsertRowBelow: '下に行を挿入',
@@ -140,7 +143,9 @@ export const ja = {
   appPrintLayoutFull: 'スライド(フルページ)',
   appPrintLayoutHandout2: '配布資料(2 スライド/ページ)',
   appPrintLayoutHandout3: '配布資料(3 スライド/ページ)',
+  appPrintLayoutHandout4: '配布資料(4 スライド/ページ)',
   appPrintLayoutHandout6: '配布資料(6 スライド/ページ)',
+  appPrintLayoutHandout9: '配布資料(9 スライド/ページ)',
   appPrintLayoutNotes: 'ノート',
   appPrintRange: '印刷範囲',
   appPrintRangeAll: 'すべてのスライド',
@@ -152,6 +157,9 @@ export const ja = {
   appPrintPortrait: '縦',
   appPrintLandscape: '横',
   appPrintFrame: 'スライドに枠を付ける',
+  appPrintOrderGroup: 'スライドの順序',
+  appPrintOrderHorizontal: '横方向',
+  appPrintOrderVertical: '縦方向',
   appPrintHidden: '非表示スライドを印刷する',
   appPrintPageCount: '全 {n} ページ',
   appPrintNoPages: '印刷できるスライドがありません',
@@ -183,6 +191,7 @@ export const ja = {
   appCtxAlignBottom: '下揃え',
   appCtxDistributeH: '左右に整列',
   appCtxDistributeV: '上下に整列',
+  appCtxEditPoints: '頂点の編集',
   appCtxDelete: '削除',
   appMasterTitle: 'スライド マスター',
   appMasterClose: 'マスター表示を閉じる',
@@ -211,6 +220,14 @@ export const ja = {
   appStatusBarSlide: 'スライド {current} / {total}',
   appStatusBarReady: '準備完了',
   appMediaCloseTitle: '閉じる (Esc)',
+  appRecordTitle: 'ナレーションの録音',
+  appRecordSummary: '録音時間 {duration}。各スライドのナレーションと表示時間を保存しますか？',
+  appRecordDiscard: '保存しない',
+  appRecordSave: '保存',
+  appStatusRecordSaved:
+    '{count} 枚のスライドにナレーションを保存しました（PowerPoint でも再生できます）',
+  appStatusRecordFailed: '録音を保存できませんでした',
+  appStatusNarrationCleared: 'ナレーションをクリアしました',
   appRehearseTitle: 'リハーサル',
   appRehearseSummary:
     'スライドショーの所要時間は {duration} でした。各スライドの表示時間を自動切り替えのタイミングとして保存しますか？',

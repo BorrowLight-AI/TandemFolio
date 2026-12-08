@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 /**
  * Clipboard and format-painter actions extracted from App.tsx:
  * element copy/cut/paste/duplicate, slide copy/paste, external clipboard
@@ -31,6 +32,20 @@ export async function copySelected(ctx: ActionCtx): Promise<void> {
   if (n > 0) {
     ctx.setHasClipboard(true)
     ctx.setStatus(t('appStatusCopied', { count: n }))
+  }
+}
+
+export async function copySelectedAsImage(ctx: ActionCtx): Promise<void> {
+  if (!ctx.selectedIds.length) return
+  try {
+    await window.slidesApi.copyObjectsAsImage({
+      slideIndex: ctx.current,
+      objectIds: [...ctx.selectedIds],
+    })
+    ctx.setHasClipboard(true)
+    ctx.setStatus(t('appStatusCopied', { count: ctx.selectedIds.length }))
+  } catch (error) {
+    ctx.setStatus(error instanceof Error ? error.message : String(error))
   }
 }
 

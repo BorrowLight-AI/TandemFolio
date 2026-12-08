@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for chart data editing.
 /**
  * Format pane (a trimmed-down PowerPoint Format Pane): position/size/rotation/fill of the
  * selected element. Inputs
@@ -6,7 +7,7 @@
  */
 import React, { useEffect, useRef, useState } from 'react'
 import type { PictureRenderNode, RenderNode, ShapeRenderNode } from '@genoffice/pptx-render'
-import type { GradientFillSpec, LinkTargetOp, SetEffectsPatch } from '../../shared/ipc'
+import type { AddChartOp, GradientFillSpec, LinkTargetOp, SetEffectsPatch } from '../../shared/ipc'
 import { Dropdown, useDismissablePopover } from '@genoffice/ui'
 import { useI18n } from '../i18n/locale'
 import { pathGradientCanvas } from '../konva-adapter'
@@ -530,7 +531,7 @@ interface Props {
   chartData?: {
     kind: string
     categories: string[]
-    series: Array<{ name: string; values: number[] }>
+    series: AddChartOp['series']
     seriesColors: Array<string | undefined>
     pointColors: Array<Array<string | undefined> | undefined>
   } | null

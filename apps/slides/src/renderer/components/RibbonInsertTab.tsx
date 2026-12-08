@@ -496,6 +496,8 @@ export function RibbonInsertTab({ rb }: { rb: RibbonTabCtx }) {
         <button
           className="rb-big"
           disabled={!hasDoc}
+          data-keep-edit
+          onMouseDown={e => e.preventDefault()}
           onClick={onOpenEquation}
           data-tip={t('ribbonEquationTip')}
         >

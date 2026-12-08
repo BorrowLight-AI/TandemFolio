@@ -1,6 +1,8 @@
+// Modified by TandemFolio contributors for browser handout printing.
 import type { zh } from './zh'
 
 export const pt = {
+  appSmartArtUnavailable: 'Esta ação não está disponível para este nó SmartArt',
   appPhPromptTitle: 'Clique para adicionar um título',
   appPhPromptSubtitle: 'Clique para adicionar um subtítulo',
   appPhPromptBody: 'Clique para adicionar texto',
@@ -55,8 +57,8 @@ export const pt = {
   appStatusVideoInserted:
     'Vídeo inserido (incorporado ao .pptx; pode ser reproduzido no PowerPoint)',
   appStatusAudioInserted: 'Áudio inserido (incorporado ao .pptx)',
-  appStatusModel3dInserted:
-    'Modelo 3D incorporado (a tela mostra um espaço reservado; o arquivo do modelo é salvo no .pptx)',
+  appStatusModel3dNoPreview: 'Não foi possível desenhar o modelo 3D aqui; a imagem dele não muda',
+  appStatusModel3dInserted: 'Modelo 3D inserido no slide',
   appStatusRecordingEmpty: 'A gravação está vazia; nada foi inserido',
   appStatusRecordingInserted: 'Gravação de tela inserida no slide atual (webm incorporado)',
   appStatusRecording:
@@ -128,6 +130,7 @@ export const pt = {
   appCtxMoveSectionDown: 'Mover Seção para Baixo',
   appCtxCut: 'Recortar',
   appCtxCopy: 'Copiar',
+  appCtxCopyAsImage: 'Copiar como imagem',
   appCtxPaste: 'Colar',
   appCtxInsertRowAbove: 'Inserir Linha Acima',
   appCtxInsertRowBelow: 'Inserir Linha Abaixo',
@@ -148,7 +151,9 @@ export const pt = {
   appPrintLayoutFull: 'Slides em Página Inteira',
   appPrintLayoutHandout2: 'Folhetos (2 por página)',
   appPrintLayoutHandout3: 'Folhetos (3 por página)',
+  appPrintLayoutHandout4: 'Folhetos (4 por página)',
   appPrintLayoutHandout6: 'Folhetos (6 por página)',
+  appPrintLayoutHandout9: 'Folhetos (9 por página)',
   appPrintLayoutNotes: 'Páginas de Anotações',
   appPrintRange: 'Intervalo',
   appPrintRangeAll: 'Todos os slides',
@@ -160,6 +165,9 @@ export const pt = {
   appPrintPortrait: 'Retrato',
   appPrintLandscape: 'Paisagem',
   appPrintFrame: 'Emoldurar slides',
+  appPrintOrderGroup: 'Ordem dos slides',
+  appPrintOrderHorizontal: 'Horizontal',
+  appPrintOrderVertical: 'Vertical',
   appPrintHidden: 'Imprimir slides ocultos',
   appPrintPageCount: '{n} páginas',
   appPrintNoPages: 'Nenhum slide para imprimir',
@@ -192,6 +200,7 @@ export const pt = {
   appCtxAlignBottom: 'Alinhar na Parte Inferior',
   appCtxDistributeH: 'Distribuir Horizontalmente',
   appCtxDistributeV: 'Distribuir Verticalmente',
+  appCtxEditPoints: 'Editar Pontos',
   appCtxDelete: 'Excluir',
   appMasterTitle: 'Slide Mestre',
   appMasterClose: 'Fechar Modo de Exibição Mestre',
@@ -222,6 +231,13 @@ export const pt = {
   appStatusBarSlide: 'Slide {current} de {total}',
   appStatusBarReady: 'Pronto',
   appMediaCloseTitle: 'Fechar (Esc)',
+  appRecordTitle: 'Gravar Narração',
+  appRecordSummary: 'Duração da gravação: {duration}. Salvar a narração e o tempo de cada slide?',
+  appRecordDiscard: 'Não Salvar',
+  appRecordSave: 'Salvar',
+  appStatusRecordSaved: 'Narração salva em {count} slides (o PowerPoint também a reproduz)',
+  appStatusRecordFailed: 'Não foi possível salvar a gravação',
+  appStatusNarrationCleared: 'Narração limpa',
   appRehearseTitle: 'Testar Intervalos',
   appRehearseSummary:
     'O tempo total da apresentação foi de {duration}. Deseja salvar os intervalos dos slides para o avanço automático?',

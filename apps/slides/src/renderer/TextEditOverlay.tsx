@@ -203,6 +203,7 @@ export function populateEditorDom(
     let domBaseline = 0
     let dominant: GlyphRun | null = null
     for (const r of first.runs) {
+      if (r.equation) continue
       const a = r.ascentPx ?? r.fontSizePx * 0.8
       if (a > engineAscent) {
         engineAscent = a
@@ -295,6 +296,18 @@ export function populateEditorDom(
           // Text highlight: display-only (extraction never reads it back; the patch path keeps <a:highlight>)
           if (run.highlight) span.style.backgroundColor = normalizeCss(run.highlight)
           p.appendChild(span)
+        }
+        if (run.equation && run.image) {
+          span.contentEditable = 'false'
+          const img = document.createElement('img')
+          img.src = run.image
+          img.alt = text
+          img.dataset.equationReading = text
+          img.style.width = `${run.widthPx}px`
+          img.style.height = `${(run.ascentPx ?? 0) + run.equation.descentPx}px`
+          img.style.verticalAlign = `${-run.equation.descentPx}px`
+          span.appendChild(img)
+          continue
         }
         const fragment = document.createElement('span')
         fragment.dataset.layoutFragment = 'true'
@@ -921,7 +934,9 @@ export function extractParagraphs(root: HTMLElement, norm: number): EditParagrap
         }
       }
     }
-    for (const child of Array.from(el.childNodes)) walk(child, next)
+    if (el.tagName === 'IMG' && el.dataset.equationReading !== undefined)
+      walk(document.createTextNode(el.dataset.equationReading), next)
+    else for (const child of Array.from(el.childNodes)) walk(child, next)
     if (isBlock) {
       // Block end = paragraph end (alignment/source paragraph doesn't leak into following siblings)
       if (cur.length) pushPara()
@@ -947,6 +962,35 @@ export function extractParagraphs(root: HTMLElement, norm: number): EditParagrap
  * editor) right before applying, so the command hits the original selection instead of element-level.
  */
 let savedSel: { root: HTMLElement; range: Range } | null = null
+
+/** Position in the paragraphs the overlay will commit, including unsaved splits and soft breaks. */
+export function equationCaret(): { paragraph: number; offset: number; run?: number } | undefined {
+  const range = window.getSelection()?.rangeCount ? window.getSelection()!.getRangeAt(0) : undefined
+  if (!range) return
+  const start =
+    range.startContainer instanceof HTMLElement
+      ? range.startContainer
+      : range.startContainer.parentElement
+  const editor = start?.closest<HTMLElement>('[contenteditable="true"]')
+  if (!editor) return
+  const prefix = range.cloneRange()
+  prefix.selectNodeContents(editor)
+  prefix.setEnd(range.startContainer, range.startOffset)
+  const fragment = document.createElement('div')
+  fragment.append(prefix.cloneContents())
+  const lastBlock = fragment.lastElementChild
+  const tail =
+    lastBlock && (lastBlock.tagName === 'DIV' || lastBlock.tagName === 'P') ? lastBlock : fragment
+  tail.append(document.createTextNode('x'))
+  const paragraphs = extractParagraphs(fragment, 1)
+  const last = paragraphs[paragraphs.length - 1]!
+  const run = start?.closest<HTMLElement>('[data-src-run]')?.dataset.srcRun
+  return {
+    paragraph: paragraphs.length - 1,
+    offset: last.runs.reduce((n, r) => n + r.text.length, 0) - 1,
+    ...(run !== undefined ? { run: Number(run) } : {}),
+  }
+}
 
 export function saveEditSelection(): void {
   const root = document.activeElement

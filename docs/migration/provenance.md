@@ -482,6 +482,14 @@ Candidate `genspark-ai/genoffice@91a9ae18403d4763a5da0053018743962d55ba61`, with
 | `apps/markdown/tests` | `highlight-mark.test.ts`, `markdown-nodes.test.ts`, `operation-registry.test.ts`, `print-html.test.ts`, `ribbon.test.ts` |
 | `apps/mcp-server/src` | `server.ts` |
 | `apps/mcp-server/tests` | `execute-tool.test.ts` |
+| `apps/slides/src/renderer` | `App.tsx`, `file-actions.ts`, `slide-size.ts`, `styles.css` |
+| `apps/slides/src/renderer/components` | `Ribbon.tsx`, `SlideSizeDialog.tsx`, `ribbon-shared.tsx` |
+| `apps/slides/src/renderer/host` | `browser-presentation.ts`, `browser-slides-api.ts` |
+| `apps/slides/src/renderer/i18n/app` | `ar.ts`, `de.ts`, `en.ts`, `es.ts`, `fr.ts`, `he.ts`, `hi.ts`, `id.ts`, `it.ts`, `ja.ts`, `ko.ts`, `ms.ts`, `nl.ts`, `pl.ts`, `pt.ts`, `ru.ts`, `th.ts`, `zh-TW.ts`, `zh.ts` |
+| `apps/slides/src/renderer/i18n/ribbon` | `ar.ts`, `de.ts`, `en.ts`, `es.ts`, `fr.ts`, `he.ts`, `hi.ts`, `id.ts`, `it.ts`, `ja.ts`, `ko.ts`, `ms.ts`, `nl.ts`, `pl.ts`, `pt.ts`, `ru.ts`, `th.ts`, `zh-TW.ts`, `zh.ts` |
+| `apps/slides/src/renderer/operations` | `baseline.ts`, `catalog.ts`, `registry.ts` |
+| `apps/slides/src/shared` | `ipc.ts`, `print-html.ts` |
+| `apps/slides/tests` | `browser-operation-integration.test.ts`, `page-settings-integration.test.ts`, `print-html.test.ts`, `slide-size-dialog.test.ts`, `slide-size.test.ts` |
 | `packages/docx-engine/src` | `compare.ts`, `generate.ts`, `index.ts`, `parse.ts`, `patch.ts`, `types.ts`, `xml-utils.ts` |
 | `packages/docx-engine/tests` | `char-unit-indents.test.ts`, `compare-redline.test.ts`, `custom-xml-run.test.ts`, `ppr-format-fidelity.test.ts`, `sdt.test.ts` |
 | `packages/i18n/src` | `word-count.ts` |

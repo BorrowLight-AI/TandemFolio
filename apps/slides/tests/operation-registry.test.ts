@@ -360,6 +360,36 @@ describe('PPTX operation registry', () => {
     expect(duplicateObjects).toHaveBeenCalledWith(arguments_)
   })
 
+  it('copies a bounded set of object IDs as one PNG without undo or a recovery checkpoint', async () => {
+    const command = {
+      operation: 'pptx.object.copy_as_image',
+      arguments: { slideIndex: 0, objectIds: ['back', 'front'] },
+    }
+    const copyObjectsAsImage = vi.fn(async () => ({ width: 204, height: 60 }))
+    const services = {
+      loadStaged: async () => {},
+      save: async () => ({ ok: true as const, fileName: 'deck.pptx' }),
+      copyObjectsAsImage,
+    }
+    const result = await executePptxOperation(command, services)
+    expect(result).toMatchObject({
+      ok: true,
+      checkpointRecovery: false,
+      output: { width: 204, height: 60 },
+    })
+    expect(copyObjectsAsImage).toHaveBeenCalledWith(command.arguments)
+    expect(
+      pptxOperationCatalog.operations.find((op) => Object.is(op.id, command.operation)),
+    ).toMatchObject({ mutates: false, undoable: false })
+    expect(
+      await executePptxOperation(
+        { ...command, arguments: { slideIndex: 0, objectIds: ['back', 'back'] } },
+        services,
+      ),
+    ).toMatchObject({ ok: false, error: 'invalid_arguments' })
+    expect(copyObjectsAsImage).toHaveBeenCalledTimes(1)
+  })
+
   it('copies explicit PPTX objects to a destination slide without hidden clipboard state', async () => {
     const copyObjectsTo = vi.fn(async () => ['copy-1'])
     const arguments_ = {

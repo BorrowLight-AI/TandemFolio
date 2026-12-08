@@ -1,6 +1,8 @@
+// Modified by TandemFolio contributors for browser handout printing.
 import type { zh } from './zh'
 
 export const hi = {
+  appSmartArtUnavailable: 'इस SmartArt नोड के लिए यह क्रिया उपलब्ध नहीं है',
   appPhPromptTitle: 'शीर्षक जोड़ने के लिए क्लिक करें',
   appPhPromptSubtitle: 'उपशीर्षक जोड़ने के लिए क्लिक करें',
   appPhPromptBody: 'टेक्स्ट जोड़ने के लिए क्लिक करें',
@@ -56,8 +58,8 @@ export const hi = {
   appStatusVideoInserted:
     'वीडियो सम्मिलित किया गया (.pptx में एम्बेड किया गया; PowerPoint में चलाया जा सकता है)',
   appStatusAudioInserted: 'ऑडियो सम्मिलित किया गया (.pptx में एम्बेड किया गया)',
-  appStatusModel3dInserted:
-    '3D मॉडल एम्बेड किया गया (कैनवास पर प्लेसहोल्डर दिखता है; मॉडल फ़ाइल .pptx में सहेजी गई है)',
+  appStatusModel3dNoPreview: '3D मॉडल यहाँ नहीं बनाया जा सका; इसका चित्र नहीं बदला',
+  appStatusModel3dInserted: 'स्लाइड में 3D मॉडल जोड़ा गया',
   appStatusRecordingEmpty: 'रिकॉर्डिंग खाली है; कुछ भी सम्मिलित नहीं किया गया',
   appStatusRecordingInserted:
     'स्क्रीन रिकॉर्डिंग वर्तमान स्लाइड में सम्मिलित की गई (एम्बेडेड webm)',
@@ -127,6 +129,7 @@ export const hi = {
   appCtxMoveSectionDown: 'अनुभाग नीचे ले जाएँ',
   appCtxCut: 'काटें',
   appCtxCopy: 'कॉपी करें',
+  appCtxCopyAsImage: 'चित्र के रूप में कॉपी करें',
   appCtxPaste: 'चिपकाएँ',
   appCtxInsertRowAbove: 'ऊपर पंक्ति सम्मिलित करें',
   appCtxInsertRowBelow: 'नीचे पंक्ति सम्मिलित करें',
@@ -147,7 +150,9 @@ export const hi = {
   appPrintLayoutFull: 'पूर्ण पृष्ठ स्लाइड',
   appPrintLayoutHandout2: 'हैंडआउट (प्रति पृष्ठ 2)',
   appPrintLayoutHandout3: 'हैंडआउट (प्रति पृष्ठ 3)',
+  appPrintLayoutHandout4: 'हैंडआउट (प्रति पृष्ठ 4)',
   appPrintLayoutHandout6: 'हैंडआउट (प्रति पृष्ठ 6)',
+  appPrintLayoutHandout9: 'हैंडआउट (प्रति पृष्ठ 9)',
   appPrintLayoutNotes: 'नोट्स पृष्ठ',
   appPrintRange: 'प्रिंट श्रेणी',
   appPrintRangeAll: 'सभी स्लाइड',
@@ -159,6 +164,9 @@ export const hi = {
   appPrintPortrait: 'पोर्ट्रेट',
   appPrintLandscape: 'लैंडस्केप',
   appPrintFrame: 'स्लाइड के चारों ओर फ़्रेम',
+  appPrintOrderGroup: 'स्लाइड क्रम',
+  appPrintOrderHorizontal: 'क्षैतिज',
+  appPrintOrderVertical: 'लंबवत',
   appPrintHidden: 'छिपी स्लाइड प्रिंट करें',
   appPrintPageCount: 'कुल {n} पृष्ठ',
   appPrintNoPages: 'प्रिंट करने के लिए कोई स्लाइड नहीं',
@@ -190,6 +198,7 @@ export const hi = {
   appCtxAlignBottom: 'नीचे संरेखित करें',
   appCtxDistributeH: 'क्षैतिज रूप से वितरित करें',
   appCtxDistributeV: 'लंबवत रूप से वितरित करें',
+  appCtxEditPoints: 'बिंदु संपादित करें',
   appCtxDelete: 'हटाएँ',
   appMasterTitle: 'स्लाइड मास्टर',
   appMasterClose: 'मास्टर दृश्य बंद करें',
@@ -220,6 +229,13 @@ export const hi = {
   appStatusBarSlide: 'स्लाइड {current} / {total}',
   appStatusBarReady: 'तैयार',
   appMediaCloseTitle: 'बंद करें (Esc)',
+  appRecordTitle: 'कथन रिकॉर्ड करें',
+  appRecordSummary: 'रिकॉर्डिंग की अवधि {duration}। क्या हर स्लाइड का कथन और समय सहेजें?',
+  appRecordDiscard: 'न सहेजें',
+  appRecordSave: 'सहेजें',
+  appStatusRecordSaved: '{count} स्लाइडों पर कथन सहेजा गया (PowerPoint भी इसे चलाता है)',
+  appStatusRecordFailed: 'रिकॉर्डिंग सहेजी नहीं जा सकी',
+  appStatusNarrationCleared: 'कथन साफ़ किया गया',
   appRehearseTitle: 'समय का पूर्वाभ्यास',
   appRehearseSummary:
     'स्लाइड शो की कुल अवधि {duration} रही। क्या स्लाइड स्वतः बदलने के लिए प्रत्येक स्लाइड का समय सहेजना चाहते हैं?',

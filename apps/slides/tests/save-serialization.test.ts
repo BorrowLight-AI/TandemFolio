@@ -8,7 +8,7 @@ vi.mock('../src/renderer/export-render', () => ({ renderSlidesToPngBase64: vi.fn
 vi.mock('../src/renderer/components/toast-bus', () => ({ showToast: vi.fn() }))
 vi.mock('../src/renderer/i18n/locale', () => ({ t: (k: string) => k }))
 
-import { save, saveAs } from '../src/renderer/file-actions'
+import { createAutoSaveTick, save, saveAs } from '../src/renderer/file-actions'
 import type { ActionCtx } from '../src/renderer/action-context'
 
 function ctx(): ActionCtx {
@@ -107,4 +107,23 @@ describe('slides save serialization', () => {
     await copying
     expect(calls).toEqual(['save', 'copy.pptx'])
   })
+})
+
+it('autosaves a pending speaker note even before the presentation is marked dirty', async () => {
+  const calls: string[] = []
+  vi.stubGlobal('document', { activeElement: null })
+  vi.stubGlobal('window', { slidesApi: {
+    isDirty: async () => false,
+    save: async () => { calls.push('save'); return { ok: true } },
+  } })
+  try {
+    let draft = true
+    const context = { ...ctx(), flushNotes: async () => { calls.push('note'); draft = false } }
+    const tick = createAutoSaveTick(() => false, () => draft, () => save(context, true))
+    await Promise.all([tick(), tick()])
+    await tick()
+    expect(calls).toEqual(['note', 'save'])
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

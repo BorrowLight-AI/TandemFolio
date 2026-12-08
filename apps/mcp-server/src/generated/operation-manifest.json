@@ -14588,6 +14588,147 @@
       "context": [
         "document"
       ],
+      "effects": [],
+      "family": "animation",
+      "format": "pptx",
+      "id": "pptx.animation.list",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "slideIndex": {
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "slideIndex"
+        ],
+        "type": "object"
+      },
+      "mutates": false,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "delayMs": {
+                  "maximum": 86400000,
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "durationMs": {
+                  "maximum": 86400000,
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "effect": {
+                  "enum": [
+                    "appear",
+                    "fade",
+                    "flyIn",
+                    "wipe",
+                    "wipeDown",
+                    "splitIn",
+                    "bounce",
+                    "flipIn",
+                    "zoom",
+                    "pulse",
+                    "spin",
+                    "grow",
+                    "teeter",
+                    "disappear",
+                    "fadeOut",
+                    "flyOut",
+                    "wipeOut",
+                    "shrink",
+                    "zoomOut",
+                    "motionPath"
+                  ],
+                  "type": "string"
+                },
+                "index": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "motionPath": {
+                  "maxLength": 100000,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "objectId": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "paragraph": {
+                  "maximum": 100000,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "trigger": {
+                  "enum": [
+                    "onClick",
+                    "withPrev",
+                    "afterPrev"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "objectId",
+                "effect",
+                "trigger",
+                "durationMs",
+                "delayMs",
+                "index"
+              ],
+              "type": "object"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          "nextOffset": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "total": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "nextOffset"
+        ],
+        "type": "object"
+      },
+      "risk": "low",
+      "summary": "Read a page of effects in the mounted animation pane, including native motion paths and object ids.",
+      "undoable": false,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
       "effects": [
         "document"
       ],
@@ -14713,6 +14854,72 @@
       "effects": [
         "document"
       ],
+      "family": "animation",
+      "format": "pptx",
+      "id": "pptx.animation.set_motion_path",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "expectedPath": {
+            "maxLength": 100000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "index": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "motionPath": {
+            "maxLength": 100000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "objectId": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "slideIndex": {
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "slideIndex",
+          "index",
+          "objectId",
+          "motionPath"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "changed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "changed"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Edit one native M/L/C/Z motion path by its animation-pane index and object id, preserving other effects.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
       "family": "chart",
       "format": "pptx",
       "id": "pptx.chart.add",
@@ -14763,7 +14970,10 @@
                   "items": {
                     "maximum": 1000000000000000,
                     "minimum": -1000000000000000,
-                    "type": "number"
+                    "type": [
+                      "number",
+                      "null"
+                    ]
                   },
                   "maxItems": 10000,
                   "minItems": 1,
@@ -14965,7 +15175,10 @@
                   "items": {
                     "maximum": 1000000000000000,
                     "minimum": -1000000000000000,
-                    "type": "number"
+                    "type": [
+                      "number",
+                      "null"
+                    ]
                   },
                   "maxItems": 10000,
                   "minItems": 1,
@@ -15416,6 +15629,65 @@
         "document"
       ],
       "effects": [
+        "view"
+      ],
+      "family": "document",
+      "format": "pptx",
+      "id": "pptx.document.open_print_dialog",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "layout": {
+            "enum": [
+              "full",
+              "handout2",
+              "handout3",
+              "handout4",
+              "handout6",
+              "handout9",
+              "notes"
+            ],
+            "type": "string"
+          },
+          "order": {
+            "enum": [
+              "horizontal",
+              "vertical"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "opened": {
+            "enum": [
+              true
+            ],
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "opened"
+        ],
+        "type": "object"
+      },
+      "risk": "low",
+      "summary": "Open the mounted print dialog with a layout and slide order for the user to confirm.",
+      "undoable": false,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
         "persistence"
       ],
       "family": "document",
@@ -15502,6 +15774,325 @@
       "risk": "medium",
       "summary": "Save a copy of the active presentation with an explicit PPTX file name.",
       "undoable": false,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "equation",
+      "format": "pptx",
+      "id": "pptx.equation.insert",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "latex": {
+            "maxLength": 32768,
+            "minLength": 1,
+            "type": "string"
+          },
+          "slideIndex": {
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "target": {
+            "additionalProperties": false,
+            "properties": {
+              "cell": {
+                "additionalProperties": false,
+                "properties": {
+                  "column": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "row": {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "row",
+                  "column"
+                ],
+                "type": "object"
+              },
+              "groupId": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "objectId": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "offset": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "paragraph": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "objectId",
+              "paragraph",
+              "offset"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "slideIndex",
+          "latex"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "objectId": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "objectId"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Insert native Office Math in a new text box or at a UTF-16 text offset in a paragraph or table cell.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [],
+      "family": "equation",
+      "format": "pptx",
+      "id": "pptx.equation.list",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "objectId": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "slideIndex": {
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "slideIndex"
+        ],
+        "type": "object"
+      },
+      "mutates": false,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "cell": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "column": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "row": {
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "row",
+                    "column"
+                  ],
+                  "type": "object"
+                },
+                "groupId": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "latex": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "objectId": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "paragraph": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "run": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "objectId",
+                "paragraph",
+                "run",
+                "text",
+                "latex"
+              ],
+              "type": "object"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          "nextOffset": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "total": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "nextOffset",
+          "items"
+        ],
+        "type": "object"
+      },
+      "risk": "low",
+      "summary": "List equations in slide order with their native object, paragraph, run, optional cell and editable LaTeX.",
+      "undoable": false,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "equation",
+      "format": "pptx",
+      "id": "pptx.equation.update",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "cell": {
+            "additionalProperties": false,
+            "properties": {
+              "column": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "row": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "row",
+              "column"
+            ],
+            "type": "object"
+          },
+          "expectedLatex": {
+            "type": "string"
+          },
+          "groupId": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "latex": {
+            "maxLength": 32768,
+            "minLength": 1,
+            "type": "string"
+          },
+          "objectId": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "paragraph": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "run": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "slideIndex": {
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "slideIndex",
+          "objectId",
+          "paragraph",
+          "run",
+          "latex"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "changed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "changed"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Replace one native equation. Optionally check its previously read LaTeX before applying the edit.",
+      "undoable": true,
       "visibility": "agent"
     },
     {
@@ -15648,6 +16239,10 @@
                 "maximum": 100000,
                 "minimum": 0,
                 "type": "integer"
+              },
+              "tooltip": {
+                "maxLength": 2048,
+                "type": "string"
               },
               "url": {
                 "maxLength": 8192,
@@ -15943,6 +16538,405 @@
       },
       "risk": "medium",
       "summary": "Insert one bounded rasterized ink stroke with its vector payload.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "master",
+      "format": "pptx",
+      "id": "pptx.master.object.add",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "fillColor": {
+            "pattern": "^#[0-9A-Fa-f]{6}$",
+            "type": "string"
+          },
+          "flipH": {
+            "type": "boolean"
+          },
+          "flipV": {
+            "type": "boolean"
+          },
+          "heightEmu": {
+            "maximum": 914400000,
+            "minimum": 0,
+            "type": "number"
+          },
+          "kind": {
+            "enum": [
+              "textbox",
+              "line",
+              "lineArrow",
+              "lineArrowDouble",
+              "lineBent",
+              "lineCurved",
+              "rect",
+              "roundRect",
+              "snip1Rect",
+              "snip2SameRect",
+              "snip2DiagRect",
+              "snipRoundRect",
+              "round1Rect",
+              "round2SameRect",
+              "round2DiagRect",
+              "ellipse",
+              "triangle",
+              "rtTriangle",
+              "parallelogram",
+              "trapezoid",
+              "diamond",
+              "pentagon",
+              "hexagon",
+              "octagon",
+              "plus",
+              "mathPlus",
+              "pie",
+              "chord",
+              "teardrop",
+              "frame",
+              "halfFrame",
+              "corner",
+              "diagStripe",
+              "donut",
+              "noSmoking",
+              "blockArc",
+              "foldedCorner",
+              "bevel",
+              "cube",
+              "can",
+              "lightningBolt",
+              "heart",
+              "sun",
+              "moon",
+              "cloud",
+              "arc",
+              "plaque",
+              "smileyFace",
+              "leftBracket",
+              "rightBracket",
+              "leftBrace",
+              "rightBrace",
+              "rightArrow",
+              "leftArrow",
+              "upArrow",
+              "downArrow",
+              "leftRightArrow",
+              "upDownArrow",
+              "quadArrow",
+              "bentArrow",
+              "uturnArrow",
+              "curvedRightArrow",
+              "stripedRightArrow",
+              "notchedRightArrow",
+              "chevron",
+              "homePlate",
+              "star4",
+              "star5",
+              "star6",
+              "star7",
+              "star8",
+              "star10",
+              "star12",
+              "star16",
+              "star24",
+              "star32",
+              "irregularSeal1",
+              "irregularSeal2",
+              "ribbon",
+              "ribbon2",
+              "wave",
+              "doubleWave",
+              "flowChartProcess",
+              "flowChartAlternateProcess",
+              "flowChartDecision",
+              "flowChartPredefinedProcess",
+              "flowChartInternalStorage",
+              "flowChartDocument",
+              "flowChartMultidocument",
+              "flowChartTerminator",
+              "flowChartPreparation",
+              "flowChartManualInput",
+              "flowChartManualOperation",
+              "flowChartConnector",
+              "flowChartOffpageConnector",
+              "flowChartMagneticDisk",
+              "flowChartMagneticDrum",
+              "flowChartDisplay",
+              "flowChartDelay",
+              "flowChartOr",
+              "flowChartCollate",
+              "flowChartSort",
+              "flowChartExtract",
+              "flowChartMerge",
+              "flowChartSummingJunction",
+              "flowChartPunchedTape",
+              "wedgeRectCallout",
+              "wedgeRoundRectCallout",
+              "wedgeEllipseCallout",
+              "cloudCallout"
+            ],
+            "type": "string"
+          },
+          "paragraphs": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "align": {
+                  "enum": [
+                    "left",
+                    "center",
+                    "right",
+                    "justify"
+                  ],
+                  "type": "string"
+                },
+                "bullet": {
+                  "enum": [
+                    "char",
+                    "number",
+                    "none"
+                  ],
+                  "type": "string"
+                },
+                "bulletChar": {
+                  "maxLength": 8,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "level": {
+                  "maximum": 8,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "lineSpacingPct": {
+                  "maximum": 1000,
+                  "minimum": 1,
+                  "type": "number"
+                },
+                "rtl": {
+                  "type": "boolean"
+                },
+                "runs": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "baseline": {
+                        "maximum": 100000,
+                        "minimum": -100000,
+                        "type": "number"
+                      },
+                      "bold": {
+                        "type": "boolean"
+                      },
+                      "color": {
+                        "pattern": "^#[0-9A-Fa-f]{6}$",
+                        "type": "string"
+                      },
+                      "field": {
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "fontFamily": {
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "fontSize": {
+                        "maximum": 1000,
+                        "minimum": 1,
+                        "type": "number"
+                      },
+                      "italic": {
+                        "type": "boolean"
+                      },
+                      "link": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "kind": {
+                            "enum": [
+                              "url",
+                              "slide"
+                            ],
+                            "type": "string"
+                          },
+                          "slideIndex": {
+                            "maximum": 100000,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "url": {
+                            "maxLength": 8192,
+                            "minLength": 1,
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "kind"
+                        ],
+                        "type": [
+                          "object",
+                          "null"
+                        ]
+                      },
+                      "outline": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "color": {
+                            "pattern": "^#[0-9A-Fa-f]{6}$",
+                            "type": "string"
+                          },
+                          "widthEmu": {
+                            "maximum": 9144000,
+                            "minimum": 0,
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "color",
+                          "widthEmu"
+                        ],
+                        "type": "object"
+                      },
+                      "srcRun": {
+                        "maximum": 1000000,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "strike": {
+                        "type": "boolean"
+                      },
+                      "text": {
+                        "maxLength": 1000000,
+                        "type": "string"
+                      },
+                      "underline": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "text"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 1000,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "spaceAfterPt": {
+                  "maximum": 1000,
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "spaceBeforePt": {
+                  "maximum": 1000,
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "srcPara": {
+                  "maximum": 1000000,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "runs"
+              ],
+              "type": "object"
+            },
+            "maxItems": 1000,
+            "minItems": 1,
+            "type": "array"
+          },
+          "partPath": {
+            "pattern": "^ppt/(slideMasters/slideMaster|slideLayouts/slideLayout)[0-9]+\\.xml$",
+            "type": "string"
+          },
+          "stroke": {
+            "additionalProperties": false,
+            "properties": {
+              "color": {
+                "pattern": "^#[0-9A-Fa-f]{6}$",
+                "type": "string"
+              },
+              "widthEmu": {
+                "maximum": 9144000,
+                "minimum": 1,
+                "type": "number"
+              }
+            },
+            "required": [
+              "color",
+              "widthEmu"
+            ],
+            "type": "object"
+          },
+          "text": {
+            "maxLength": 1000000,
+            "type": "string"
+          },
+          "widthEmu": {
+            "maximum": 914400000,
+            "minimum": 0,
+            "type": "number"
+          },
+          "xEmu": {
+            "maximum": 914400000,
+            "minimum": -914400000,
+            "type": "number"
+          },
+          "yEmu": {
+            "maximum": 914400000,
+            "minimum": -914400000,
+            "type": "number"
+          }
+        },
+        "required": [
+          "partPath",
+          "kind",
+          "xEmu",
+          "yEmu",
+          "widthEmu",
+          "heightEmu"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "added": {
+            "enum": [
+              true
+            ],
+            "type": "boolean"
+          },
+          "objectId": {
+            "type": "string"
+          },
+          "partPath": {
+            "pattern": "^ppt/(slideMasters/slideMaster|slideLayouts/slideLayout)[0-9]+\\.xml$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "added",
+          "partPath",
+          "objectId"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Insert a text box, preset shape, line, or connector into a slide master or layout part.",
       "undoable": true,
       "visibility": "agent"
     },
@@ -16676,6 +17670,343 @@
       "context": [
         "document"
       ],
+      "effects": [],
+      "family": "model3d",
+      "format": "pptx",
+      "id": "pptx.model3d.get_rotation",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "objectId": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "slideIndex": {
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "slideIndex",
+          "objectId"
+        ],
+        "type": "object"
+      },
+      "mutates": false,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "xDegrees": {
+            "maximum": 35791.39411666667,
+            "minimum": -35791.394133333335,
+            "type": "number"
+          },
+          "yDegrees": {
+            "maximum": 35791.39411666667,
+            "minimum": -35791.394133333335,
+            "type": "number"
+          },
+          "zDegrees": {
+            "maximum": 35791.39411666667,
+            "minimum": -35791.394133333335,
+            "type": "number"
+          }
+        },
+        "required": [
+          "xDegrees",
+          "yDegrees",
+          "zDegrees"
+        ],
+        "type": "object"
+      },
+      "risk": "low",
+      "summary": "Read the native x, y and z orientation of an embedded 3D model in degrees.",
+      "undoable": false,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "model3d",
+      "format": "pptx",
+      "id": "pptx.model3d.set_rotation",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "objectId": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "slideIndex": {
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "xDegrees": {
+            "maximum": 35791.39411666667,
+            "minimum": -35791.394133333335,
+            "type": "number"
+          },
+          "yDegrees": {
+            "maximum": 35791.39411666667,
+            "minimum": -35791.394133333335,
+            "type": "number"
+          },
+          "zDegrees": {
+            "maximum": 35791.39411666667,
+            "minimum": -35791.394133333335,
+            "type": "number"
+          }
+        },
+        "required": [
+          "slideIndex",
+          "objectId",
+          "xDegrees",
+          "yDegrees",
+          "zDegrees"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "changed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "changed"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Rotate an embedded model in degrees and render its new native poster as one undo step.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "narration",
+      "format": "pptx",
+      "id": "pptx.narration.clear",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "slideIndexes": {
+            "items": {
+              "maximum": 100000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxItems": 10000,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "slideIndexes"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "changedSlides": {
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "changedSlides"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Remove recorded narration from selected slides, preserving timings and other media.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [],
+      "family": "narration",
+      "format": "pptx",
+      "id": "pptx.narration.get",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "slideIndex": {
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "slideIndex"
+        ],
+        "type": "object"
+      },
+      "mutates": false,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "advanceMs": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "recordings": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "durationMs": {
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "objectId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "objectId",
+                "durationMs"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "showNarration": {
+            "type": "boolean"
+          },
+          "slideIndex": {
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "useTimings": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "slideIndex",
+          "advanceMs",
+          "recordings",
+          "showNarration",
+          "useTimings"
+        ],
+        "type": "object"
+      },
+      "risk": "low",
+      "summary": "Read embedded slide narration, its PCM duration, advance time and show playback settings.",
+      "undoable": false,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "narration",
+      "format": "pptx",
+      "id": "pptx.narration.set",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "slides": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "advanceMs": {
+                  "maximum": 86400000,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "data": {
+                  "maxLength": 139810136,
+                  "minLength": 4,
+                  "pattern": "^[A-Za-z0-9+/]*={0,2}$",
+                  "type": "string"
+                },
+                "slideIndex": {
+                  "maximum": 100000,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "slideIndex",
+                "data"
+              ],
+              "type": "object"
+            },
+            "maxItems": 10000,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "slides"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "changedSlides": {
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "changedSlides"
+        ],
+        "type": "object"
+      },
+      "risk": "high",
+      "summary": "Replace recorded audio and slide timings together with 16-bit PCM WAV data (100 MiB total).",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
       "effects": [
         "document"
       ],
@@ -17116,6 +18447,69 @@
       "risk": "medium",
       "summary": "Insert a bounded text box, shape, line, or connector with native EMU geometry.",
       "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "persistence"
+      ],
+      "family": "object",
+      "format": "pptx",
+      "id": "pptx.object.copy_as_image",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "objectIds": {
+            "items": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "type": "array"
+          },
+          "slideIndex": {
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "slideIndex",
+          "objectIds"
+        ],
+        "type": "object"
+      },
+      "mutates": false,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "height": {
+            "maximum": 8192,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "width": {
+            "maximum": 8192,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "width",
+          "height"
+        ],
+        "type": "object"
+      },
+      "risk": "low",
+      "summary": "Copy explicit objects from one slide to the system clipboard as one transparent PNG. The browser must permit clipboard writes.",
+      "undoable": false,
       "visibility": "agent"
     },
     {
@@ -20014,12 +21408,12 @@
         "additionalProperties": false,
         "properties": {
           "heightEmu": {
-            "maximum": 91440000,
+            "maximum": 51206400,
             "minimum": 914400,
             "type": "integer"
           },
           "widthEmu": {
-            "maximum": 91440000,
+            "maximum": 51206400,
             "minimum": 914400,
             "type": "integer"
           }
@@ -20212,6 +21606,221 @@
       "risk": "medium",
       "summary": "Insert an editable SmartArt-compatible shape group with explicit EMU geometry.",
       "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "smartart",
+      "format": "pptx",
+      "id": "pptx.smartart.edit",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "setText",
+              "addBefore",
+              "addAfter",
+              "addBelow",
+              "addAbove",
+              "addBullet",
+              "addAssistant",
+              "promote",
+              "demote",
+              "moveBefore",
+              "moveAfter",
+              "delete",
+              "setLayout",
+              "setColors"
+            ],
+            "type": "string"
+          },
+          "colors": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "layout": {
+            "enum": [
+              "verticalBulletList",
+              "basicProcess",
+              "basicCycle",
+              "basicMatrix",
+              "basicVenn",
+              "basicPyramid",
+              "verticalBlockList",
+              "horizontalBulletList",
+              "verticalChevronList",
+              "chevronList",
+              "continuousBlockProcess",
+              "pyramidList",
+              "organizationChart",
+              "basicTimeline",
+              "targetList",
+              "basicTarget",
+              "hierarchyList",
+              "radialList",
+              "verticalPictureAccentList",
+              "continuousPictureList",
+              "bendingPictureAccentList"
+            ],
+            "type": "string"
+          },
+          "objectId": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "path": {
+            "items": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxItems": 128,
+            "type": "array"
+          },
+          "slideIndex": {
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "text": {
+            "maxLength": 32767,
+            "type": "string"
+          }
+        },
+        "required": [
+          "slideIndex",
+          "objectId",
+          "action"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "objectId": {
+            "type": "string"
+          },
+          "path": {
+            "items": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxItems": 128,
+            "type": "array"
+          }
+        },
+        "required": [
+          "objectId",
+          "path"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Change native SmartArt node text or hierarchy, choose a supported layout, or change the colour scheme.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [],
+      "family": "smartart",
+      "format": "pptx",
+      "id": "pptx.smartart.inspect",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "objectId": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "slideIndex": {
+            "maximum": 100000,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "slideIndex",
+          "objectId"
+        ],
+        "type": "object"
+      },
+      "mutates": false,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "colors": {
+            "type": "string"
+          },
+          "layout": {
+            "type": "string"
+          },
+          "nodes": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "path": {
+                  "items": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "maxItems": 128,
+                  "type": "array"
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "text"
+              ],
+              "type": "object"
+            },
+            "maxItems": 200,
+            "type": "array"
+          },
+          "textOnly": {
+            "type": "boolean"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "textOnly",
+          "total",
+          "nodes"
+        ],
+        "type": "object"
+      },
+      "risk": "low",
+      "summary": "Read a native SmartArt frame, its layout and the paths of its editable diagram items.",
+      "undoable": false,
       "visibility": "agent"
     },
     {
@@ -20894,6 +22503,9 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "bandedColumns": {
+            "type": "boolean"
+          },
           "bandedRows": {
             "type": "boolean"
           },
@@ -20938,7 +22550,16 @@
             "minItems": 1,
             "type": "array"
           },
+          "firstColumn": {
+            "type": "boolean"
+          },
           "firstRow": {
+            "type": "boolean"
+          },
+          "lastColumn": {
+            "type": "boolean"
+          },
+          "lastRow": {
             "type": "boolean"
           },
           "rtl": {
@@ -20955,6 +22576,11 @@
             "maximum": 100000,
             "minimum": 0,
             "type": "integer"
+          },
+          "styleId": {
+            "maxLength": 38,
+            "pattern": "^\\{[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\\}$",
+            "type": "string"
           },
           "styleName": {
             "enum": [

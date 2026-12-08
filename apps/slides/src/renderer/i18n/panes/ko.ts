@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for native slide narration.
 import type { zh } from './zh'
 
 export const ko = {
@@ -274,6 +275,11 @@ export const ko = {
 
   paneShowEndedClick: '슬라이드 쇼가 끝났습니다. 클릭하면 종료됩니다.',
   paneShowEnded: '슬라이드 쇼가 끝났습니다.',
+  paneShowRecording: '녹음 중',
+  paneShowRecordPaused: '일시 중지됨',
+  paneShowRecordPause: '일시 중지',
+  paneShowRecordResume: '다시 시작',
+  paneShowRecordFailed: '사용할 수 있는 마이크가 없습니다: 녹음되지 않습니다',
   paneShowRehearseTip: '예행 연습: 현재 슬라이드 시간 / 전체 시간',
   paneShowRehearseTotal: '전체 {time}',
   paneFormatDelete: '요소 삭제',

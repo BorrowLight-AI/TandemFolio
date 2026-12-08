@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for mounted recording and native narration playback.
 /**
  * Slide show — the full-screen playback view.
  *
@@ -11,7 +12,9 @@
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { RenderNode, RenderSlide, ShapeRenderNode } from '@genoffice/pptx-render'
-import type { AnimationItem, LinkTargetOp, ShapeKey, TransitionKind } from '../../shared/ipc'
+import type { AnimationItem, LinkTargetOp, ShapeKey, SlideNarration, TransitionKind } from '../../shared/ipc'
+import { RecordingBar } from '../narration/RecordingBar'
+import { useNarrationRecording, type NarrationTake } from '../narration/use-recording'
 import { AnimatedSlideStage, useAnimPlayer } from './AnimatedSlide'
 import { useI18n } from '../i18n/locale'
 import { MorphStage } from './MorphStage'
@@ -44,6 +47,8 @@ export function SlideShowView({
   customOrder,
   rehearseMode,
   onRehearseDone,
+  recordMode,
+  onRecordDone,
 }: {
   slides: RenderSlide[]
   images: Map<string, HTMLImageElement>
@@ -57,6 +62,8 @@ export function SlideShowView({
   rehearseMode?: boolean
   /** Rehearsal-end callback (called before onExit on exit); perPageSec is by original page index, unvisited pages are 0 */
   onRehearseDone?: (perPageSec: number[]) => void
+  recordMode?: boolean
+  onRecordDone?: (take: Promise<NarrationTake | null>) => void
 }) {
   const { t } = useI18n()
   // Playback sequence (original indexes): hidden pages skipped (except the start page); custom shows use the given order
@@ -76,6 +83,7 @@ export function SlideShowView({
   const transRef = useRef<TransitionKind[]>([])
   /** Per-page animation lists (also prefetched once) */
   const [allAnims, setAllAnims] = useState<AnimationItem[][] | null>(null)
+  const [timings, setTimings] = useState<(SlideNarration | null)[]>([])
   /** Per-page element Morph pairing keys (also prefetched once) */
   const keysRef = useRef<ShapeKey[][]>([])
   /** Per-page element hyperlinks (also prefetched once): sourceId → target; clicks hit-test against these */
@@ -89,6 +97,9 @@ export function SlideShowView({
 
   useEffect(() => {
     let cancelled = false
+    void Promise.all(slides.map((_, i) => window.slidesApi.getNarration(i))).then(list => {
+      if (!cancelled) setTimings(list)
+    })
     void Promise.all(slides.map((_, i) => window.slidesApi.getTransition(i))).then((kinds) => {
       if (!cancelled) transRef.current = kinds
     })
@@ -118,7 +129,13 @@ export function SlideShowView({
     }
   }, [slides])
 
-  const slide = slides[order[pos]!]
+  const shownSlides = useMemo(() => slides.map((original, i) => {
+    const recordings = timings[i]?.recordings
+    if (!recordings?.length) return original
+    const hidden = new Set(recordings.map(r => r.objectId))
+    return { ...original, nodes: original.nodes.filter(node => !hidden.has(node.sourceId)) }
+  }), [slides, timings])
+  const slide = shownSlides[order[pos]!]
   const player = useAnimPlayer(slide?.heightPx ?? 540, slide?.widthPx ?? 960)
 
   // ── Rehearsal timing: start timing the first page on entry; accumulate the previous page's dwell on turn; redraw the timer bar every 500ms ──
@@ -132,6 +149,8 @@ export function SlideShowView({
     // Initialize only once on entering the show (slides/order don't change during the show)
   }, [rehearseMode]) // eslint-disable-line react-hooks/exhaustive-deps
   const curIdx = order[pos]
+  const recording = useNarrationRecording(!!recordMode, curIdx, ended)
+  const playback = curIdx === undefined ? null : timings[curIdx]
   useEffect(() => {
     const t = rehearseRef.current
     if (t && curIdx != null && curIdx !== t.currentIndex) {
@@ -146,6 +165,7 @@ export function SlideShowView({
 
   const exitRef = useRef(() => {})
   exitRef.current = () => {
+    if (recordMode && onRecordDone) onRecordDone(recording.finish())
     // Rehearsal mode: report each page's dwell seconds before exit (ref nulled to prevent duplicate fullscreenchange triggers)
     const t = rehearseRef.current
     if (rehearseMode && onRehearseDone && t) {
@@ -231,6 +251,16 @@ export function SlideShowView({
     else goTo(pos + 1, true)
   }, [ended, pos, order.length, goTo, player.advance]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  const advanceMs = playback?.useTimings ? playback.advanceMs : null
+  useEffect(() => {
+    if (recordMode || rehearseMode || ended || advanceMs == null) return
+    const timer = window.setTimeout(() => {
+      if (pos >= order.length - 1) setEnded(true)
+      else goTo(pos + 1, true)
+    }, advanceMs)
+    return () => window.clearTimeout(timer)
+  }, [recordMode, rehearseMode, ended, advanceMs, pos, order, goTo])
+
   const prev = useCallback(() => {
     if (ended) {
       setEnded(false)
@@ -280,6 +310,7 @@ export function SlideShowView({
   // Keyboard navigation (capture beats the editor's generic shortcuts)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLButtonElement && (e.key === ' ' || e.key === 'Enter')) return
       if (e.key === 'Escape') {
         e.preventDefault()
         exitRef.current()
@@ -337,8 +368,8 @@ export function SlideShowView({
           {morph && slides[morph.fromIdx] && slides[morph.toIdx] ? (
             <div key={`morph-${morph.nonce}`} className="ss-frame">
               <MorphStage
-                from={slides[morph.fromIdx]!}
-                to={slides[morph.toIdx]!}
+                from={shownSlides[morph.fromIdx]!}
+                to={shownSlides[morph.toIdx]!}
                 fromKeys={keysRef.current[morph.fromIdx] ?? []}
                 toKeys={keysRef.current[morph.toIdx] ?? []}
                 images={images}
@@ -369,10 +400,13 @@ export function SlideShowView({
                   width={fitW}
                   states={player.states}
                 />
-                <ShowMediaLayer slide={slide} slideIndex={order[pos]!} width={fitW} />
+                {playback && <ShowMediaLayer key={pos} slide={slide} slideIndex={order[pos]!} width={fitW} />}
               </div>
             </div>
           )}
+          {!recordMode && playback?.showNarration && playback.recordings.map(r => (
+            <NarrationAudio key={pos + '-' + r.objectId} slideIndex={order[pos]!} objectId={r.objectId} />
+          ))}
           {rehearseMode && rehearse && (
             <div className="ss-rehearse" data-tip={t('paneShowRehearseTip')}>
               <span className="ss-rehearse-cur">⏱ {formatClock(rehearseCurMs)}</span>
@@ -386,8 +420,31 @@ export function SlideShowView({
           </div>
         </>
       )}
+      {recordMode && <RecordingBar phase={recording.phase} elapsedMs={recording.elapsedMs}
+        slideElapsedMs={recording.slideElapsedMs} onTogglePause={recording.togglePause} onFinish={() => exitRef.current()} />}
     </div>
   )
+}
+
+function NarrationAudio({ slideIndex, objectId }: { slideIndex: number; objectId: string }) {
+  const audio = useRef<HTMLAudioElement>(null)
+  useEffect(() => {
+    const player = audio.current
+    if (!player) return
+    let cancelled = false
+    void window.slidesApi.getMediaData(slideIndex, objectId).then((media) => {
+      if (cancelled || !media?.dataUrl.startsWith('data:audio/')) return
+      player.src = media.dataUrl
+      void player.play().catch(() => {})
+    })
+    return () => {
+      cancelled = true
+      player.pause()
+      player.removeAttribute('src')
+      player.load()
+    }
+  }, [slideIndex, objectId])
+  return <audio ref={audio} hidden data-narration />
 }
 
 /**

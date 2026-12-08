@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for consistent motion-path editing and playback.
 /**
  * Pure logic for animation playback — step grouping + per-shape visual state at any moment.
  *
@@ -12,6 +13,8 @@
  * matching one-to-one the OOXML effects the engine writes into the pptx.
  */
 import type { AnimEffectKind, AnimationItem } from '../shared/ipc'
+import { parseMotionPath } from './motion-path-edit'
+import { pointOnSegment } from './edit-points'
 
 export interface TimedAnim {
   item: AnimationItem
@@ -137,59 +140,18 @@ function easeOutBounce(t: number): number {
 
 /** Parse a path into polyline sample points (cubic beziers subdivided into 16 segments); on parse failure return a single origin point. */
 export function samplePathPoints(path: string): Array<{ x: number; y: number }> {
-  const tokens = path.match(/[MLCZ]|-?(?:\d*\.\d+|\d+)(?:e-?\d+)?/gi) ?? []
-  const pts: Array<{ x: number; y: number }> = []
-  let i = 0
-  let cx = 0
-  let cy = 0
-  let sx = 0
-  let sy = 0
-  let cmd = ''
-  const num = () => Number(tokens[i++] ?? 0)
-  while (i < tokens.length) {
-    const t = tokens[i]!
-    if (/^[MLCZ]$/i.test(t)) {
-      cmd = t.toUpperCase()
-      i++
-    } else if (cmd === 'M') {
-      cmd = 'L' // Consecutive coordinates after M are treated as L, per SVG convention
-    }
-    if (cmd === 'M') {
-      cx = num()
-      cy = num()
-      sx = cx
-      sy = cy
-      pts.push({ x: cx, y: cy })
-    } else if (cmd === 'L') {
-      cx = num()
-      cy = num()
-      pts.push({ x: cx, y: cy })
-    } else if (cmd === 'C') {
-      const x1 = num()
-      const y1 = num()
-      const x2 = num()
-      const y2 = num()
-      const x = num()
-      const y = num()
-      for (let k = 1; k <= 16; k++) {
-        const u = k / 16
-        const v = 1 - u
-        pts.push({
-          x: v * v * v * cx + 3 * v * v * u * x1 + 3 * v * u * u * x2 + u * u * u * x,
-          y: v * v * v * cy + 3 * v * v * u * y1 + 3 * v * u * u * y2 + u * u * u * y,
-        })
-      }
-      cx = x
-      cy = y
-    } else if (cmd === 'Z') {
-      pts.push({ x: sx, y: sy })
-      cx = sx
-      cy = sy
+  const cmds = parseMotionPath(path)
+  if (!cmds) return [{ x: 0, y: 0 }]
+  const points: Array<{ x: number; y: number }> = []
+  for (const [index, cmd] of cmds.entries()) {
+    if (cmd.op === 'M') {
+      points.push({ x: cmd.pts[0]!, y: cmd.pts[1]! })
     } else {
-      i++ // Skip unrecognized tokens (such as OOXML's E end marker)
+      const steps = cmd.op === 'C' ? 16 : 1
+      for (let k = 1; k <= steps; k++) points.push(pointOnSegment(cmds, index, k / steps))
     }
   }
-  return pts.length > 0 ? pts : [{ x: 0, y: 0 }]
+  return points
 }
 
 /** Point on the path at progress q (0..1), by arc length. */

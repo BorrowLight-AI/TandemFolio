@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for chart data editing.
 /**
  * Shared context for action modules extracted from App.tsx.
  *
@@ -8,6 +9,7 @@
 import type React from 'react'
 import type { GroupRenderNode, RenderNode, RenderSlide } from '@genoffice/pptx-render'
 import type {
+  AddChartOp,
   AnimationItem,
   LinkTargetOp,
   MasterPartItem,
@@ -17,6 +19,8 @@ import type {
 } from '../shared/ipc'
 import type { BrushFormat } from './format-brush'
 import type { CustomShow } from './slideshow-utils'
+import type { NarrationTarget } from '../shared/ipc'
+import type { NarrationTake } from './narration/use-recording'
 
 type Set<T> = React.Dispatch<React.SetStateAction<T>>
 
@@ -39,7 +43,10 @@ export interface SlideShowState {
   startAt: number
   customOrder?: number[]
   rehearse?: boolean
+  record?: { target: NarrationTarget; slides: RenderSlide[] }
 }
+
+export type PendingRecording = NarrationTake & { target: NarrationTarget }
 
 export type CtxMenuState =
   | { kind: 'element'; x: number; y: number; targetId: string; cell?: { row: number; col: number } }
@@ -83,7 +90,7 @@ export interface ChartDataDialogInit {
   kind: string
   title: string
   categories: string[]
-  series: Array<{ name: string; values: number[] }>
+  series: AddChartOp['series']
 }
 
 /** App state bundle passed to every extracted action; refreshed each render. */
@@ -145,6 +152,8 @@ export interface ActionCtx {
   setCustomShowDlgOpen: Set<boolean>
   pendingRehearse: number[] | null
   setPendingRehearse: Set<number[] | null>
+  pendingRecording: PendingRecording | null
+  setPendingRecording: Set<PendingRecording | null>
 
   // Sections
   sections: SectionInfo[]
@@ -162,7 +171,6 @@ export interface ActionCtx {
   linkDialog: LinkDialogState | null
   setLinkDialog: Set<LinkDialogState | null>
   setHfDialog: Set<HfDialogState | null>
-  setEqDialogOpen: Set<boolean>
   setChartDataDialogInit: Set<ChartDataDialogInit | null>
   setChartDataDialogOpen: Set<boolean>
   setFindOpen: Set<boolean>

@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors.
 /**
  * Pure logic for slide shows: playback sequence computation + rehearsal timing accumulation.
  * Extracted from SlideShowView for unit testing (no React/DOM dependency).
@@ -21,6 +22,7 @@ export function computePlayOrder(
   startAt: number,
   customOrder?: readonly number[],
 ): number[] {
+  if (!Number.isInteger(startAt) || startAt < 0 || startAt >= slides.length) return []
   const playable = (i: number) => slides[i] != null && (!slides[i]!.hidden || i === startAt)
   const o =
     customOrder && customOrder.length > 0

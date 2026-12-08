@@ -1,6 +1,8 @@
+// Modified by TandemFolio contributors for browser handout printing.
 import type { zh } from './zh'
 
 export const ru = {
+  appSmartArtUnavailable: 'Действие недоступно для этого узла SmartArt',
   appPhPromptTitle: 'Щелкните, чтобы добавить заголовок',
   appPhPromptSubtitle: 'Щелкните, чтобы добавить подзаголовок',
   appPhPromptBody: 'Щелкните, чтобы добавить текст',
@@ -54,8 +56,8 @@ export const ru = {
   appStatusEquationInserted: 'Формула вставлена',
   appStatusVideoInserted: 'Видео вставлено (внедрено в .pptx; воспроизводится в PowerPoint)',
   appStatusAudioInserted: 'Звук вставлен (внедрен в .pptx)',
-  appStatusModel3dInserted:
-    'Трехмерная модель внедрена (на холсте отображается заполнитель; файл модели сохранен в .pptx)',
+  appStatusModel3dNoPreview: 'Не удалось отрисовать 3D-модель здесь; ее изображение не изменилось',
+  appStatusModel3dInserted: '3D-модель добавлена на слайд',
   appStatusRecordingEmpty: 'Запись пуста; ничего не вставлено',
   appStatusRecordingInserted: 'Запись экрана вставлена на текущий слайд (внедрен webm)',
   appStatusRecording:
@@ -123,6 +125,7 @@ export const ru = {
   appCtxMoveSectionDown: 'Переместить раздел вниз',
   appCtxCut: 'Вырезать',
   appCtxCopy: 'Копировать',
+  appCtxCopyAsImage: 'Копировать как рисунок',
   appCtxPaste: 'Вставить',
   appCtxInsertRowAbove: 'Вставить строку сверху',
   appCtxInsertRowBelow: 'Вставить строку снизу',
@@ -143,7 +146,9 @@ export const ru = {
   appPrintLayoutFull: 'Слайды на всю страницу',
   appPrintLayoutHandout2: 'Выдачи (2 на странице)',
   appPrintLayoutHandout3: 'Выдачи (3 на странице)',
+  appPrintLayoutHandout4: 'Выдачи (4 на странице)',
   appPrintLayoutHandout6: 'Выдачи (6 на странице)',
+  appPrintLayoutHandout9: 'Выдачи (9 на странице)',
   appPrintLayoutNotes: 'Страницы заметок',
   appPrintRange: 'Диапазон печати',
   appPrintRangeAll: 'Все слайды',
@@ -155,6 +160,9 @@ export const ru = {
   appPrintPortrait: 'Книжная',
   appPrintLandscape: 'Альбомная',
   appPrintFrame: 'Рамка вокруг слайдов',
+  appPrintOrderGroup: 'Порядок слайдов',
+  appPrintOrderHorizontal: 'Горизонтально',
+  appPrintOrderVertical: 'Вертикально',
   appPrintHidden: 'Печатать скрытые слайды',
   appPrintPageCount: 'Страниц: {n}',
   appPrintNoPages: 'Нет слайдов для печати',
@@ -187,6 +195,7 @@ export const ru = {
   appCtxAlignBottom: 'Выровнять по нижнему краю',
   appCtxDistributeH: 'Распределить по горизонтали',
   appCtxDistributeV: 'Распределить по вертикали',
+  appCtxEditPoints: 'Начать изменение узлов',
   appCtxDelete: 'Удалить',
   appMasterTitle: 'Образец слайдов',
   appMasterClose: 'Закрыть режим образца',
@@ -217,6 +226,15 @@ export const ru = {
   appStatusBarSlide: 'Слайд {current} из {total}',
   appStatusBarReady: 'Готово',
   appMediaCloseTitle: 'Закрыть (Esc)',
+  appRecordTitle: 'Записать речевое сопровождение',
+  appRecordSummary:
+    'Длительность записи: {duration}. Сохранить речевое сопровождение и время каждого слайда?',
+  appRecordDiscard: 'Не сохранять',
+  appRecordSave: 'Сохранить',
+  appStatusRecordSaved:
+    'Речевое сопровождение сохранено, слайдов: {count} (PowerPoint его тоже воспроизводит)',
+  appStatusRecordFailed: 'Не удалось сохранить запись',
+  appStatusNarrationCleared: 'Речевое сопровождение очищено',
   appRehearseTitle: 'Настройка времени',
   appRehearseSummary:
     'Общая продолжительность показа: {duration}. Сохранить время показа слайдов для автоматической смены?',

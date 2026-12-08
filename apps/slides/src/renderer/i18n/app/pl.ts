@@ -1,6 +1,8 @@
+// Modified by TandemFolio contributors for browser handout printing.
 import type { zh } from './zh'
 
 export const pl = {
+  appSmartArtUnavailable: 'Ta czynność jest niedostępna dla tego węzła SmartArt',
   appPhPromptTitle: 'Kliknij, aby dodać tytuł',
   appPhPromptSubtitle: 'Kliknij, aby dodać podtytuł',
   appPhPromptBody: 'Kliknij, aby dodać tekst',
@@ -56,8 +58,8 @@ export const pl = {
   appStatusVideoInserted:
     'Wstawiono wideo (osadzone w pliku .pptx; można je odtwarzać w programie PowerPoint)',
   appStatusAudioInserted: 'Wstawiono dźwięk (osadzony w pliku .pptx)',
-  appStatusModel3dInserted:
-    'Osadzono model 3D (na kanwie widoczny jest symbol zastępczy; plik modelu jest zapisany w pliku .pptx)',
+  appStatusModel3dNoPreview: 'Nie można tutaj narysować modelu 3D; jego obraz pozostaje bez zmian',
+  appStatusModel3dInserted: 'Wstawiono model 3D na slajd',
   appStatusRecordingEmpty: 'Nagranie jest puste; niczego nie wstawiono',
   appStatusRecordingInserted: 'Wstawiono nagranie ekranu na bieżący slajd (osadzony plik webm)',
   appStatusRecording:
@@ -127,6 +129,7 @@ export const pl = {
   appCtxMoveSectionDown: 'Przenieś sekcję w dół',
   appCtxCut: 'Wytnij',
   appCtxCopy: 'Kopiuj',
+  appCtxCopyAsImage: 'Kopiuj jako obraz',
   appCtxPaste: 'Wklej',
   appCtxInsertRowAbove: 'Wstaw wiersz powyżej',
   appCtxInsertRowBelow: 'Wstaw wiersz poniżej',
@@ -147,7 +150,9 @@ export const pl = {
   appPrintLayoutFull: 'Slajdy na całej stronie',
   appPrintLayoutHandout2: 'Materiały informacyjne (2 na stronę)',
   appPrintLayoutHandout3: 'Materiały informacyjne (3 na stronę)',
+  appPrintLayoutHandout4: 'Materiały informacyjne (4 na stronę)',
   appPrintLayoutHandout6: 'Materiały informacyjne (6 na stronę)',
+  appPrintLayoutHandout9: 'Materiały informacyjne (9 na stronę)',
   appPrintLayoutNotes: 'Strony notatek',
   appPrintRange: 'Zakres wydruku',
   appPrintRangeAll: 'Wszystkie slajdy',
@@ -159,6 +164,9 @@ export const pl = {
   appPrintPortrait: 'Pionowa',
   appPrintLandscape: 'Pozioma',
   appPrintFrame: 'Obramowanie slajdów',
+  appPrintOrderGroup: 'Kolejność slajdów',
+  appPrintOrderHorizontal: 'Poziomo',
+  appPrintOrderVertical: 'Pionowo',
   appPrintHidden: 'Drukuj ukryte slajdy',
   appPrintPageCount: 'Stron: {n}',
   appPrintNoPages: 'Brak slajdów do wydrukowania',
@@ -191,6 +199,7 @@ export const pl = {
   appCtxAlignBottom: 'Wyrównaj do dołu',
   appCtxDistributeH: 'Rozłóż w poziomie',
   appCtxDistributeV: 'Rozłóż w pionie',
+  appCtxEditPoints: 'Edytuj punkty',
   appCtxDelete: 'Usuń',
   appMasterTitle: 'Wzorzec slajdów',
   appMasterClose: 'Zamknij widok wzorca',
@@ -221,6 +230,13 @@ export const pl = {
   appStatusBarSlide: 'Slajd {current} z {total}',
   appStatusBarReady: 'Gotowe',
   appMediaCloseTitle: 'Zamknij (Esc)',
+  appRecordTitle: 'Nagraj narrację',
+  appRecordSummary: 'Czas nagrania: {duration}. Zapisać narrację i czas każdego slajdu?',
+  appRecordDiscard: 'Nie zapisuj',
+  appRecordSave: 'Zapisz',
+  appStatusRecordSaved: 'Zapisano narrację na slajdach: {count} (odtwarza ją także PowerPoint)',
+  appStatusRecordFailed: 'Nie udało się zapisać nagrania',
+  appStatusNarrationCleared: 'Wyczyszczono narrację',
   appRehearseTitle: 'Próba tempa',
   appRehearseSummary:
     'Łączny czas pokazu wyniósł {duration}. Czy zapisać czasy wyświetlania slajdów do automatycznego przełączania?',

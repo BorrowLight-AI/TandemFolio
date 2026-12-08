@@ -1,6 +1,8 @@
+// Modified by TandemFolio contributors for browser handout printing.
 import type { zh } from './zh'
 
 export const fr = {
+  appSmartArtUnavailable: 'Action indisponible pour ce nœud SmartArt',
   appPhPromptTitle: 'Cliquez pour ajouter un titre',
   appPhPromptSubtitle: 'Cliquez pour ajouter un sous-titre',
   appPhPromptBody: 'Cliquez pour ajouter du texte',
@@ -55,8 +57,8 @@ export const fr = {
   appStatusEquationInserted: 'Équation insérée',
   appStatusVideoInserted: 'Vidéo insérée (incorporée dans le .pptx ; lisible dans PowerPoint)',
   appStatusAudioInserted: 'Audio inséré (incorporé dans le .pptx)',
-  appStatusModel3dInserted:
-    'Modèle 3D incorporé (le canevas affiche un espace réservé ; le fichier du modèle est stocké dans le .pptx)',
+  appStatusModel3dNoPreview: 'Le modèle 3D n’a pas pu être dessiné ici ; son image reste inchangée',
+  appStatusModel3dInserted: 'Modèle 3D inséré dans la diapositive',
   appStatusRecordingEmpty: 'L’enregistrement est vide ; rien n’a été inséré',
   appStatusRecordingInserted:
     'Enregistrement d’écran inséré dans la diapositive actuelle (webm incorporé)',
@@ -129,6 +131,7 @@ export const fr = {
   appCtxMoveSectionDown: 'Descendre la section',
   appCtxCut: 'Couper',
   appCtxCopy: 'Copier',
+  appCtxCopyAsImage: 'Copier en tant qu’image',
   appCtxPaste: 'Coller',
   appCtxInsertRowAbove: 'Insérer une ligne au-dessus',
   appCtxInsertRowBelow: 'Insérer une ligne en dessous',
@@ -149,7 +152,9 @@ export const fr = {
   appPrintLayoutFull: 'Diapositives pleine page',
   appPrintLayoutHandout2: 'Documents (2 par page)',
   appPrintLayoutHandout3: 'Documents (3 par page)',
+  appPrintLayoutHandout4: 'Documents (4 par page)',
   appPrintLayoutHandout6: 'Documents (6 par page)',
+  appPrintLayoutHandout9: 'Documents (9 par page)',
   appPrintLayoutNotes: 'Pages de notes',
   appPrintRange: 'Étendue',
   appPrintRangeAll: 'Toutes les diapositives',
@@ -161,6 +166,9 @@ export const fr = {
   appPrintPortrait: 'Portrait',
   appPrintLandscape: 'Paysage',
   appPrintFrame: 'Encadrer les diapositives',
+  appPrintOrderGroup: 'Ordre des diapositives',
+  appPrintOrderHorizontal: 'Horizontale',
+  appPrintOrderVertical: 'Verticale',
   appPrintHidden: 'Imprimer les diapositives masquées',
   appPrintPageCount: '{n} pages',
   appPrintNoPages: 'Aucune diapositive à imprimer',
@@ -193,6 +201,7 @@ export const fr = {
   appCtxAlignBottom: 'Aligner en bas',
   appCtxDistributeH: 'Distribuer horizontalement',
   appCtxDistributeV: 'Distribuer verticalement',
+  appCtxEditPoints: 'Modifier les points',
   appCtxDelete: 'Supprimer',
   appMasterTitle: 'Masque des diapositives',
   appMasterClose: 'Fermer le mode Masque',
@@ -223,6 +232,14 @@ export const fr = {
   appStatusBarSlide: 'Diapositive {current} sur {total}',
   appStatusBarReady: 'Prêt',
   appMediaCloseTitle: 'Fermer (Échap)',
+  appRecordTitle: 'Enregistrer la narration',
+  appRecordSummary:
+    'Durée de l’enregistrement : {duration}. Enregistrer la narration et le minutage de chaque diapositive ?',
+  appRecordDiscard: 'Ne pas enregistrer',
+  appRecordSave: 'Enregistrer',
+  appStatusRecordSaved: 'Narration enregistrée sur {count} diapositives (PowerPoint la lit aussi)',
+  appStatusRecordFailed: 'L’enregistrement n’a pas pu être sauvegardé',
+  appStatusNarrationCleared: 'Narration effacée',
   appRehearseTitle: 'Vérification du minutage',
   appRehearseSummary:
     'La durée totale du diaporama était de {duration}. Voulez-vous enregistrer le minutage des diapositives pour le défilement automatique ?',

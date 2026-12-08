@@ -1,19 +1,18 @@
+// Modified by TandemFolio contributors for chart data editing.
 /**
  * Chart data edit dialog: editable grid of categories × series (modeled on PowerPoint Edit Data).
  * Values are stashed as strings (tolerating in-progress input) and parsed with Number() on OK;
- * invalid/empty values count as 0.
+ * empty cells remain gaps in the native chart.
  */
+import type { AddChartOp } from '../../shared/ipc'
 import { useState } from 'react'
 import { useI18n } from '../i18n/locale'
 
-export interface ChartDataInit {
-  categories: string[]
-  series: Array<{ name: string; values: number[] }>
-}
+export type ChartDataInit = Pick<AddChartOp, 'categories' | 'series'>
 
 interface Props {
   init: ChartDataInit
-  onConfirm: (categories: string[], series: Array<{ name: string; values: number[] }>) => void
+  onConfirm: (categories: string[], series: AddChartOp['series']) => void
   onClose: () => void
 }
 
@@ -61,7 +60,9 @@ export function ChartDataDialog({ init, onConfirm, onClose }: Props) {
     const series = names.map((name, si) => ({
       name: name.trim(),
       values: categories.map((_, ci) => {
-        const n = Number(vals[si]?.[ci] ?? '')
+        const text = vals[si]?.[ci]?.trim()
+        if (!text) return null
+        const n = Number(text)
         return Number.isFinite(n) ? n : 0
       }),
     }))

@@ -3,9 +3,10 @@
  * File actions extracted from App.tsx: save / save-as, image & PDF
  * export, and printing. Each function takes the ActionCtx built fresh per call.
  */
+import type { PrintDialogOptions } from '../shared/print-html'
 import type { RenderSlide } from '@genoffice/pptx-render'
 import type { ActionCtx } from './action-context'
-import { renderSlidesToPngBase64 } from './export-render'
+import { renderSlidesToImageBase64, renderSlidesToPngBase64 } from './export-render'
 import { t } from './i18n/locale'
 import { showToast } from './components/toast-bus'
 
@@ -45,6 +46,25 @@ function enqueueSave<T>(run: () => Promise<T>): Promise<T> {
   const pass = saveTail.then(run, run)
   saveTail = pass.catch(() => undefined)
   return pass
+}
+
+/** Blur and timer ticks share one check; a note still in the textarea needs flushing, too. */
+export function createAutoSaveTick(
+  editing: () => boolean,
+  hasNotesDraft: () => boolean,
+  saveQuietly: () => Promise<unknown>,
+): () => Promise<void> {
+  let busy = false
+  return async () => {
+    if (busy || editing()) return
+    busy = true
+    try {
+      const dirty = await window.slidesApi.isDirty()
+      if (!editing() && (dirty || hasNotesDraft())) await saveQuietly()
+    } finally {
+      busy = false
+    }
+  }
 }
 
 export async function save(ctx: ActionCtx, quiet = false): Promise<boolean> {
@@ -96,8 +116,8 @@ export function exportBaseName(ctx: ActionCtx): string {
   return (ctx.path?.split('/').pop() ?? t('appUntitledPresentation')).replace(/\.pptx$/i, '')
 }
 
-/** Export as images: each page (skipping hidden ones) rendered offscreen to 2x PNG, written to disk by the main process */
-export async function exportImages(ctx: ActionCtx): Promise<void> {
+/** Export as images: render each visible page in the chosen image format through the browser host */
+export async function exportImages(ctx: ActionCtx, format: 'png' | 'jpg' = 'png'): Promise<void> {
   const visible = ctx.slides.filter((s) => !s.hidden)
   if (visible.length === 0) {
     ctx.setStatus(t('appExportNoSlides'))
@@ -107,11 +127,12 @@ export async function exportImages(ctx: ActionCtx): Promise<void> {
   if (!dir) return
   ctx.setStatus(t('appExportImagesProgress', { count: visible.length }))
   try {
-    const pngs = await renderSlidesToPngBase64(visible, ctx.images)
+    const pages = await renderSlidesToImageBase64(visible, ctx.images, { format })
     const r = await window.slidesApi.exportImages({
       dir,
       baseName: exportBaseName(ctx),
-      pngsBase64: pngs,
+      format,
+      pngsBase64: pages,
     })
     ctx.setStatus(
       r.ok
@@ -154,7 +175,7 @@ export async function exportPdf(ctx: ActionCtx): Promise<void> {
 /** Print: after picking a layout (full page/handout/notes), reuse the PDF offscreen rendering pipeline through the system print dialog */
 export async function printSlides(
   ctx: ActionCtx,
-  layout: 'full' | 'handout2' | 'handout3' | 'handout6' | 'notes',
+  { layout, order }: PrintDialogOptions,
 ): Promise<void> {
   const visible = ctx.slides.filter((s) => !s.hidden)
   if (visible.length === 0) {
@@ -176,6 +197,7 @@ export async function printSlides(
       widthPx: visible[0].widthPx,
       heightPx: visible[0].heightPx,
       layout,
+      order,
       ...(notes ? { notes } : {}),
     })
     ctx.setStatus(r.ok ? '' : t('appPrintFailed', { error: r.error ?? t('appUnknownError') }))

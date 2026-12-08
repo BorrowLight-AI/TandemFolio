@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 export type PptxCommandDisposition = 'typed-operation' | 'typed-ingress' | 'host-effect' | 'missing'
 
 export interface PptxRetainedCommandAuditEntry {
@@ -17,6 +18,7 @@ export const pptxRetainedCommandAudit = [
     operationIds: [
       'pptx.document.create_blank',
       'pptx.document.load_staged',
+      'pptx.document.open_print_dialog',
       'pptx.document.save',
       'pptx.document.save_as',
     ],
@@ -31,9 +33,12 @@ export const pptxRetainedCommandAudit = [
   },
   {
     family: 'text-and-paragraphs',
-    retainedSources: ['TextEditOverlay', 'Find/Replace', 'Ribbon font and paragraph controls'],
+    retainedSources: ['TextEditOverlay', 'Find/Replace', 'Ribbon font and paragraph controls', 'Insert Equation dialog'],
     disposition: 'typed-operation',
     operationIds: [
+      'pptx.equation.insert',
+      'pptx.equation.list',
+      'pptx.equation.update',
       'pptx.text.replace_all',
       'pptx.text.replace_selection',
       'pptx.text.set_font',
@@ -52,6 +57,7 @@ export const pptxRetainedCommandAudit = [
     operationIds: [
       'pptx.connector.set_endpoints',
       'pptx.object.add',
+      'pptx.object.copy_as_image',
       'pptx.object.copy_to',
       'pptx.object.delete',
       'pptx.object.duplicate',
@@ -106,7 +112,12 @@ export const pptxRetainedCommandAudit = [
       'pptx.image.replace_bytes',
       'pptx.ink.add',
       'pptx.media.add_bytes',
+      'pptx.narration.get',
+      'pptx.narration.set',
+      'pptx.narration.clear',
       'pptx.model3d.add_bytes',
+      'pptx.model3d.get_rotation',
+      'pptx.model3d.set_rotation',
       'pptx.picture.set_crop',
       'pptx.picture.set_opacity',
     ],
@@ -131,13 +142,17 @@ export const pptxRetainedCommandAudit = [
   },
   {
     family: 'rich-insert-and-theme',
-    retainedSources: ['Chart dialog', 'SmartArt gallery', 'Animations pane', 'Theme gallery'],
+    retainedSources: ['Chart dialog', 'SmartArt gallery', 'Animations pane', 'Motion path handles', 'Theme gallery'],
     disposition: 'typed-operation',
     operationIds: [
+      'pptx.animation.list',
       'pptx.animation.set',
+      'pptx.animation.set_motion_path',
       'pptx.chart.add',
       'pptx.chart.update',
       'pptx.smartart.add',
+      'pptx.smartart.inspect',
+      'pptx.smartart.edit',
       'pptx.theme.apply',
     ],
     rationale:
@@ -165,6 +180,7 @@ export const pptxRetainedCommandAudit = [
     retainedSources: ['MasterView canvas and Format pane'],
     disposition: 'typed-operation',
     operationIds: [
+      'pptx.master.object.add',
       'pptx.master.object.delete',
       'pptx.master.object.set_fill',
       'pptx.master.object.set_stroke',
@@ -176,7 +192,12 @@ export const pptxRetainedCommandAudit = [
   },
   {
     family: 'browser-output-and-show',
-    retainedSources: ['Export PDF/images', 'Print', 'PresenterView', 'AudienceView'],
+    retainedSources: [
+      'Export PDF/images',
+      'Confirmed browser print',
+      'PresenterView',
+      'AudienceView',
+    ],
     disposition: 'host-effect',
     operationIds: [],
     rationale:

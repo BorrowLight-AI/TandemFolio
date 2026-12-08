@@ -1,11 +1,16 @@
 // @vitest-environment node
+// Modified by TandemFolio contributors for browser-hosted chart workbook coverage.
 import { readFile } from 'node:fs/promises'
+import JSZip from 'jszip'
 import { describe, expect, it, vi } from 'vitest'
 
 import { createBrowserSlidesHost } from '../src/renderer/host/browser-slides-api'
 import type { OpenResult } from '../src/shared/ipc'
 import type { ShapeRenderNode } from '@genoffice/pptx-render'
 import { BrowserPresentation } from '../src/renderer/host/browser-presentation'
+import { salesAreas, salesChart, salesChartWithNamedAreas, salesWorkbook } from '../../../packages/pptx-engine/tests/fixtures/chart-reference-data'
+
+import { salesChartWithTableSources } from '../../../packages/pptx-engine/tests/fixtures/chart-table-data'
 
 describe('PPTX browser operation integration', () => {
   it('allows initialization of an untouched mounted blank presentation without replacement confirmation', async () => {
@@ -358,14 +363,53 @@ describe('PPTX browser operation integration', () => {
         ok: true,
         paths: ['Downloads/Deck-01.png', 'Downloads/Deck-02.png'],
       })
+      const objectUrls = vi.spyOn(URL, 'createObjectURL')
+      await expect(
+        host.api.exportImages({ dir: 'Downloads', baseName: 'Deck', format: 'jpg', pngsBase64: ['/9j/2Q=='] }),
+      ).resolves.toEqual({ ok: true, paths: ['Downloads/Deck-01.jpg'] })
+      expect(objectUrls.mock.calls.at(-1)?.[0]).toMatchObject({ type: 'image/jpeg' })
+      objectUrls.mockRestore()
       await expect(host.api.pickExportPdfPath('Deck.pdf')).resolves.toBe('Deck.pdf')
       await expect(
         host.api.exportPdf({ filePath: 'Deck.pdf', pngsBase64: [png], widthPx: 16, heightPx: 9 }),
       ).resolves.toEqual({ ok: true, path: 'Deck.pdf' })
-      expect(downloads).toEqual(['Deck-01.png', 'Deck-02.png', 'Deck.pdf'])
+      expect(downloads).toEqual(['Deck-01.png', 'Deck-02.png', 'Deck-01.jpg', 'Deck.pdf'])
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+
+  it('opens the mounted print options from MCP without rendering, printing or entering document history', async () => {
+    const host = createBrowserSlidesHost()
+    await host.adapter.execute({
+      commandId: 'blank',
+      baseRevision: 0,
+      operation: 'pptx.document.create_blank',
+      arguments: {},
+    })
+    const before = structuredClone(host.adapter.snapshot(1))
+    const open = vi.fn()
+    const print = vi.spyOn(host.api, 'printSlides')
+    const command = {
+      commandId: 'show-print',
+      baseRevision: 1,
+      operation: 'pptx.document.open_print_dialog',
+      arguments: { layout: 'handout9', order: 'vertical' },
+    }
+    expect(await host.adapter.execute(command)).toMatchObject({ ok: false })
+    const off = host.api.onPrintDialog(open)
+    expect(await host.adapter.execute(command)).toEqual({ ok: true, output: { opened: true } })
+    expect(open).toHaveBeenLastCalledWith(command.arguments)
+    expect(await host.adapter.execute({ ...command, arguments: {} })).toMatchObject({ ok: true })
+    expect(open).toHaveBeenLastCalledWith({ layout: 'full', order: 'horizontal' })
+    expect(
+      await host.adapter.execute({ ...command, arguments: { order: 'reverse' } }),
+    ).toMatchObject({ ok: false })
+    expect(print).not.toHaveBeenCalled()
+    expect(host.adapter.snapshot(1)).toEqual(before)
+    expect(await host.api.undo()).toBeNull()
+    off()
+    expect(await host.adapter.execute(command)).toMatchObject({ ok: false })
   })
 
   it('prints retained full-page, handout, and notes layouts through an isolated browser frame', async () => {
@@ -406,6 +450,22 @@ describe('PPTX browser operation integration', () => {
       expect(printed).toHaveLength(1)
       expect(printed[0]).toContain('First &lt;note&gt;')
       expect(printed[0]).toContain('data:image/png;base64,AAAA')
+      for (const [layout, perPage] of [
+        ['handout4', 4],
+        ['handout9', 9],
+      ] as const) {
+        await host.api.printSlides({
+          pngsBase64: Array.from({ length: perPage + 1 }, () => 'AAAA'),
+          widthPx: 16,
+          heightPx: 9,
+          layout,
+          order: 'vertical',
+        })
+        const html = printed.at(-1)!
+        expect(html.match(/class="page handout h[49]"/g)).toHaveLength(2)
+        expect(html).toContain('grid-auto-flow: column')
+        expect(html.match(/data:image\/png;base64,AAAA/g)).toHaveLength(perPage + 1)
+      }
       expect(frames[0]?.remove).toHaveBeenCalledOnce()
     } finally {
       vi.unstubAllGlobals()
@@ -550,9 +610,75 @@ describe('PPTX browser operation integration', () => {
         delayMs: 0,
       }),
     ])
+    const page = await host.adapter.execute({
+      commandId: 'animation-page',
+      baseRevision: 3,
+      operation: 'pptx.animation.list',
+      arguments: { slideIndex: 0, limit: 1 },
+    })
+    expect(page).toMatchObject({
+      ok: true,
+      output: {
+        total: 1,
+        nextOffset: null,
+        items: [
+          { index: 0, objectId, effect: 'fade', durationMs: 500, delayMs: 0, trigger: 'onClick' },
+        ],
+      },
+    })
+    expect(page).not.toHaveProperty('recovery')
     expect((opened as OpenResult | null)?.slides[0]).toBeTruthy()
     await host.api.undo()
     await expect(host.api.getAnimations(0)).resolves.toEqual([])
+    const target = (await host.api.getShapeKeys(0))[0]!.sourceId
+    const oldPath = 'M 0 0 L .2 .1'
+    const newPath = 'M 0 0 C .1 0 .2 .1 .3 .2'
+    const timing = { trigger: 'onClick' as const, durationMs: 600, delayMs: 0 }
+    await host.api.setAnimations({
+      slideIndex: 0,
+      items: [
+        { sourceId: target, effect: 'motionPath', motionPath: oldPath, ...timing },
+        { sourceId: target, effect: 'fade', ...timing, trigger: 'afterPrev' },
+      ],
+    })
+    const edit = {
+      slideIndex: 0,
+      index: 0,
+      objectId: target,
+      motionPath: newPath,
+      expectedPath: oldPath,
+    }
+    const reshape = (id: string, args: Record<string, unknown>) =>
+      host.adapter.execute({
+        commandId: id,
+        baseRevision: 4,
+        operation: 'pptx.animation.set_motion_path',
+        arguments: args,
+      })
+    await expect(reshape('reshape', edit)).resolves.toMatchObject({
+      ok: true,
+      output: { changed: true },
+    })
+    for (const args of [
+      { ...edit, index: 1 },
+      { ...edit, objectId: 'missing' },
+      edit,
+      { ...edit, expectedPath: newPath, motionPath: 'M 0 0 C .1 .1' },
+    ]) {
+      await expect(reshape('invalid-' + JSON.stringify(args), args)).resolves.toMatchObject({
+        ok: false,
+        error: 'invalid_arguments',
+      })
+    }
+    await expect(reshape('unchanged', { ...edit, expectedPath: newPath })).resolves.toMatchObject({
+      ok: true,
+      output: { changed: false },
+    })
+    await host.api.undo()
+    await expect(host.api.getAnimations(0)).resolves.toMatchObject([
+      { motionPath: oldPath },
+      { effect: 'fade', trigger: 'afterPrev' },
+    ])
   })
 
   it('sets hyperlinks, header/footer, and adds a slide with a retained layout', async () => {
@@ -585,12 +711,12 @@ describe('PPTX browser operation integration', () => {
       commandId: 'link',
       baseRevision: 2,
       operation: 'pptx.hyperlink.set',
-      arguments: { slideIndex: 0, objectId, target: { kind: 'url', url: 'https://example.com' } },
+      arguments: { slideIndex: 0, objectId, target: { kind: 'url', url: 'https://example.com', tooltip: 'Budget & forecast' } },
     })
     expect(linked).toMatchObject({ ok: true, output: { objectId: expect.any(String) } })
     await expect(
       host.api.getLink(0, (linked as unknown as { output: { objectId: string } }).output.objectId),
-    ).resolves.toEqual({ kind: 'url', url: 'https://example.com' })
+    ).resolves.toEqual({ kind: 'url', url: 'https://example.com', tooltip: 'Budget & forecast' })
     await expect(
       host.adapter.execute({
         commandId: 'footer',
@@ -690,6 +816,187 @@ describe('PPTX browser operation integration', () => {
     ).toBe(false)
   })
 
+  it('round-trips a native style ID through the mounted table command and its undo history', async () => {
+    const host = createBrowserSlidesHost()
+    await host.api.newBlank(960)
+    const added = await host.adapter.execute({
+      commandId: 'table',
+      baseRevision: 0,
+      operation: 'pptx.table.add',
+      arguments: {
+        slideIndex: 0,
+        rows: 2,
+        columns: 2,
+        xEmu: 0,
+        yEmu: 0,
+        widthEmu: 914400,
+        heightEmu: 914400,
+      },
+    })
+    if (!added.ok || !added.output) throw new Error('Table creation failed')
+    const tableId = added.output.tableId as string
+    const styleId = '{3C2FFA5D-87B4-456A-9821-1D502468CF0F}'
+    const style = (id: string) =>
+      host.adapter.execute({
+        commandId: id,
+        baseRevision: 1,
+        operation: 'pptx.table.set_style',
+        arguments: {
+          slideIndex: 0,
+          tableId,
+          styleId: id,
+          lastRow: true,
+          firstColumn: true,
+          lastColumn: true,
+          bandedColumns: true,
+        },
+      })
+    await expect(style('invalid')).resolves.toMatchObject({ ok: false, error: 'invalid_arguments' })
+    const changed = await style(styleId)
+    expect(changed).toMatchObject({ ok: true })
+    if (!changed.ok || !changed.recovery) throw new Error('Missing table checkpoint')
+    const zip = await JSZip.loadAsync(changed.recovery.data)
+    expect(await zip.file('ppt/slides/slide1.xml')!.async('string')).toContain(
+      `<a:tableStyleId>${styleId}</a:tableStyleId>`,
+    )
+    const reopened = await BrowserPresentation.open('styled.pptx', changed.recovery.data)
+    expect(reopened.render(0, 960).nodes.find((n) => n.type === 'table')?.styleFlags).toMatchObject(
+      {
+        lastRow: true,
+        firstCol: true,
+        lastCol: true,
+        bandCol: true,
+      },
+    )
+    const readStyle = async () =>
+      (await host.api.getRenderSlides())?.[0]?.nodes.find((n) => n.type === 'table')?.styleId
+    expect(await readStyle()).toBe(styleId)
+    await host.api.undo()
+    expect(await readStyle()).not.toBe(styleId)
+    await host.api.redo()
+    expect(await readStyle()).toBe(styleId)
+  })
+
+  it('refuses to grow an imported chart into a worksheet formula without converting it or creating undo history', async () => {
+    const { addChart, createBlankPptx, openPptx, savePptx } = await import('@genoffice/pptx-engine')
+    const opened = await openPptx(await createBlankPptx())
+    addChart(opened, 0, {
+      kind: 'bar',
+      categories: ['Q1'],
+      series: [{ name: 'Sales', values: [1] }],
+      offset: { x: 0, y: 0, cx: 4000000, cy: 3000000 },
+    })
+    const raw = await JSZip.loadAsync(await savePptx(opened))
+    const slide = 'ppt/slides/slide1.xml'
+    raw.file(
+      slide,
+      (await raw.file(slide)!.async('string')).replace(
+        'descr="aislides-chart"',
+        'descr="original"',
+      ),
+    )
+    const embedding = raw.file(/^ppt\/embeddings\/.+\.xlsx$/)[0]!
+    const book = await JSZip.loadAsync(await embedding.async('uint8array'))
+    const sheet = 'xl/worksheets/sheet1.xml'
+    book.file(
+      sheet,
+      (await book.file(sheet)!.async('string')).replace(
+        '</sheetData>',
+        '<row r="3"><c r="A3"><f>3+4</f><v>7</v></c></row></sheetData>',
+      ),
+    )
+    const before = await book.generateAsync({ type: 'uint8array' })
+    raw.file(embedding.name, before)
+    const presentation = await BrowserPresentation.open(
+      'Imported.pptx',
+      await raw.generateAsync({ type: 'arraybuffer' }),
+    )
+    const id = presentation.render(0).nodes.find((node) => node.type === 'chart')!.sourceId!
+    await expect(
+      presentation.updateChart({
+        slideIndex: 0,
+        chartId: id,
+        categories: ['Q1', 'Q2'],
+        series: [{ name: 'Sales', values: [1, 2] }],
+        allowImportedSimplification: true,
+      }),
+    ).rejects.toThrow(/overwrite/)
+    expect(presentation.dirty).toBe(false)
+    expect(presentation.canUndo).toBe(false)
+    expect(presentation.render(0).nodes.find((node) => node.type === 'chart')?.sourceId).toBe(id)
+    const result = await JSZip.loadAsync(await presentation.checkpoint())
+    expect(await result.file(slide)!.async('string')).toContain('descr="original"')
+    expect(
+      Buffer.from(await result.file(embedding.name)!.async('uint8array')).equals(
+        Buffer.from(before),
+      ),
+    ).toBe(true)
+  })
+
+  it.each([
+    ['overlapping series with different values', 'Sheet1!$C$2:$C$4'],
+    ['a relative defined name', "('销售, O''Brien'!D2:E2,Sheet1!$B$4)"],
+    ['a volatile offset', 'OFFSET(Sheet1!$B$2,RAND(),0,3,1)'],
+    ['an external source', "'[Other.xlsx]Sheet1'!$B$2:$B$4"],
+    ['a cyclic name', "'销售, O''Brien'!Revenue"],
+  ])(
+    'preserves the chart, workbook and native history when a data edit hits %s',
+    async (_, definition) => {
+      const deck = await JSZip.loadAsync(await salesChartWithNamedAreas())
+      const sheetBook = await JSZip.loadAsync(await deck.file(salesWorkbook)!.async('uint8array'))
+      const workbookPath = 'xl/workbook.xml'
+      sheetBook.file(
+        workbookPath,
+        (await sheetBook.file(workbookPath)!.async('string')).replace(
+          salesAreas,
+          () => definition!,
+        ),
+      )
+      const original = await sheetBook.generateAsync({ type: 'nodebuffer' })
+      deck.file(salesWorkbook, original)
+      const xml = await deck.file(salesChart)!.async('string')
+      const presentation = await BrowserPresentation.open(
+        'sales.pptx',
+        await deck.generateAsync({ type: 'arraybuffer' }),
+      )
+      const id = presentation.render(0).nodes.find((node) => node.type === 'chart')!.sourceId
+      await expect(
+        presentation.updateChart({
+          slideIndex: 0,
+          chartId: id,
+          allowImportedSimplification: false,
+          series: [
+            { name: 'North', values: [11, 22, 33] },
+            { name: 'South', values: [4, 5, 6] },
+          ],
+        }),
+      ).rejects.toThrow(/chart data range|relative defined name/)
+      expect(presentation.dirty).toBe(false)
+      expect(presentation.canUndo).toBe(false)
+      const saved = await JSZip.loadAsync(await presentation.checkpoint())
+      expect(await saved.file(salesChart)!.async('string')).toBe(xml)
+      expect((await saved.file(salesWorkbook)!.async('nodebuffer')).equals(original)).toBe(true)
+    },
+  )
+
+  it('rejects a same-sized chart range that moves after a source cell changes without creating an undo entry', async () => {
+    const formula = "OFFSET('销售, O''Brien'!$E$1,'销售, O''Brien'!$F$5,0,3,1)"
+    const bytes = await salesChartWithTableSources(formula)
+    const original = await JSZip.loadAsync(bytes)
+    const presentation = await BrowserPresentation.open('sales.pptx', new Uint8Array(bytes).buffer)
+    const chart = presentation.render(0).nodes.find(node => node.type === 'chart')!
+    await expect(presentation.updateChart({
+      slideIndex: 0, chartId: chart.sourceId, allowImportedSimplification: false,
+      series: [{ name: 'North', values: [11, 22, 33] }, { name: 'South', values: [5, 5, 6] }],
+    })).rejects.toThrow(/move or resize/)
+    expect(presentation.dirty).toBe(false)
+    expect(presentation.canUndo).toBe(false)
+    const saved = await JSZip.loadAsync(await presentation.checkpoint())
+    for (const part of [salesChart, salesWorkbook]) {
+      expect(await saved.file(part)!.async('nodebuffer')).toEqual(await original.file(part)!.async('nodebuffer'))
+    }
+  })
+
   it('adds, updates, and reads back a PPTX chart through registry primitives', async () => {
     const host = createBrowserSlidesHost()
     await host.adapter.execute({
@@ -724,6 +1031,7 @@ describe('PPTX browser operation integration', () => {
         slideIndex: 0,
         chartId,
         title: 'Updated sales',
+        series: [{ name: 'FY26', values: [40, 50] }],
         colors: ['#4472C4'],
         legendPosition: 'bottom',
         dataLabels: true,
@@ -739,9 +1047,21 @@ describe('PPTX browser operation integration', () => {
     await expect(host.api.getChartData(0, newChartId)).resolves.toMatchObject({
       title: 'Updated sales',
       categories: ['A', 'B'],
-      series: [{ name: 'FY26', values: [10, 20] }],
+      series: [{ name: 'FY26', values: [40, 50] }],
     })
+    async function readEmbeddedSheet() {
+      const recovery = await host.adapter.recoverySnapshot!(true)
+      const deck = await JSZip.loadAsync(recovery!.data)
+      const workbook = deck.file(/^ppt\/embeddings\/.*\.xlsx$/)
+      expect(workbook).toHaveLength(1)
+      const embedded = await JSZip.loadAsync(await workbook[0]!.async('uint8array'))
+      return embedded.file('xl/worksheets/sheet1.xml')!.async('string')
+    }
+    expect(await readEmbeddedSheet()).toContain('<c r="B2"><v>40</v></c>')
     await host.api.undo()
+    expect(await readEmbeddedSheet()).toContain('<c r="B2"><v>10</v></c>')
+    await host.api.redo()
+    expect(await readEmbeddedSheet()).toContain('<c r="B2"><v>40</v></c>')
     expect(host.adapter.snapshot(4)).toMatchObject({ dirty: true })
   })
 
@@ -2104,6 +2424,44 @@ describe('PPTX browser operation integration', () => {
       recovery: { fileName: 'deck.pptx' },
     })
     await host.api.undo()
+    expect(host.adapter.snapshot(3)).toMatchObject({ dirty: false })
+  })
+
+  it('keeps native math when a typed paragraph edit changes neighboring text and is undone', async () => {
+    const { addElement, createBlankPptx, openPptx, savePptx } = await import('@genoffice/pptx-engine')
+    const deck = await openPptx(await createBlankPptx())
+    const slide = deck.deck.slides[0]!
+    addElement(slide, {
+      kind: 'textbox',
+      offset: { x: 100, y: 100, cx: 2000000, cy: 700000 },
+      paragraphs: [{ runs: [{ text: 'First' }, { text: 'Last' }] }],
+    })
+    const zip = await JSZip.loadAsync(await savePptx(deck))
+    const formula = '<a14:m xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main">' +
+      '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">' +
+      '<m:r><m:t>α</m:t></m:r></m:oMath></a14:m>'
+    const xml = await zip.file(slide.path)!.async('string')
+    zip.file(slide.path, xml.replace('</a:r>', () => '</a:r>' + formula))
+    const data = await zip.generateAsync({ type: 'arraybuffer' })
+    const host = createBrowserSlidesHost()
+    let objectId: string | undefined
+    host.api.onOpened((result) => { objectId = result.slides[0]?.nodes[0]?.sourceId })
+    await host.adapter.execute({
+      commandId: 'load', baseRevision: 0, operation: 'pptx.document.load_staged',
+      arguments: { blobId: 'math', name: 'formula.pptx', size: data.byteLength, data },
+    })
+    const result = await host.adapter.execute({
+      commandId: 'edit', baseRevision: 1, operation: 'pptx.text.set_paragraphs',
+      arguments: { slideIndex: 0, objectId, paragraphs: [{ srcPara: 0, runs: [
+        { srcRun: 0, text: 'Updated' }, { srcRun: 1, text: 'α' }, { srcRun: 2, text: 'Last' },
+      ] }] },
+    })
+    expect(result).toMatchObject({ ok: true })
+    const saved = await JSZip.loadAsync((result as { recovery: { data: ArrayBuffer } }).recovery.data)
+    const savedXml = await saved.file(slide.path)!.async('string')
+    expect(savedXml).toContain(formula)
+    expect(savedXml).toContain('Updated')
+    await expect(host.api.undo()).resolves.toBeTruthy()
     expect(host.adapter.snapshot(3)).toMatchObject({ dirty: false })
   })
 

@@ -350,7 +350,12 @@ export const NodeBody = React.memo(function NodeBody({
                     />
                   ),
               )}
-              {cellGlyphs.map((g, j) => (
+              {cellGlyphs.map((g, j) => g.image ? (
+                <KImage key={j} image={images.get(g.image.url)}
+                  x={cell.x + (cell.text?.insets.l ?? 0) + g.x}
+                  y={cell.y + (cell.text?.insets.t ?? 0) + g.y}
+                  width={g.image.width} height={g.image.height} rotation={g.rotation}/>
+              ) : (
                 <Text
                   key={j}
                   x={cell.x + (cell.text?.insets.l ?? 0) + g.x}
@@ -422,7 +427,7 @@ export const NodeBody = React.memo(function NodeBody({
   // WordArt envelope warp: per-character transforms replace the straight runs
   const txWarp = shape.text?.txWarp
   const warped =
-    txWarp && glyphs.length
+    txWarp && glyphs.length && !glyphs.some(g => g.image)
       ? warpGlyphs(
           glyphs,
           Math.max(box.w - (shape.text?.insets.l ?? 0) - (shape.text?.insets.r ?? 0), 1),
@@ -765,7 +770,12 @@ export const NodeBody = React.memo(function NodeBody({
               />
             )),
           )}
-        {glyphs.map((g, i) => (
+        {glyphs.map((g, i) => g.image ? (
+          <KImage key={i} image={images.get(g.image.url)}
+            x={(shape.text?.insets.l ?? 0) + g.x}
+            y={(shape.text?.insets.t ?? 0) + g.y}
+            width={g.image.width} height={g.image.height} rotation={g.rotation}/>
+        ) : (
           <Text
             key={i}
             x={(shape.text?.insets.l ?? 0) + g.x}

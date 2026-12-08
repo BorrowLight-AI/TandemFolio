@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for browser-native page settings.
 /**
  * Shared pieces of the slides ribbon: the Props contract, common constants,
  * small layout components, and the RibbonTabCtx bundle handed to the
@@ -22,7 +23,7 @@ import type { ChartStyleInfo } from '@genoffice/pptx-render'
 import { useI18n, type StringKey } from '../i18n/locale'
 
 export type InsertDropKey =
-  'shapes' | 'icons' | 'chart' | 'smartart' | 'wordart' | 'zoom' | 'addanim'
+  'shapes' | 'icons' | 'chart' | 'smartart' | 'wordart' | 'zoom' | 'addanim' | 'narration'
 
 export const BIG = 28
 
@@ -290,6 +291,8 @@ export interface Props {
   onPrint: () => void
   /** Export as images (one PNG per page, hidden slides skipped) */
   onExportImages: () => void
+  /** Export as images (one JPG per page, hidden slides skipped) */
+  onExportImagesJpg: () => void
   onFormat: (cmd: FormatCmd) => void
   zoom: number
   onZoom: (z: number | ((current: number) => number)) => void
@@ -362,9 +365,10 @@ export interface Props {
   /** Switch the current page's layout / reset layout (placeholders back in position) */
   onSetLayout: (layoutPath: string) => void
   onResetLayout: () => void
-  /** Slide size (EMU) and the current size tag ('16:9'|'4:3'|null for display) */
+  /** Current deck size in EMU, read from the mounted presentation. */
   onSlideSize: (cx: number, cy: number) => void
-  slideSizeKey: '16:9' | '4:3' | null
+  getSlideSize: () => Promise<{ cx: number; cy: number } | null>
+  onCustomSlideSize: (size: { cx: number; cy: number }) => void
   /** Element-level paragraph format (bullets/numbering/line spacing) */
   onParagraphFormat: (patch: {
     bullet?: 'char' | 'number' | 'none'
@@ -397,6 +401,10 @@ export interface Props {
   onAddAnimation: (effect: AnimEffectKind) => void
   /** Append one motion-path animation to the selected shape (moves along a preset path) */
   onApplyMotionPath: (path: string) => void
+  onAnimTabOpen: (open: boolean) => void
+  canEditMotionPath: boolean
+  animPathEditing: boolean
+  onAnimEditPath: () => void
   /** Change timingAnim's trigger/duration/delay */
   onAnimTiming: (patch: { trigger?: AnimTrigger; durationMs?: number; delayMs?: number }) => void
   /** Animation pane (right side) toggle */
@@ -414,6 +422,8 @@ export interface Props {
   onCustomShow: () => void
   /** Start rehearsal timing (plays the show recording each page's dwell time; can be saved as auto-advance times afterwards) */
   onRehearse: () => void
+  onRecordShow: (fromStart: boolean) => void
+  onClearNarration: (all: boolean) => void
   /** Whether the current page is hidden (hide-slide button display) */
   currentHidden: boolean
   /** Hide/unhide the current page */
@@ -485,7 +495,8 @@ export interface Props {
   onToggleScreenRecord: () => void
   // ── Contextual tabs: table design / chart design / picture format ────────────────
   /** Current selection category used to expose and activate contextual tabs */
-  contextElementType?: 'table' | 'chart' | 'picture' | 'shape' | 'textShape' | null
+  contextElementType?: import('./context-tabs').ContextElementType
+  onModel3dView?: (rot: import('@genoffice/pptx-engine/model3d').Model3dRotation) => void
   /** Currently selected element sourceId (for contextual tab operation callbacks) */
   contextElementId?: string
   /** Current page index (for contextual tab operations) */
@@ -512,7 +523,12 @@ export interface Props {
   /** Execute a table style operation */
   onEditTableStyle?: (op: Omit<EditTableStyleOp, 'slideIndex' | 'sourceId'>) => void
   /** Selected table's header-row/banded-rows current state (toggle display) */
-  tableStyleFlags?: { firstRow: boolean; bandRow: boolean; rtl?: boolean } | null
+  tableStyleFlags?:
+    | (Partial<NonNullable<import('@genoffice/pptx-render').TableRenderNode['styleFlags']>> & {
+        rtl?: boolean
+        styleId?: string
+      })
+    | null
   /** Cell being edited in the selected table; shading applies to just this cell */
   tableActiveCell?: { row: number; col: number } | null
   /** Execute a chart edit operation */

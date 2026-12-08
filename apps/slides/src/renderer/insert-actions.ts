@@ -4,7 +4,7 @@
  * header/footer, equations, media, 3D models, and screen recording.
  * Functions take the ActionCtx built fresh per call.
  */
-import type { InsertKind, LinkTargetOp } from '../shared/ipc'
+import type { InsertEquationOp, SlideEquation, InsertKind, LinkTargetOp } from '../shared/ipc'
 import type { ActionCtx } from './action-context'
 import { applySelectionLink, saveEditSelection, selectionLink } from './TextEditOverlay'
 import { FIT_WIDTH } from './app-constants'
@@ -374,33 +374,32 @@ export async function applyHf(
   }
 }
 
-/** Equations: approximated as Cambria Math italic text (Unicode math symbols) for pptx compatibility. */
-export async function insertEquation(ctx: ActionCtx, text: string): Promise<void> {
-  ctx.setEqDialogOpen(false)
-  const { slide, current } = ctx
-  if (!slide) return
-  const w = 420
-  const h = 84
-  const r = await window.slidesApi.addElement({
-    slideIndex: current,
-    kind: 'textbox',
-    xPx: Math.round((slide.widthPx - w) / 2),
-    yPx: Math.round((slide.heightPx - h) / 2),
-    wPx: w,
-    hPx: h,
-    fitWidthPx: FIT_WIDTH,
-    paragraphs: [
-      {
-        align: 'center',
-        runs: [{ text, fontSize: 28, italic: true, fontFamily: 'Cambria Math' }],
-      },
-    ],
-  })
-  if (r) {
-    ctx.applySlide(current, r.slide)
-    ctx.setSelectedIds([r.sourceId])
-    ctx.setStatus(t('appStatusEquationInserted'))
-  }
+/** The ribbon and typed operations edit the same native Office Math run. */
+export async function insertEquation(
+  ctx: ActionCtx,
+  latex: string,
+  target?: InsertEquationOp['target'],
+  existing?: SlideEquation,
+): Promise<void> {
+  const slideIndex = ctx.current
+  const result = existing
+    ? await window.slidesApi.updateEquation({
+        slideIndex,
+        objectId: existing.objectId,
+        groupId: existing.groupId,
+        paragraph: existing.paragraph,
+        run: existing.run,
+        cell: existing.cell,
+        expectedLatex: existing.latex ?? undefined,
+        latex,
+      })
+    : await window.slidesApi.insertEquation({ slideIndex, latex, target })
+  if (!result) throw new Error('The equation target is no longer available.')
+  if ('changed' in result && !result.changed) return
+  ctx.applySlide(slideIndex, result.slide)
+  ctx.setSelectedIds(['objectId' in result ? result.objectId : existing!.objectId])
+  ctx.setDirty(true)
+  ctx.setStatus(t('appStatusEquationInserted'))
 }
 
 export async function insertMediaFile(ctx: ActionCtx, kind: 'video' | 'audio'): Promise<void> {

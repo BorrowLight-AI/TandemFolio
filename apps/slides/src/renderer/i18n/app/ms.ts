@@ -1,6 +1,8 @@
+// Modified by TandemFolio contributors for browser handout printing.
 import type { zh } from './zh'
 
 export const ms = {
+  appSmartArtUnavailable: 'Tindakan tidak tersedia untuk nod SmartArt ini',
   appPhPromptTitle: 'Klik untuk menambah tajuk',
   appPhPromptSubtitle: 'Klik untuk menambah subtajuk',
   appPhPromptBody: 'Klik untuk menambah teks',
@@ -55,8 +57,8 @@ export const ms = {
   appStatusVideoInserted:
     'Video diselitkan (dibenamkan dalam .pptx; boleh dimainkan dalam PowerPoint)',
   appStatusAudioInserted: 'Audio diselitkan (dibenamkan dalam .pptx)',
-  appStatusModel3dInserted:
-    'Model 3D dibenamkan (kanvas memaparkan ruang letak; fail model disimpan dalam .pptx)',
+  appStatusModel3dNoPreview: 'Model 3D tidak dapat dilukis di sini; gambarnya tidak berubah',
+  appStatusModel3dInserted: 'Model 3D dimasukkan ke dalam slaid',
   appStatusRecordingEmpty: 'Rakaman kosong; tiada apa-apa diselitkan',
   appStatusRecordingInserted: 'Rakaman skrin diselitkan pada slaid semasa (webm dibenamkan)',
   appStatusRecording:
@@ -127,6 +129,7 @@ export const ms = {
   appCtxMoveSectionDown: 'Alihkan Seksyen ke Bawah',
   appCtxCut: 'Potong',
   appCtxCopy: 'Salin',
+  appCtxCopyAsImage: 'Salin sebagai gambar',
   appCtxPaste: 'Tampal',
   appCtxInsertRowAbove: 'Selitkan Baris di Atas',
   appCtxInsertRowBelow: 'Selitkan Baris di Bawah',
@@ -147,7 +150,9 @@ export const ms = {
   appPrintLayoutFull: 'Slaid Halaman Penuh',
   appPrintLayoutHandout2: 'Edaran (2 setiap halaman)',
   appPrintLayoutHandout3: 'Edaran (3 setiap halaman)',
+  appPrintLayoutHandout4: 'Edaran (4 setiap halaman)',
   appPrintLayoutHandout6: 'Edaran (6 setiap halaman)',
+  appPrintLayoutHandout9: 'Edaran (9 setiap halaman)',
   appPrintLayoutNotes: 'Halaman Nota',
   appPrintRange: 'Julat cetakan',
   appPrintRangeAll: 'Semua slaid',
@@ -159,6 +164,9 @@ export const ms = {
   appPrintPortrait: 'Potret',
   appPrintLandscape: 'Landskap',
   appPrintFrame: 'Bingkai slaid',
+  appPrintOrderGroup: 'Susunan slaid',
+  appPrintOrderHorizontal: 'Mengufuk',
+  appPrintOrderVertical: 'Menegak',
   appPrintHidden: 'Cetak slaid tersembunyi',
   appPrintPageCount: '{n} halaman',
   appPrintNoPages: 'Tiada slaid untuk dicetak',
@@ -191,6 +199,7 @@ export const ms = {
   appCtxAlignBottom: 'Jajarkan ke Bawah',
   appCtxDistributeH: 'Agihkan Secara Mendatar',
   appCtxDistributeV: 'Agihkan Secara Menegak',
+  appCtxEditPoints: 'Edit Titik',
   appCtxDelete: 'Padam',
   appMasterTitle: 'Induk Slaid',
   appMasterClose: 'Tutup Pandangan Induk',
@@ -219,6 +228,13 @@ export const ms = {
   appStatusBarSlide: 'Slaid {current} daripada {total}',
   appStatusBarReady: 'Sedia',
   appMediaCloseTitle: 'Tutup (Esc)',
+  appRecordTitle: 'Rakam Naratif',
+  appRecordSummary: 'Tempoh rakaman {duration}. Simpan naratif dan masa setiap slaid?',
+  appRecordDiscard: 'Jangan Simpan',
+  appRecordSave: 'Simpan',
+  appStatusRecordSaved: 'Naratif disimpan pada {count} slaid (PowerPoint turut memainkannya)',
+  appStatusRecordFailed: 'Rakaman tidak dapat disimpan',
+  appStatusNarrationCleared: 'Naratif dikosongkan',
   appRehearseTitle: 'Raptai Pemasaan',
   appRehearseSummary:
     'Jumlah masa persembahan ialah {duration}. Adakah anda mahu menyimpan pemasaan slaid untuk peralihan slaid automatik?',

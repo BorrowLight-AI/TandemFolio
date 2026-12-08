@@ -1,7 +1,21 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import { validateJsonSchemaValue } from '@tandemfolio/operation-contract'
 
+import { diagramOutline, type NativeDiagramEdit } from '../../shared/native-smartart'
 import { pptxOperationCatalog } from './catalog'
-import type { EditParagraph } from '../../shared/ipc'
+import type { Model3dRotation } from '@genoffice/pptx-engine/model3d'
+import type { PrintDialogOptions } from '../../shared/print-html'
+import type {
+  AnimationItem,
+  EditParagraph,
+  InsertEquationOp,
+  UpdateEquationOp,
+  MasterArtwork,
+  NativeArtwork,
+  SetMotionPathOp,
+  SetModel3dViewOp,
+  SlidesApi,
+} from '../../shared/ipc'
 
 type PptxOperationDescriptor = (typeof pptxOperationCatalog.operations)[number]
 type PptxOperationId = PptxOperationDescriptor['id']
@@ -12,6 +26,19 @@ export interface PptxOperationCommand {
 }
 
 export interface PptxOperationServices {
+  readonly listEquations?: SlidesApi['listEquations']
+  readonly insertEquation?: SlidesApi['insertEquation']
+  readonly updateEquation?: SlidesApi['updateEquation']
+  readonly getNarration?: SlidesApi['getNarration']
+  readonly setNarration?: SlidesApi['setNarration']
+  readonly clearNarration?: SlidesApi['clearNarration']
+  readonly getModel3dRotation?: (slideIndex: number, objectId: string) => Model3dRotation | null
+  readonly setModel3dRotation?: (
+    op: Pick<SetModel3dViewOp, 'slideIndex' | 'objectId' | 'rot'>,
+  ) => Promise<boolean | null>
+  readonly openPrintDialog?: (options: PrintDialogOptions) => boolean
+  readonly listAnimations?: (slideIndex: number) => Promise<readonly AnimationItem[] | null>
+  readonly setMotionPath?: (op: SetMotionPathOp) => Promise<boolean | null>
   readonly setAnimations?: (input: {
     readonly slideIndex: number
     readonly animations: readonly {
@@ -62,7 +89,7 @@ export interface PptxOperationServices {
       | 'comboBarLine'
     readonly title?: string
     readonly categories: readonly string[]
-    readonly series: readonly { readonly name: string; readonly values: readonly number[] }[]
+    readonly series: readonly { readonly name: string; readonly values: readonly (number | null)[] }[]
     readonly xEmu: number
     readonly yEmu: number
     readonly widthEmu: number
@@ -87,7 +114,7 @@ export interface PptxOperationServices {
       | 'comboBarLine'
     readonly title?: string
     readonly categories?: readonly string[]
-    readonly series?: readonly { readonly name: string; readonly values: readonly number[] }[]
+    readonly series?: readonly { readonly name: string; readonly values: readonly (number | null)[] }[]
     readonly colors?: readonly string[]
     readonly legendPosition?: 'bottom' | 'top' | 'right' | 'left' | 'none'
     readonly dataLabels?: boolean
@@ -103,6 +130,8 @@ export interface PptxOperationServices {
     }[]
     readonly allowImportedSimplification: boolean
   }) => string | Promise<string>
+  readonly getNativeSmartArt?: SlidesApi['getNativeSmartArt']
+  readonly editNativeSmartArt?: (index:number,id:string,edit:NativeDiagramEdit) => ReturnType<SlidesApi['editNativeSmartArt']>
   readonly addSmartArt?: (input: {
     readonly slideIndex: number
     readonly layout: 'list' | 'process' | 'cycle' | 'hierarchy' | 'pyramid' | 'matrix' | 'venn'
@@ -170,6 +199,10 @@ export interface PptxOperationServices {
     readonly deltaXEmu: number
     readonly deltaYEmu: number
   }) => readonly string[] | Promise<readonly string[]>
+  readonly copyObjectsAsImage?: (input: {
+    slideIndex: number
+    objectIds: string[]
+  }) => Promise<{ width: number; height: number }>
   readonly copyObjectsTo?: (input: {
     readonly sourceSlideIndex: number
     readonly objectIds: readonly string[]
@@ -344,18 +377,8 @@ export interface PptxOperationServices {
     readonly groupId?: string
     readonly paragraphs: readonly EditParagraph[]
   }) => boolean | Promise<boolean>
-  readonly addObject?: (input: {
-    readonly slideIndex: number
-    readonly kind: string
-    readonly xEmu: number
-    readonly yEmu: number
-    readonly widthEmu: number
-    readonly heightEmu: number
-    readonly text?: string
-    readonly paragraphs?: readonly EditParagraph[]
-    readonly fillColor?: string
-    readonly stroke?: { readonly color: string; readonly widthEmu: number }
-  }) => string | Promise<string>
+  readonly addObject?: (input: NativeArtwork & { slideIndex: number }) => string | Promise<string>
+  readonly addMasterObject?: (input: MasterArtwork) => string | Promise<string>
   readonly setObjectFlip?: (input: {
     readonly slideIndex: number
     readonly objectIds: readonly string[]
@@ -645,8 +668,8 @@ export interface PptxOperationServices {
     readonly slideIndex: number
     readonly objectId: string
     readonly target:
-      | { readonly kind: 'url'; readonly url: string }
-      | { readonly kind: 'slide'; readonly slideIndex: number }
+      | { readonly kind: 'url'; readonly url: string; readonly tooltip?: string }
+      | { readonly kind: 'slide'; readonly slideIndex: number; readonly tooltip?: string }
       | null
   }) => string | Promise<string>
   readonly applyHeaderFooter?: (input: {
@@ -671,8 +694,13 @@ export interface PptxOperationServices {
       | 'headerOrange'
       | 'noBorder'
       | 'fullBorder'
+    readonly styleId?: string
     readonly firstRow?: boolean
     readonly bandedRows?: boolean
+    readonly lastRow?: boolean
+    readonly firstColumn?: boolean
+    readonly lastColumn?: boolean
+    readonly bandedColumns?: boolean
     readonly shadingColor?: string | null
     readonly borderColor?: string
     readonly borderWidthPt?: number
@@ -757,7 +785,56 @@ export type PptxOperationExecution =
   | { readonly handled: false }
   | ({ readonly handled: true; readonly operationId: PptxOperationId } & PptxOperationHandlerResult)
 
+function validateArtwork(arguments_: Record<string, unknown>): PptxOperationHandlerResult | null {
+    if (arguments_.text !== undefined && arguments_.paragraphs !== undefined) {
+      return {
+        ok: false,
+        error: 'invalid_arguments',
+        message: 'Provide either text or paragraphs when adding a PPTX object, not both.',
+      }
+    }
+    const kind = arguments_.kind as string
+    const lineKinds = new Set(['line', 'lineArrow', 'lineArrowDouble', 'lineBent', 'lineCurved'])
+    if (
+      !lineKinds.has(kind) &&
+      ((arguments_.widthEmu as number) === 0 || (arguments_.heightEmu as number) === 0)
+    ) {
+      return {
+        ok: false,
+        error: 'invalid_arguments',
+        message: 'Non-line PPTX objects require non-zero width and height.',
+      }
+    }
+    const paragraphs = arguments_.paragraphs as unknown as EditParagraph[] | undefined
+    if (paragraphs) {
+      const paragraphError = validatePptxParagraphs(paragraphs)
+      if (paragraphError) {
+        return { ok: false, error: 'invalid_arguments', message: paragraphError }
+      }
+    }
+  return null
+}
+
 const handlers = {
+  'pptx.animation.list': async (args, services) => {
+    const items = await services.listAnimations?.(args.slideIndex as number)
+    if (!items) return { ok: false, error: 'invalid_arguments', message: 'Unknown PPTX slide.' }
+    const offset = (args.offset as number | undefined) ?? 0
+    const limit = (args.limit as number | undefined) ?? 25
+    const page = items
+      .slice(offset, offset + limit)
+      .map(({ sourceId, targetName: _name, ...item }, i) => ({
+        index: offset + i,
+        objectId: sourceId,
+        ...item,
+      }))
+    const next = offset + page.length
+    return {
+      ok: true,
+      output: { items: page, total: items.length, nextOffset: next < items.length ? next : null },
+      checkpointRecovery: false,
+    }
+  },
   'pptx.animation.set': async (arguments_, services) => {
     const input = arguments_ as Parameters<NonNullable<PptxOperationServices['setAnimations']>>[0]
     for (const item of input.animations) {
@@ -788,6 +865,33 @@ const handlers = {
         message: 'The requested PPTX slide or animation target does not exist.',
       }
     return { ok: true, output: { animationCount } }
+  },
+  'pptx.animation.set_motion_path': async (args, services) => {
+    if (!services.setMotionPath)
+      return {
+        ok: false,
+        error: 'execution_failed',
+        message: 'PPTX animation service is unavailable.',
+      }
+    const changed = await services.setMotionPath({
+      slideIndex: args.slideIndex as number,
+      index: args.index as number,
+      objectId: args.objectId as string,
+      motionPath: args.motionPath as string,
+      ...(args.expectedPath !== undefined ? { expectedPath: args.expectedPath as string } : {}),
+    })
+    if (changed === null)
+      return {
+        ok: false,
+        error: 'invalid_arguments',
+        message:
+          'Select an existing motion effect and provide a supported path matching its current target and expectedPath.',
+      }
+    return {
+      ok: true,
+      output: { changed },
+      ...(changed ? {} : { checkpointRecovery: false as const }),
+    }
   },
   'pptx.chart.add': async (arguments_, services) => {
     const input = arguments_ as Parameters<NonNullable<PptxOperationServices['addChart']>>[0]
@@ -949,6 +1053,17 @@ const handlers = {
       ok: true,
       output: { opened: true, fileName: arguments_.name as string },
     }
+  },
+  'pptx.document.open_print_dialog': async (args, services) => {
+    const { layout = 'full', order = 'horizontal' } = args as Partial<PrintDialogOptions>
+    if (!services.openPrintDialog?.({ layout, order })) {
+      return {
+        ok: false,
+        error: 'execution_failed',
+        message: 'Open a presentation in the mounted PPTX editor first.',
+      }
+    }
+    return { ok: true, output: { opened: true }, checkpointRecovery: false }
   },
   'pptx.document.save': async (_arguments, services) => {
     const saved = await services.save()
@@ -1245,6 +1360,89 @@ const handlers = {
       }
     return { ok: true, output: { objectId }, refreshDocument: true }
   },
+  'pptx.equation.list': async (args, services) => {
+    const all = await services.listEquations?.(args.slideIndex as number)
+    if (!all) return { ok: false, error: 'invalid_arguments', message: 'Unknown equation slide.' }
+    const entries = args.objectId ? all.filter((item) => item.objectId === args.objectId) : all
+    const offset = (args.offset as number | undefined) ?? 0
+    const items = entries.slice(offset, offset + ((args.limit as number | undefined) ?? 25))
+    return {
+      ok: true,
+      output: {
+        items,
+        total: entries.length,
+        nextOffset: offset + items.length < entries.length ? offset + items.length : null,
+      },
+      checkpointRecovery: false,
+    }
+  },
+  'pptx.equation.insert': async (args, services) => {
+    const input = args as unknown as InsertEquationOp
+    const result = await services.insertEquation?.(input)
+    if (!result)
+      return {
+        ok: false,
+        error: 'invalid_arguments',
+        message: 'Unknown equation insertion target.',
+      }
+    return { ok: true, output: { objectId: result.objectId }, refreshDocument: true }
+  },
+  'pptx.equation.update': async (args, services) => {
+    const result = await services.updateEquation?.(args as unknown as UpdateEquationOp)
+    if (!result)
+      return { ok: false, error: 'invalid_arguments', message: 'Unknown equation target.' }
+    return result.changed
+      ? { ok: true, output: { changed: true }, refreshDocument: true }
+      : { ok: true, output: { changed: false }, checkpointRecovery: false }
+  },
+  'pptx.narration.get': async (args, services) => {
+    const info = await services.getNarration?.(args.slideIndex as number)
+    if (!info)
+      return {
+        ok: false,
+        error: 'invalid_arguments',
+        message: 'The requested slide does not exist.',
+      }
+    return { ok: true, output: { ...info }, checkpointRecovery: false }
+  },
+  'pptx.narration.set': async (args, services) => {
+    if (!services.setNarration)
+      return {
+        ok: false,
+        error: 'execution_failed',
+        message: 'The slide narration service is unavailable.',
+      }
+    const slides = args.slides as Parameters<SlidesApi['setNarration']>[0]
+    const changedSlides = await services.setNarration(slides)
+    if (changedSlides === null)
+      return {
+        ok: false,
+        error: 'invalid_arguments',
+        message:
+          'Supply distinct existing slides and valid 16-bit PCM WAV recordings within the media limit.',
+      }
+    return { ok: true, output: { changedSlides }, refreshDocument: true }
+  },
+  'pptx.narration.clear': async (args, services) => {
+    if (!services.clearNarration)
+      return {
+        ok: false,
+        error: 'execution_failed',
+        message: 'The slide narration service is unavailable.',
+      }
+    const changedSlides = await services.clearNarration(args.slideIndexes as number[])
+    if (changedSlides === null)
+      return {
+        ok: false,
+        error: 'invalid_arguments',
+        message: 'Supply distinct existing slides to clear narration.',
+      }
+    return {
+      ok: true,
+      output: { changedSlides },
+      ...(changedSlides ? { refreshDocument: true } : { checkpointRecovery: false }),
+    }
+  },
   'pptx.model3d.add_bytes': async (arguments_, services) => {
     const input = arguments_ as Parameters<NonNullable<PptxOperationServices['addModel3d']>>[0]
     const invalidData = validateModelData(input.data)
@@ -1264,6 +1462,48 @@ const handlers = {
       }
     return { ok: true, output: { objectId }, refreshDocument: true }
   },
+  'pptx.model3d.get_rotation': (args, services) => {
+    const rot = services.getModel3dRotation?.(args.slideIndex as number, args.objectId as string)
+    if (!rot)
+      return {
+        ok: false,
+        error: 'invalid_arguments',
+        message: 'The selected PPTX object has no editable embedded 3D model.',
+      }
+    return {
+      ok: true,
+      output: { xDegrees: rot.ax / 60000, yDegrees: rot.ay / 60000, zDegrees: rot.az / 60000 },
+      checkpointRecovery: false,
+    }
+  },
+  'pptx.model3d.set_rotation': async (args, services) => {
+    if (!services.setModel3dRotation)
+      return {
+        ok: false,
+        error: 'execution_failed',
+        message: 'The PPTX 3D model service is unavailable.',
+      }
+    const changed = await services.setModel3dRotation({
+      slideIndex: args.slideIndex as number,
+      objectId: args.objectId as string,
+      rot: {
+        ax: Math.round((args.xDegrees as number) * 60000),
+        ay: Math.round((args.yDegrees as number) * 60000),
+        az: Math.round((args.zDegrees as number) * 60000),
+      },
+    })
+    if (changed === null)
+      return {
+        ok: false,
+        error: 'invalid_arguments',
+        message: 'The selected PPTX object has no editable embedded 3D model.',
+      }
+    return {
+      ok: true,
+      output: { changed },
+      ...(changed ? { refreshDocument: true as const } : { checkpointRecovery: false as const }),
+    }
+  },
   'pptx.notes.set': async (arguments_, services) => {
     if (!services.setNotes)
       return { ok: false, error: 'execution_failed', message: 'PPTX notes service is unavailable.' }
@@ -1277,58 +1517,57 @@ const handlers = {
     return { ok: true, output: { updated: true } }
   },
   'pptx.object.add': async (arguments_, services) => {
-    if (arguments_.text !== undefined && arguments_.paragraphs !== undefined) {
-      return {
-        ok: false,
-        error: 'invalid_arguments',
-        message: 'Provide either text or paragraphs when adding a PPTX object, not both.',
-      }
-    }
-    const kind = arguments_.kind as string
-    const lineKinds = new Set(['line', 'lineArrow', 'lineArrowDouble', 'lineBent', 'lineCurved'])
-    if (
-      !lineKinds.has(kind) &&
-      ((arguments_.widthEmu as number) === 0 || (arguments_.heightEmu as number) === 0)
-    ) {
-      return {
-        ok: false,
-        error: 'invalid_arguments',
-        message: 'Non-line PPTX objects require non-zero width and height.',
-      }
-    }
-    const paragraphs = arguments_.paragraphs as unknown as EditParagraph[] | undefined
-    if (paragraphs) {
-      const paragraphError = validatePptxParagraphs(paragraphs)
-      if (paragraphError) {
-        return { ok: false, error: 'invalid_arguments', message: paragraphError }
-      }
-    }
-    if (!services.addObject) {
+    const error = validateArtwork(arguments_)
+    if (error) return error
+    if (!services.addObject)
       return {
         ok: false,
         error: 'execution_failed',
         message: 'PPTX element-insertion service is unavailable.',
       }
-    }
-    const optionalKeys = ['text', 'paragraphs', 'fillColor', 'stroke'] as const
-    const input = {
-      slideIndex: arguments_.slideIndex as number,
-      kind,
-      xEmu: arguments_.xEmu as number,
-      yEmu: arguments_.yEmu as number,
-      widthEmu: arguments_.widthEmu as number,
-      heightEmu: arguments_.heightEmu as number,
-      ...Object.fromEntries(
-        optionalKeys
-          .filter((key) => arguments_[key] !== undefined)
-          .map((key) => [key, arguments_[key]]),
-      ),
-    }
+    const input = arguments_ as unknown as NativeArtwork & { slideIndex: number }
     const objectId = await services.addObject(input)
+    return { ok: true, output: { added: true, slideIndex: input.slideIndex, objectId } }
+  },
+  'pptx.master.object.add': async (arguments_, services) => {
+    const error = validateArtwork(arguments_)
+    if (error) return error
+    if (!services.addMasterObject)
+      return {
+        ok: false,
+        error: 'execution_failed',
+        message: 'Master artwork insertion is unavailable.',
+      }
+    const input = arguments_ as unknown as MasterArtwork
+    const objectId = await services.addMasterObject(input)
+    if (!objectId)
+      return {
+        ok: false,
+        error: 'invalid_arguments',
+        message: 'The presentation has no such master or layout part.',
+      }
     return {
       ok: true,
-      output: { added: true, slideIndex: input.slideIndex, objectId },
+      output: { added: true, partPath: input.partPath, objectId },
+      refreshDocument: true,
     }
+  },
+  'pptx.object.copy_as_image': async (args, services) => {
+    const input = args as { slideIndex: number; objectIds: string[] }
+    if (new Set(input.objectIds).size !== input.objectIds.length)
+      return {
+        ok: false,
+        error: 'invalid_arguments',
+        message: 'Provide each selected object ID once.',
+      }
+    if (!services.copyObjectsAsImage)
+      return {
+        ok: false,
+        error: 'execution_failed',
+        message: 'Open the mounted presentation to copy its objects.',
+      }
+    const output = await services.copyObjectsAsImage(input)
+    return { ok: true, output, checkpointRecovery: false }
   },
   'pptx.object.copy_to': async (arguments_, services) => {
     const input = arguments_ as Parameters<NonNullable<PptxOperationServices['copyObjectsTo']>>[0]
@@ -2149,6 +2388,22 @@ const handlers = {
       return { ok: false, error: 'invalid_arguments', message: 'No requested PPTX slide exists.' }
     return { ok: true, output: { changed } }
   },
+  'pptx.smartart.inspect': async (args, services) => {
+    const info = await services.getNativeSmartArt?.(Number(args.slideIndex),String(args.objectId))
+    if (!info) return { ok:false,error:'execution_failed',message:'Select an imported native SmartArt frame.' }
+    const nodes = diagramOutline(info.items), offset = Number(args.offset ?? 0)
+    return { ok:true,output:{total:nodes.length,textOnly:info.textOnly,nodes:nodes.slice(offset,offset+Number(args.limit ?? 100)),
+      ...(info.layout ? {layout:info.layout}:{}), ...(info.colors ? {colors:info.colors}:{})} }
+  },
+  'pptx.smartart.edit': async (args, services) => {
+    const { slideIndex,objectId,...edit } = args
+    if (edit.action === 'setLayout' ? !edit.layout : edit.action === 'setColors' ? !edit.colors :
+      !Array.isArray(edit.path) || !edit.path.length || (edit.action === 'setText' && typeof edit.text !== 'string'))
+      return {ok:false,error:'invalid_arguments',message:'Provide the node path, layout or colour required by the selected action.'}
+    const updated = await services.editNativeSmartArt?.(Number(slideIndex),String(objectId),edit as NativeDiagramEdit)
+    if (!updated) return {ok:false,error:'execution_failed',message:'This change is unavailable for the selected SmartArt node or layout.'}
+    return {ok:true,output:{objectId:updated.objectId,path:updated.path}}
+  },
   'pptx.smartart.add': async (arguments_, services) => {
     if (!services.addSmartArt)
       return {
@@ -2297,7 +2552,12 @@ const handlers = {
     const input = arguments_ as Parameters<NonNullable<PptxOperationServices['setTableStyle']>>[0]
     const patchKeys = [
       'styleName',
+      'styleId',
       'firstRow',
+      'lastRow',
+      'firstColumn',
+      'lastColumn',
+      'bandedColumns',
       'bandedRows',
       'shadingColor',
       'borderColor',

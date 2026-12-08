@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for browser-owned master artwork.
 /**
  * Slide master editing view (modeled on PowerPoint View → Slide Master).
  * Full-screen overlay: [master, ...layouts] thumbnails on the left, editable canvas for the
@@ -11,6 +12,10 @@ import { SlideThumb } from './SlideThumb'
 import { TextEditOverlay } from './TextEditOverlay'
 import { armColorInput } from './color-input'
 import { ContextMenu, type CtxItem } from './components/ContextMenu'
+import { ShapeGalleryContent } from './components/ShapeGalleryPopover'
+import { IconShapes, IconTextBox } from './components/icons'
+import { EMU_PER_PX_96 } from '@genoffice/pptx-render'
+import { isLineDrawKind, type DrawRect } from './draw-shape'
 import type { EditParagraph, MasterPartItem } from '../shared/ipc'
 import { t } from './i18n/locale'
 
@@ -31,8 +36,12 @@ export function MasterView({ initialItems, onClose }: Props) {
     null,
   )
   const [images, setImages] = useState<Map<string, HTMLImageElement>>(new Map())
+  const [drawKind, setDrawKind] = useState<string | null>(null)
+  const [shapesOpen, setShapesOpen] = useState(false)
   const colorInputRef = useRef<HTMLInputElement>(null)
   const colorTargetRef = useRef<{ kind: 'fill' | 'stroke'; sourceId: string } | null>(null)
+  const drawKindRef = useRef<string | null>(null)
+  const toolsRef = useRef<HTMLDivElement>(null)
 
   const slide = items[sel]?.slide
 
@@ -43,6 +52,19 @@ export function MasterView({ initialItems, onClose }: Props) {
     },
     [sel],
   )
+
+  // Keep the open master view in sync after a command or a native Undo/Redo.
+  const activePart = items[sel]?.partPath
+  useEffect(() => {
+    if (!activePart) return
+    let active = true
+    const unsubscribe = window.slidesApi.onHistoryChanged(() => {
+      void window.slidesApi.masterOpen(activePart).then(rendered => {
+        if (active) applyCurrent(rendered)
+      })
+    })
+    return () => { active = false; unsubscribe() }
+  }, [activePart, applyCurrent])
 
   // Lazy image loading (picture elements + picture fills + background images; including the decoration layer)
   useEffect(() => {
@@ -152,6 +174,47 @@ export function MasterView({ initialItems, onClose }: Props) {
     [applyCurrent],
   )
 
+  const setDraw = useCallback((kind: string | null) => {
+    drawKindRef.current = kind
+    setDrawKind(kind)
+  }, [])
+
+  // Draw-mode commit: text box / shape / line onto the current part. A text box
+  // opens straight into typing like the slide path; shapes take the install's
+  // default shape style, lines a plain black stroke.
+  const commitDraw = useCallback(
+    async (rect: DrawRect) => {
+      const kind = drawKindRef.current
+      setDraw(null)
+      if (!kind || !slide) return
+      const partPath = items[sel]!.partPath
+      const toEmu = (px: number) => Math.round(px * EMU_PER_PX_96 / slide.scale)
+      const r = await window.slidesApi.masterAddElement({
+        partPath, kind,
+        xEmu: toEmu(rect.x), yEmu: toEmu(rect.y),
+        widthEmu: toEmu(rect.w), heightEmu: toEmu(rect.h),
+        ...(isLineDrawKind(kind)
+          ? { stroke: { color: '#000000', widthEmu: 12700 }, flipH: rect.flipH, flipV: rect.flipV }
+          : kind === 'textbox' ? {} : { fillColor: '#C43E1C' }),
+      })
+      if (!r) return
+      applyCurrent(r.slide)
+      setSelectedIds([r.objectId])
+      if (kind === 'textbox') setEditing({ sourceId: r.objectId })
+    },
+    [applyCurrent, setDraw, slide, sel, items],
+  )
+
+  // Close the shapes dropdown on any click outside the toolbar
+  useEffect(() => {
+    if (!shapesOpen) return
+    const onDown = (ev: MouseEvent) => {
+      if (toolsRef.current && !toolsRef.current.contains(ev.target as Node)) setShapesOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [shapesOpen])
+
   // Delete/Backspace deletes selected elements (not intercepted while editing)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -216,6 +279,37 @@ export function MasterView({ initialItems, onClose }: Props) {
     <div className="master-view">
       <div className="master-bar">
         <span className="master-bar-title">{t('appMasterTitle')}</span>
+        <div className="master-tools" ref={toolsRef}>
+          <button
+            className={`master-tool ${drawKind === 'textbox' ? 'active' : ''}`}
+            data-tip={t('ribbonInsertTextBoxTip')}
+            aria-label={t('ribbonInsertTextBoxTip')}
+            onClick={() => setDraw(drawKind === 'textbox' ? null : 'textbox')}
+          >
+            <IconTextBox size={16} />
+          </button>
+          <div className="master-tool-anchor">
+            <button
+              className={`master-tool ${drawKind && drawKind !== 'textbox' ? 'active' : ''}`}
+              data-tip={t('ribbonShapes')}
+              aria-label={t('ribbonShapes')}
+              onClick={() => setShapesOpen((v) => !v)}
+            >
+              <IconShapes size={16} />
+            </button>
+            {shapesOpen && (
+              <div className="master-tool-drop">
+                <ShapeGalleryContent
+                  includeLines
+                  onPick={(prst) => {
+                    setShapesOpen(false)
+                    setDraw(prst)
+                  }}
+                />
+              </div>
+            )}
+          </div>
+        </div>
         <button className="master-close-btn" onClick={onClose}>
           {t('appMasterClose')}
         </button>
@@ -271,6 +365,9 @@ export function MasterView({ initialItems, onClose }: Props) {
               onMarqueeSelect={setSelectedIds}
               images={images}
               editingText={editing ? { sourceId: editing.sourceId } : null}
+              drawMode={drawKind ? { kind: drawKind } : null}
+              onDrawCommit={(rect) => void commitDraw(rect)}
+              onDrawCancel={() => setDraw(null)}
             />
             {editing && editNode && (
               <TextEditOverlay

@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for native slide narration.
 import type { zh } from './zh'
 
 export const he = {
@@ -272,6 +273,11 @@ export const he = {
 
   paneShowEndedClick: 'סוף הצגת השקופיות. לחץ כדי לצאת.',
   paneShowEnded: 'סוף הצגת השקופיות.',
+  paneShowRecording: 'מקליט',
+  paneShowRecordPaused: 'מושהה',
+  paneShowRecordPause: 'השהה',
+  paneShowRecordResume: 'המשך',
+  paneShowRecordFailed: 'אין מיקרופון זמין: שום דבר אינו מוקלט',
   paneShowRehearseTip: 'חזרה על תזמונים: זמן בשקופית זו / זמן כולל',
   paneShowRehearseTotal: 'סה״כ {time}',
   paneFormatDelete: 'מחק רכיב',

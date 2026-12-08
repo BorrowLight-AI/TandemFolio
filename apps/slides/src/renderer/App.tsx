@@ -1,4 +1,5 @@
 // Modified by TandemFolio contributors: selectively port community upstream fixes (2026-09-05).
+import type { PrintDialogOptions, PrintLayout, PrintOrder } from '../shared/print-html'
 import { tableCellOverlayBox } from './table-hit'
 import React, {
   useCallback,
@@ -17,7 +18,6 @@ import {
 } from '@tandemfolio/host-bridge'
 import type {
   GroupRenderNode,
-  RenderFill,
   RenderNode,
   RenderSlide,
   ShapeRenderNode,
@@ -30,6 +30,8 @@ import type {
   AnimTrigger,
   AnimationItem,
   EditChartOp,
+  InsertEquationOp,
+  SlideEquation,
   EditParagraph,
   EditTableStyleOp,
   GetLayoutsResult,
@@ -47,9 +49,9 @@ import { ZOOM_PREVIEW_EVENT } from './zoom-preview'
 import type { DrawRect } from './draw-shape'
 import { SlideThumb } from './SlideThumb'
 import { MasterView } from './MasterView'
-import { TextEditOverlay, firstFontFamily, liveAlign, liveBulletChar } from './TextEditOverlay'
+import { TextEditOverlay, equationCaret, firstFontFamily, liveAlign, liveBulletChar } from './TextEditOverlay'
 import { CropOverlay } from './CropOverlay'
-import { createImageLoader } from './image-loader'
+import { collectSlideImageUrls, createImageLoader } from './image-loader'
 import { InkOverlay } from './InkOverlay'
 import { inkNodesOf, type InkPenSettings, type InkStroke, type InkTool } from './ink'
 import type { SlideThemePreset } from './themes'
@@ -58,6 +60,7 @@ import { contextElementTypeForNode, type ContextElementType } from './components
 import { SlideShowView } from './components/SlideShowView'
 import { PresenterView } from './components/PresenterView'
 import { CustomShowDialog } from './components/CustomShowDialog'
+import { SlideSizeDialog } from './components/SlideSizeDialog'
 import { FindReplaceDialog } from './components/FindReplaceDialog'
 import { formatClock, type CustomShow } from './slideshow-utils'
 import { ContextMenu } from './components/ContextMenu'
@@ -74,11 +77,14 @@ import type { ChartPresetDef, IconDef, SmartArtDef } from './insert-presets'
 import { ToastHost } from './components/toast'
 import { showToast } from './components/toast-bus'
 import { t, useI18n } from './i18n/locale'
+import { NativeSmartArtPanel } from './components/NativeSmartArtPanel'
 import { ChartDataDialog } from './components/ChartDataDialog'
 import type { BrushFormat } from './format-brush'
 import { isTextUndoTarget } from './undo-routing'
 import type {
+  ChartDataDialogInit,
   ActionCtx,
+  PendingRecording,
   CropTargetState,
   CtxMenuState,
   CutoutTargetState,
@@ -95,6 +101,10 @@ import * as fileActions from './file-actions'
 import * as clipboardActions from './clipboard-actions'
 import * as insertActions from './insert-actions'
 import * as animationActions from './animation-actions'
+import { canvasMotionPathOf } from './motion-path-edit'
+import { Model3dTurnHandle } from './model3d/Model3dTurnHandle'
+import { renderingSize, type ModelView } from './model3d/scene'
+import type { Model3dRotation } from '@genoffice/pptx-engine/model3d'
 import * as showActions from './show-actions'
 import * as slideActions from './slide-actions'
 import * as pictureEditActions from './picture-edit-actions'
@@ -339,6 +349,8 @@ export function App() {
   // ── Animations tab: current page's animation list + pane/preview ─────────────
   const [animations, setAnimations] = useState<AnimationItem[]>([])
   const [showAnimPane, setShowAnimPane] = useState(false)
+  const [animTabOpen, setAnimTabOpen] = useState(false)
+  const [editPathKey, setEditPathKey] = useState<string | null>(null)
   /** Animation pane selection (the timing controls bind to it first); -1 = none */
   const [selAnim, setSelAnim] = useState(-1)
   /** Canvas animation preview (plays when nonce>0; re-entering +1) */
@@ -371,9 +383,11 @@ export function App() {
   const [customShows, setCustomShows] = useState<CustomShow[]>([])
   const [customShowDlgOpen, setCustomShowDlgOpen] = useState(false)
   const [findOpen, setFindOpen] = useState(false)
+  const [slideSizeDialog, setSlideSizeDialog] = useState<{ cx: number; cy: number } | null>(null)
   const [saveAsName, setSaveAsName] = useState<string | null>(null)
   /** Per-page dwell seconds awaiting confirmation after rehearsal (non-null shows the "save?" confirmation dialog) */
   const [pendingRehearse, setPendingRehearse] = useState<number[] | null>(null)
+  const [pendingRecording, setPendingRecording] = useState<PendingRecording | null>(null)
   const [showRuler, setShowRuler] = useState(false)
   const [showGrid, setShowGrid] = useState(false)
   const [showGuides, setShowGuides] = useState(false)
@@ -398,7 +412,9 @@ export function App() {
   // ── Insert tab extensions: dialogs + screen recording ──────────────────────
   const [linkDialog, setLinkDialog] = useState<LinkDialogState | null>(null)
   const [hfDialog, setHfDialog] = useState<HfDialogState | null>(null)
-  const [eqDialogOpen, setEqDialogOpen] = useState(false)
+  const [equationDialog, setEquationDialog] = useState<{
+    index: number; identity: string; target?: InsertEquationOp['target']; items: SlideEquation[]; initial: number
+  } | null>(null)
   const recorderRef = useRef<{ rec: MediaRecorder; stream: MediaStream } | null>(null)
   const [recording, setRecording] = useState(false)
   // ── Layout picking: layout list + slide size (loaded after the file opens) ─────────────────
@@ -556,15 +572,24 @@ export function App() {
   }, [hasDoc, fitZoom, rawFit, viewMode])
 
   const applyOpen = useCallback(
-    (result: { path: string; slides: RenderSlide[]; defaultFont?: string } | null) => {
+    (
+      result: {
+        path: string
+        slides: RenderSlide[]
+        defaultFont?: string
+        dirty?: boolean
+        selection?: { slideIndex: number; objectIds: string[] }
+      } | null,
+    ) => {
       if (!result) return
+      setEquationDialog(open => open && window.slidesApi.getSlideIdentity(open.index) === open.identity ? open : null)
       setSlides(result.slides)
       setDefaultFont(result.defaultFont ?? null)
       setPath(result.path)
-      setCurrent(0)
-      setSelectedIds([])
+      setCurrent(result.selection?.slideIndex ?? 0)
+      setSelectedIds(result.selection?.objectIds ?? [])
       setEditing(null)
-      setDirty(false)
+      setDirty(result.dirty ?? false)
       setInkTool('select')
       needsFitRef.current = true
       setStatus(
@@ -666,17 +691,11 @@ export function App() {
   }, [])
   useEffect(() => {
     if (!autoSave || !path) return
-    let saving = false
-    const tick = () => {
-      if (saving || editing || editingCell || mouseDownRef.current) return
-      void window.slidesApi.isDirty().then((d) => {
-        if (!d || saving) return
-        saving = true
-        void save(true).finally(() => {
-          saving = false
-        })
-      })
-    }
+    const tick = fileActions.createAutoSaveTick(
+      () => Boolean(editing || editingCell || mouseDownRef.current),
+      () => notesDraftRef.current !== null,
+      () => save(true),
+    )
     const id = window.setInterval(tick, 30_000)
     window.addEventListener('blur', tick)
     return () => {
@@ -694,13 +713,23 @@ export function App() {
     setSaveAsName(null)
     void fileActions.saveAs(ctxRef.current, fileName)
   }, [saveAsName])
-  const exportImages = useCallback(() => fileActions.exportImages(ctxRef.current), [])
+  const exportImages = useCallback(
+    (format: 'png' | 'jpg' = 'png') => fileActions.exportImages(ctxRef.current, format),
+    [],
+  )
   const exportPdf = useCallback(() => fileActions.exportPdf(ctxRef.current), [])
 
   const [printDlgOpen, setPrintDlgOpen] = useState(false)
-  const printSlides = useCallback(
-    (layout: 'full' | 'handout2' | 'handout3' | 'handout6' | 'notes') =>
-      fileActions.printSlides(ctxRef.current, layout),
+  const [printOptions, setPrintOptions] = useState<PrintDialogOptions>({
+    layout: 'full',
+    order: 'horizontal',
+  })
+  useEffect(
+    () =>
+      window.slidesApi.onPrintDialog((options) => {
+        setPrintOptions(options)
+        setPrintDlgOpen(true)
+      }),
     [],
   )
 
@@ -717,17 +746,20 @@ export function App() {
   }
 
   /** Apply the full slides set after undo/redo: page count may change (undoing a new page), clamp current */
-  const applyHistoryResult = useCallback((r: RenderSlide[] | null) => {
-    if (!r) return
-    setSlides(r)
-    setCurrent((c) => Math.min(c, r.length - 1))
-    setSelectedIds([])
-    setEditing(null)
-    setPasteFloater(null) // The paste the floater refers to may have just been undone
-    notesDraftRef.current = null // Undo overrides the unsaved draft, avoiding writing an old draft back
-    setAnnotationsNonce((n) => n + 1) // Notes/comments aren't in RenderSlide; re-fetch
-    void window.slidesApi.isDirty().then(setDirty)
-  }, [])
+  const applyHistoryResult = useCallback(
+    (r: Awaited<ReturnType<typeof window.slidesApi.restoreHistory>>) => {
+      if (!r) return
+      setSlides(r.slides)
+      setCurrent(r.index)
+      setSelectedIds(r.objectIds ?? [])
+      setEditing(null)
+      setPasteFloater(null) // The paste the floater refers to may have just been undone
+      notesDraftRef.current = null // Undo overrides the unsaved draft, avoiding writing an old draft back
+      setAnnotationsNonce((n) => n + 1) // Notes/comments aren't in RenderSlide; re-fetch
+      void window.slidesApi.isDirty().then(setDirty)
+    },
+    [],
+  )
 
   const undo = useCallback(async () => {
     // Preserve native undo while typing.
@@ -736,7 +768,7 @@ export function App() {
       document.execCommand('undo')
       return
     }
-    applyHistoryResult(await window.slidesApi.undo())
+    applyHistoryResult(await window.slidesApi.restoreHistory('undo'))
   }, [editing, applyHistoryResult])
 
   const redo = useCallback(async () => {
@@ -744,7 +776,7 @@ export function App() {
       document.execCommand('redo')
       return
     }
-    applyHistoryResult(await window.slidesApi.redo())
+    applyHistoryResult(await window.slidesApi.restoreHistory('redo'))
   }, [editing, applyHistoryResult])
 
   // Global shortcuts (keyboard-actions.ts): the handler reads the latest state via ctxRef, so attach once
@@ -895,7 +927,28 @@ export function App() {
     return off
   }, [applyOpen, newBlank])
 
-  // File renamed externally (shell Home list rename) → sync the title-bar path (content unchanged, dirty untouched)
+  useEffect(
+    () =>
+      window.slidesApi.onSelectionChanged?.((index, ids) => {
+        setCurrent(index)
+        setSelectedIds(ids)
+        setEditing(null)
+        setEditingCell(null)
+        setEnteredGroupId(null)
+      }),
+    [],
+  )
+  useEffect(() => {
+    if (
+      slide &&
+      selectedIds.every((id) =>
+        slide.nodes.some((node) => node.sourceId === id && !node.decoration),
+      )
+    )
+      window.slidesApi.reportSelection?.(current, selectedIds)
+  }, [current, selectedIds, slide])
+
+  // File renamed externally → sync the title-bar path.
   useEffect(() => window.slidesApi.onRenamed((p) => setPath(p)), [])
 
   // Recent files for the start screen
@@ -1079,10 +1132,41 @@ export function App() {
       insertActions.applyHf(ctxRef.current, opts),
     [],
   )
-  const insertEquation = useCallback(
-    (text: string) => insertActions.insertEquation(ctxRef.current, text),
-    [],
-  )
+  const openEquation = async () => {
+    const identity = window.slidesApi.getSlideIdentity(current)
+    if (!identity) return
+    const caret = equationCaret()
+    const objectId = editingCell?.sourceId ?? editing?.sourceId ?? selectedIds[0]
+    const cell = editingCell ? { row: editingCell.row, column: editingCell.col } : undefined
+    const groupId = objectId ? groupIdOf(objectId) : undefined
+    const target =
+      caret && objectId && (editing || editingCell)
+        ? {
+            objectId,
+            paragraph: caret.paragraph,
+            offset: caret.offset,
+            ...(cell ? { cell } : {}),
+            ...(groupId ? { groupId } : {}),
+          }
+        : undefined
+    await fileActions.flushActiveEdit(ctxRef.current)
+    if (ctxRef.current.current !== current) return
+    const all = objectId ? await window.slidesApi.listEquations(current) : []
+    const items = (all ?? []).filter(
+      (item) =>
+        item.objectId === objectId &&
+        item.groupId === groupId &&
+        (!cell || (item.cell?.row === cell.row && item.cell?.column === cell.column)),
+    )
+    const initial = target
+      ? items.findIndex((item) => item.paragraph === target.paragraph && item.run === caret?.run)
+      : items.length
+        ? 0
+        : -1
+    if (window.slidesApi.getSlideIdentity(current) === identity)
+      setEquationDialog({ index: current, identity, target, items, initial })
+  }
+
   const insertMediaFile = useCallback(
     (kind: 'video' | 'audio') => insertActions.insertMediaFile(ctxRef.current, kind),
     [],
@@ -1149,6 +1233,7 @@ export function App() {
   // Clear pane selection and preview on page switch
   useEffect(() => {
     setSelAnim(-1)
+    setEditPathKey(null)
     setAnimPreview(0)
     setHoverAnim(null)
   }, [current, path])
@@ -1186,6 +1271,53 @@ export function App() {
     }
     return -1
   }, [selAnim, animations, selectedIds])
+
+  const timingAnim = animations[timingIdx]
+  const motionKey = timingAnim ? `${current}:${timingIdx}:${timingAnim.sourceId}` : null
+  const motionPath = useMemo(
+    () =>
+      canvasMotionPathOf(
+        timingAnim,
+        timingIdx,
+        animTabOpen || showAnimPane,
+        editPathKey === motionKey ? timingIdx : null,
+      ),
+    [timingAnim, timingIdx, animTabOpen, showAnimPane, editPathKey, motionKey],
+  )
+  const pathEditing = !!motionPath?.editing
+  useEffect(() => {
+    if (!pathEditing) {
+      setEditPathKey(null)
+      return
+    }
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      setEditPathKey(null)
+    }
+    window.addEventListener('keydown', escape, true)
+    return () => window.removeEventListener('keydown', escape, true)
+  }, [pathEditing])
+
+  const reshapeMotionPath = async (next: string): Promise<boolean> => {
+    if (!motionPath) return false
+    const changed = await window.slidesApi.setMotionPath({
+      slideIndex: current,
+      index: timingIdx,
+      objectId: motionPath.sourceId,
+      expectedPath: motionPath.path,
+      motionPath: next,
+    })
+    if (changed) {
+      const items = await window.slidesApi.getAnimations(current)
+      if (ctxRef.current.current === current && ctxRef.current.path === path) {
+        setDirty(true)
+        setAnimations(items)
+      }
+    }
+    return changed !== null
+  }
 
   const patchAnimTiming = useCallback(
     (patch: { trigger?: AnimTrigger; durationMs?: number; delayMs?: number }) =>
@@ -1633,23 +1765,7 @@ export function App() {
   useEffect(() => {
     if (slides.length === 0) return
     const urls = new Set<string>()
-    const addFillUrl = (fill: RenderFill | undefined) => {
-      if (fill && fill.kind === 'image' && fill.dataUrl) urls.add(fill.dataUrl)
-    }
-    const walk = (nodes: readonly RenderNode[]) => {
-      for (const n of nodes) {
-        if (n.type === 'picture' && n.dataUrl) urls.add(n.dataUrl)
-        if ((n.type === 'shape' || n.type === 'text') && n.fill) addFillUrl(n.fill)
-        if (n.type === 'group' && Array.isArray(n.children)) walk(n.children)
-        if (n.type === 'table' && Array.isArray(n.cells)) {
-          for (const c of n.cells) if (c.fill) addFillUrl(c.fill)
-        }
-      }
-    }
-    for (const s of slides) {
-      addFillUrl(s.background)
-      walk(s.nodes)
-    }
+    for (const slide of slides) collectSlideImageUrls(slide.nodes, urls, slide.background)
     if (!imageLoaderRef.current) {
       imageLoaderRef.current = createImageLoader((entries) => {
         setImages((prev) => {
@@ -1946,6 +2062,33 @@ export function App() {
     () => (selectedIds.length === 1 ? (findNodeCtx(selectedIds[0]!)?.node ?? null) : null),
     [selectedIds, findNodeCtx],
   )
+  const selectedModel =
+    selectedNode?.type === 'picture' && selectedNode.model3d ? selectedNode : null
+  const turnModel = async (
+    rot: Model3dRotation,
+    view?: ModelView,
+    expected = selectedModel?.model3d,
+  ) => {
+    if (!selectedModel?.model3d) return
+    const currentView = selectedModel.model3d
+    if (rot.ax === currentView.ax && rot.ay === currentView.ay && rot.az === currentView.az) return
+    try {
+      const size = renderingSize(selectedModel.box.w, selectedModel.box.h)
+      const poster = view ? await view.png(size.width, size.height, rot) : undefined
+      const updated = await window.slidesApi.setModel3dView({
+        slideIndex: current,
+        objectId: selectedModel.sourceId,
+        expected,
+        rot,
+        ...(poster ? { poster } : {}),
+      })
+      if (ctxRef.current.path !== path || ctxRef.current.current !== current) return
+      if (updated) applySlide(current, updated)
+      else setStatus(t('appStatusModel3dNoPreview'))
+    } catch {
+      setStatus(t('appStatusModel3dNoPreview'))
+    }
+  }
 
   const [selectedLink, setSelectedLink] = useState<LinkTargetOp | null>(null)
   useEffect(() => {
@@ -2037,6 +2180,7 @@ export function App() {
               firstRow: false,
               bandRow: false,
             }),
+            styleId: (selectedNode as TableRenderNode).styleId,
             rtl: (selectedNode as TableRenderNode).rtl ?? false,
           }
         : null,
@@ -2084,12 +2228,7 @@ export function App() {
 
   /** Open the chart data edit dialog */
   const [chartDataDialogOpen, setChartDataDialogOpen] = useState(false)
-  const [chartDataDialogInit, setChartDataDialogInit] = useState<{
-    kind: string
-    title: string
-    categories: string[]
-    series: Array<{ name: string; values: number[] }>
-  } | null>(null)
+  const [chartDataDialogInit, setChartDataDialogInit] = useState<ChartDataDialogInit | null>(null)
 
   const openChartDataDialog = useCallback(
     () => styleActions.openChartDataDialog(ctxRef.current),
@@ -2228,6 +2367,8 @@ export function App() {
     setCustomShowDlgOpen,
     pendingRehearse,
     setPendingRehearse,
+    pendingRecording,
+    setPendingRecording,
     sections,
     setSections,
     renamingSec,
@@ -2241,7 +2382,6 @@ export function App() {
     linkDialog,
     setLinkDialog,
     setHfDialog,
-    setEqDialogOpen,
     setChartDataDialogInit,
     setChartDataDialogOpen,
     setFindOpen,
@@ -2300,6 +2440,16 @@ export function App() {
   const inkCount = useMemo(() => (slide ? inkNodesOf(slide).length : 0), [slide])
   const clearInk = useCallback(() => arrangeActions.clearInk(ctxRef.current), [])
 
+  const applySlideSize = (cx: number, cy: number) =>
+    void window.slidesApi.setSlideSize({ cx, cy }).then((all) => {
+      if (all) {
+        setSlides(all)
+        setSelectedIds([])
+        setEditing(null)
+        setDirty(true)
+      }
+    })
+
   const _fileName = slide ? path?.split('/').pop() || t('appUntitledPresentation') : undefined
 
   return (
@@ -2321,6 +2471,7 @@ export function App() {
         onExportPdf={() => void exportPdf()}
         onPrint={() => setPrintDlgOpen(true)}
         onExportImages={() => void exportImages()}
+        onExportImagesJpg={() => void exportImages('jpg')}
         onFormat={onFormat}
         zoom={zoom}
         onZoom={previewZoom}
@@ -2371,26 +2522,9 @@ export function App() {
             .setSlideLayout({ slideIndex: current })
             .then((r) => r && applySlide(current, r))
         }
-        onSlideSize={(cx, cy) =>
-          void window.slidesApi.setSlideSize({ cx, cy }).then((all) => {
-            if (all) {
-              setSlides(all)
-              // Every slide re-materializes with fresh element ids
-              setSelectedIds([])
-              setEditing(null)
-              setDirty(true)
-            }
-          })
-        }
-        slideSizeKey={
-          slide
-            ? Math.abs(slide.widthPx / slide.heightPx - 16 / 9) < 0.02
-              ? '16:9'
-              : Math.abs(slide.widthPx / slide.heightPx - 4 / 3) < 0.02
-                ? '4:3'
-                : null
-            : null
-        }
+        onSlideSize={applySlideSize}
+        getSlideSize={() => window.slidesApi.getSlideSize()}
+        onCustomSlideSize={setSlideSizeDialog}
         onParagraphFormat={onParagraphFormat}
         curBulletChar={curBulletChar}
         curAlign={curAlign}
@@ -2403,12 +2537,16 @@ export function App() {
         transition={transition}
         onTransition={(kind, all) => void applyTransition(kind, all)}
         selectedAnimEffect={selectedAnimEffect}
-        timingAnim={timingIdx >= 0 ? animations[timingIdx]! : null}
+        timingAnim={timingAnim ?? null}
         onApplyAnimation={applyAnimation}
         onAnimHoverPreview={hoverPreviewAnimation}
         onAnimHoverEnd={() => setHoverAnim(null)}
         onAddAnimation={addAnimation}
         onApplyMotionPath={applyMotionPath}
+        onAnimTabOpen={setAnimTabOpen}
+        canEditMotionPath={!!motionPath}
+        animPathEditing={pathEditing}
+        onAnimEditPath={() => setEditPathKey(pathEditing ? null : motionKey)}
         onAnimTiming={patchAnimTiming}
         animPaneOpen={showAnimPane}
         onToggleAnimPane={toggleAnimPane}
@@ -2418,6 +2556,8 @@ export function App() {
         onPresenterView={startPresenterView}
         onCustomShow={() => setCustomShowDlgOpen(true)}
         onRehearse={startRehearseShow}
+        onRecordShow={fromStart => showActions.startRecordShow(ctxRef.current, fromStart)}
+        onClearNarration={all => void showActions.clearNarration(ctxRef.current, all)}
         currentHidden={!!slide?.hidden}
         onToggleHidden={() => void toggleHidden(current)}
         inkTool={inkTool}
@@ -2455,12 +2595,13 @@ export function App() {
         currentSlide={current}
         currentBgColor={slide?.background.kind === 'solid' ? slide.background.color : undefined}
         onOpenHeaderFooter={() => void openHeaderFooter()}
-        onOpenEquation={() => setEqDialogOpen(true)}
+        onOpenEquation={() => void openEquation()}
         onInsertMedia={(kind) => void insertMediaFile(kind)}
         onInsertModel3d={() => void insertModel3dFile()}
         recording={recording}
         onToggleScreenRecord={() => void toggleScreenRecord()}
         contextElementType={contextElementType}
+        onModel3dView={selectedModel ? rot => void turnModel(rot) : undefined}
         contextElementId={selectedNode?.sourceId}
         contextSlideIndex={current}
         contextChartStyle={contextChartStyle}
@@ -2508,6 +2649,11 @@ export function App() {
         onFlip={(axis) => void flipSelected(axis)}
         canDistribute={selectedIds.length >= 3}
       />
+
+      {selectedNode && ((selectedNode.type === 'group' && selectedNode.nativeSmartArt) ||
+        (selectedNode.type === 'placeholder-chip' && selectedNode.kind === 'smartart')) &&
+        <NativeSmartArtPanel key={current + '/' + selectedNode.sourceId} index={current} id={selectedNode.sourceId}
+          width={FIT_WIDTH} slide={slides[current]!} onChange={applySlide} />}
 
       <div className="app-main">
         <div className="app-content">
@@ -2858,6 +3004,8 @@ export function App() {
                             }}
                           >
                             <SlideCanvas
+                              motionPath={motionPath && { ...motionPath, effectKey: motionKey! }}
+                              onMotionPath={reshapeMotionPath}
                               slide={slide}
                               selectedIds={selectedIds}
                               onSelect={handleCanvasSelect}
@@ -2904,6 +3052,15 @@ export function App() {
                                     : null
                               }
                             />
+                            {selectedModel?.model3d && !editing && inkTool === 'select' && (
+                              <Model3dTurnHandle
+                                key={`${path}:${current}:${selectedModel.sourceId}`}
+                                node={{ ...selectedModel, model3d: selectedModel.model3d }}
+                                slideIndex={current}
+                                onTurn={turnModel}
+                                onUnavailable={() => setStatus(t('appStatusModel3dNoPreview'))}
+                              />
+                            )}
                             {showGrid && <div className="grid-overlay" />}
                             {showGuides &&
                               guides.map((g, gi) => (
@@ -3266,12 +3423,14 @@ export function App() {
 
       {slideShow && slides.length > 0 && (
         <SlideShowView
-          slides={slides}
+          slides={slideShow.record?.slides ?? slides}
           images={images}
           startAt={slideShow.startAt}
           customOrder={slideShow.customOrder}
           rehearseMode={slideShow.rehearse}
           onRehearseDone={onRehearseDone}
+          recordMode={!!slideShow.record}
+          onRecordDone={take => showActions.onRecordDone(ctxRef.current, take)}
           onExit={exitSlideShow}
         />
       )}
@@ -3313,10 +3472,15 @@ export function App() {
           onClose={() => setHfDialog(null)}
         />
       )}
-      {eqDialogOpen && (
-        <EquationDialog
-          onInsert={(text) => void insertEquation(text)}
-          onClose={() => setEqDialogOpen(false)}
+      {equationDialog && (
+        <EquationDialog items={equationDialog.items} initial={equationDialog.initial}
+          onInsert={async (latex, existing) => {
+            if (current !== equationDialog.index || window.slidesApi.getSlideIdentity(current) !== equationDialog.identity)
+              throw new Error('The original slide is no longer active.')
+            await insertActions.insertEquation(ctxRef.current, latex, equationDialog.target, existing)
+            setEquationDialog(null)
+          }}
+          onClose={() => setEquationDialog(null)}
         />
       )}
 
@@ -3379,36 +3543,85 @@ export function App() {
 
       {printDlgOpen && (
         <div className="modal-backdrop" onClick={() => setPrintDlgOpen(false)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <h2>{t('appPrintTitle')}</h2>
-            <div className="print-layouts">
-              {(
-                [
-                  ['full', t('appPrintLayoutFull')],
-                  ['handout2', t('appPrintLayoutHandout2')],
-                  ['handout3', t('appPrintLayoutHandout3')],
-                  ['handout6', t('appPrintLayoutHandout6')],
-                  ['notes', t('appPrintLayoutNotes')],
-                ] as const
-              ).map(([k, label]) => (
-                <button
-                  key={k}
-                  onClick={() => {
-                    setPrintDlgOpen(false)
-                    void printSlides(k)
-                  }}
+          <form
+            className="modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="print-title"
+            onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') setPrintDlgOpen(false)
+            }}
+            onSubmit={(event) => {
+              event.preventDefault()
+              setPrintDlgOpen(false)
+              void fileActions.printSlides(ctxRef.current, printOptions)
+            }}
+          >
+            <h2 id="print-title">{t('appPrintTitle')}</h2>
+            <label>
+              {t('appPrintLayoutGroup')}
+              <select
+                autoFocus
+                value={printOptions.layout}
+                onChange={(event) =>
+                  setPrintOptions({ ...printOptions, layout: event.target.value as PrintLayout })
+                }
+              >
+                {(
+                  [
+                    ['full', t('appPrintLayoutFull')],
+                    ['handout2', t('appPrintLayoutHandout2')],
+                    ['handout3', t('appPrintLayoutHandout3')],
+                    ['handout4', t('appPrintLayoutHandout4')],
+                    ['handout6', t('appPrintLayoutHandout6')],
+                    ['handout9', t('appPrintLayoutHandout9')],
+                    ['notes', t('appPrintLayoutNotes')],
+                  ] as const
+                ).map(([key, label]) => (
+                  <option key={key} value={key}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {['handout2', 'handout4', 'handout6', 'handout9'].includes(printOptions.layout) && (
+              <label>
+                {t('appPrintOrderGroup')}
+                <select
+                  value={printOptions.order}
+                  onChange={(event) =>
+                    setPrintOptions({ ...printOptions, order: event.target.value as PrintOrder })
+                  }
                 >
-                  {label}
-                </button>
-              ))}
-            </div>
+                  <option value="horizontal">{t('appPrintOrderHorizontal')}</option>
+                  <option value="vertical">{t('appPrintOrderVertical')}</option>
+                </select>
+              </label>
+            )}
             <div className="modal-actions">
-              <button onClick={() => setPrintDlgOpen(false)}>{t('paneCancel')}</button>
+              <button type="button" onClick={() => setPrintDlgOpen(false)}>
+                {t('paneCancel')}
+              </button>
+              <button type="submit" className="primary">
+                {t('appPrintTitle')}
+              </button>
             </div>
-          </div>
+          </form>
         </div>
       )}
 
+      {slideSizeDialog && (
+        <SlideSizeDialog
+          initial={slideSizeDialog}
+          defaultUnit={rulerUnit}
+          onApply={(cx, cy) => {
+            setSlideSizeDialog(null)
+            applySlideSize(cx, cy)
+          }}
+          onClose={() => setSlideSizeDialog(null)}
+        />
+      )}
       {findOpen && (
         <FindReplaceDialog
           slides={slides}
@@ -3424,6 +3637,18 @@ export function App() {
         />
       )}
 
+      {pendingRecording && (
+        <div className="modal-backdrop">
+          <div className="modal" role="dialog" aria-label={t('appRecordTitle')}>
+            <h2>{t('appRecordTitle')}</h2>
+            <p className="rehearse-summary">{t('appRecordSummary', { duration: formatClock(pendingRecording.endMs) })}</p>
+            <div className="modal-actions">
+              <button onClick={() => setPendingRecording(null)}>{t('appRecordDiscard')}</button>
+              <button className="primary" onClick={() => void showActions.saveRecording(ctxRef.current)}>{t('appRecordSave')}</button>
+            </div>
+          </div>
+        </div>
+      )}
       {pendingRehearse && (
         <div className="modal-backdrop">
           <div className="modal">

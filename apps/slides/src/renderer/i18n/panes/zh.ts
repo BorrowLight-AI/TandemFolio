@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for native slide narration.
 /** panes strings, zh: defines the key set every other locale shard must match. */
 export const zh = {
   paneCancel: '取消',
@@ -271,6 +272,11 @@ export const zh = {
 
   paneShowEndedClick: '放映结束，单击退出。',
   paneShowEnded: '放映结束。',
+  paneShowRecording: '正在录制',
+  paneShowRecordPaused: '已暂停',
+  paneShowRecordPause: '暂停',
+  paneShowRecordResume: '继续',
+  paneShowRecordFailed: '没有可用的麦克风：未录制任何内容',
   paneShowRehearseTip: '排练计时：当前页停留 / 总时长',
   paneShowRehearseTotal: '总时长 {time}',
   paneFormatDelete: '删除元素',

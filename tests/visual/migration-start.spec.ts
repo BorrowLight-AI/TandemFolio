@@ -1,6 +1,8 @@
 // Modified by TandemFolio contributors. See docs/migration/provenance.md.
 import { expect, test, type Page } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
+import { nativeDiagramFixture } from '../../packages/pptx-engine/tests/fixtures/native-diagram'
+import { inspectNativeDiagram, openPptx } from '../../packages/pptx-engine/src/index'
 import { buildTextboxParagraphXml, parseDocx } from '../../packages/docx-engine/src/index'
 import { buildDocx } from '../../packages/docx-engine/tests/helpers/build-docx'
 
@@ -81,6 +83,60 @@ test('migration-start Markdown saves reusable block links and restores the local
   await expect(
     page.frameLocator('#editor-frame').getByRole('combobox', { name: '文档主题' }),
   ).toHaveValue('newsprint')
+})
+
+test('migration-start PowerPoint design panel and MCP edit the same native diagram', async ({
+  page,
+}) => {
+  const { frame, run, save } = await mounted(page, 'pptx')
+  const original = await nativeDiagramFixture()
+  await run(
+    'pptx.document.load_staged',
+    { name: 'Process.pptx', blobId: 'process', size: original.byteLength },
+    original,
+  )
+  const currentId = () =>
+    frame.locator('body').evaluate(
+      async () =>
+        (
+          await (
+            window as unknown as {
+              slidesApi: {
+                getRenderSlides(): Promise<{ nodes: { sourceId: string }[] }[]>
+              }
+            }
+          ).slidesApi.getRenderSlides()
+        )[0]!.nodes.at(-1)!.sourceId,
+    )
+  const id = await currentId()
+  const target = { slideIndex: 0, objectId: id }
+  await run('pptx.selection.set', { slideIndex: 0, objectIds: [id] })
+  await frame
+    .getByRole('button', { name: /SmartArt.*设计|设计.*SmartArt/ })
+    .last()
+    .click()
+  const panel = frame.getByRole('dialog')
+  await panel.locator('textarea').fill('Design')
+  await panel.getByRole('button', { name: '应用', exact: true }).click()
+  await expect
+    .poll(
+      async () =>
+        ((await run('pptx.smartart.inspect', target)).nodes as { text: string }[])[0]?.text,
+    )
+    .toBe('Design')
+  await run('pptx.smartart.edit', { ...target, action: 'addBelow', path: [0], text: 'Review' })
+  await run('pptx.history.undo')
+  target.objectId = await currentId()
+  expect((await run('pptx.smartart.inspect', target)).total).toBe(2)
+  await run('pptx.smartart.edit', { ...target, action: 'setColors', colors: 'colorful' })
+  const deck = await openPptx(await save())
+  const frameId = deck.deck.slides[0]!.elements.find(
+    (e) => e.type === 'passthrough' && e.kind === 'smartart',
+  )!.id
+  expect(inspectNativeDiagram(deck, 0, frameId)).toMatchObject({
+    colors: 'colorful',
+    items: [{ text: 'Design' }, { text: 'Ship' }],
+  })
 })
 
 test('migration-start Word selectively compares the two textbox representations and reviews an indexed change', async ({
