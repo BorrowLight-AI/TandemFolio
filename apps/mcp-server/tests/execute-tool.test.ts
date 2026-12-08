@@ -3090,6 +3090,7 @@ describe('office_execute', () => {
         },
         additionalProperties: false,
       },
+      'docx.revision.list': { type:'object', properties:{offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:200}},required:[],additionalProperties:false },
       'docx.revision.set_tracking': {
         type: 'object',
         required: ['enabled'],
@@ -3103,7 +3104,8 @@ describe('office_execute', () => {
         required: ['decision', 'scope'],
         properties: {
           decision: { type: 'string', enum: ['accept', 'reject'] },
-          scope: { type: 'string', enum: ['current', 'all'] },
+          scope: { type: 'string', enum: ['current', 'all', 'index'] },
+          index: {type:'integer',minimum:0},
         },
         additionalProperties: false,
       },
@@ -3413,6 +3415,7 @@ describe('office_execute', () => {
     expect(operations).not.toHaveProperty('docx.document.compare_staged')
     expect(operations).not.toHaveProperty('docx.image.insert_staged')
     expect(operations).not.toHaveProperty('docx.image.replace_staged')
+    expect(operations).not.toHaveProperty('docx.header_footer.insert_image_staged')
     expect(
       (
         operations['docx.text.set_style'] as {
@@ -3445,6 +3448,7 @@ describe('office_execute', () => {
       'docx.equation.update',
       'docx.field.insert',
       'docx.field.update',
+      'docx.header_footer.insert_image',
       'docx.header_footer.set_page_number',
       'docx.header_footer.set_paragraphs',
       'docx.header_footer.set_text',
@@ -3482,6 +3486,7 @@ describe('office_execute', () => {
       'docx.paragraph.set_heading_level',
       'docx.paragraph.set_style',
       'docx.revision.apply_decision',
+      'docx.revision.list',
       'docx.revision.set_tracking',
       'docx.section.insert_break',
       'docx.section.set_columns',
@@ -6856,7 +6861,10 @@ describe('office_execute', () => {
     const sessionId = (created.structuredContent as { session: { id: string } }).session.id
     await client.callTool({ name: 'office_editor_poll', arguments: { sessionId } })
 
-    const comparing = executeOperation(client, sessionId, 0, 'docx.document.compare', { path })
+    const options = redline
+      ? { granularity: 'char', ignore: ['case', 'whitespace'], compareComments: false, compareTextBoxes: true, compareFields: false, exportRedline: true }
+      : { granularity: 'word', ignore: ['whitespace'] }
+    const comparing = executeOperation(client, sessionId, 0, 'docx.document.compare', { path, ...options })
     let command:
       { commandId: string; operation: string; arguments: Record<string, unknown> } | undefined
     for (let attempt = 0; attempt < 20 && !command; attempt += 1) {
@@ -6869,7 +6877,7 @@ describe('office_execute', () => {
     }
     expect(command).toMatchObject({
       operation: 'docx.document.compare_staged',
-      arguments: { name: 'other.docx', size: bytes.length },
+      arguments: { name: 'other.docx', size: bytes.length, ...options },
     })
     expect(command!.arguments).not.toHaveProperty('path')
     expect(command!.arguments).not.toHaveProperty('data')
@@ -6907,7 +6915,10 @@ describe('office_execute', () => {
     })
   })
 
-  it('stages docx.image.insert paths as an internal image operation without inline bytes', async () => {
+  it.each([
+    { operation: 'docx.image.insert', target: { afterBlockIndex: 2 }, output: { insertedBlockIndex: 3 } },
+    { operation: 'docx.header_footer.insert_image', target: { sectionIndex: 1, kind: 'footer', variant: 'even' }, output: { changed: true } },
+  ])('stages $operation paths into the live session and reads the image in chunks', async ({ operation, target, output }) => {
     const directory = await mkdtemp(join(tmpdir(), 'tandemfolio-docx-image-'))
     temporaryDirectories.push(directory)
     const path = join(directory, 'logo.gif')
@@ -6922,9 +6933,9 @@ describe('office_execute', () => {
     const sessionId = (created.structuredContent as { session: { id: string } }).session.id
     await client.callTool({ name: 'office_editor_poll', arguments: { sessionId } })
 
-    const inserting = executeOperation(client, sessionId, 0, 'docx.image.insert', {
+    const inserting = executeOperation(client, sessionId, 0, operation, {
       path,
-      afterBlockIndex: 2,
+      ...target,
       widthPx: 320,
       heightPx: 180,
       alignment: 'center',
@@ -6945,11 +6956,11 @@ describe('office_execute', () => {
       if (!command) await new Promise((resolve) => setTimeout(resolve, 10))
     }
     expect(command).toMatchObject({
-      operation: 'docx.image.insert_staged',
+      operation: operation + '_staged',
       arguments: {
         name: 'logo.gif',
         size: bytes.length,
-        afterBlockIndex: 2,
+        ...target,
         widthPx: 320,
         heightPx: 180,
         alignment: 'center',
@@ -6957,6 +6968,9 @@ describe('office_execute', () => {
     })
     expect(command!.arguments).not.toHaveProperty('path')
     expect(command!.arguments).not.toHaveProperty('data')
+    const chunk = await client.callTool({ name: 'office_editor_read_file_chunk',
+      arguments: { sessionId, blobId: command!.arguments.blobId, offset: 0, length: bytes.length } })
+    expect(chunk.structuredContent).toMatchObject({ ok: true, data: bytes.toString('base64'), eof: true })
 
     await client.callTool({
       name: 'office_editor_acknowledge',
@@ -6965,7 +6979,7 @@ describe('office_execute', () => {
         commandId: command!.commandId,
         revision: 1,
         dirty: true,
-        output: { insertedBlockIndex: 3 },
+        output,
       },
     })
     await expect(inserting).resolves.toMatchObject({
@@ -6973,7 +6987,7 @@ describe('office_execute', () => {
         ok: true,
         result: {
           revision: 1,
-          operations: [{ id: 'docx.image.insert', result: { insertedBlockIndex: 3 } }],
+          operations: [{ id: operation, result: output }],
         },
       },
     })

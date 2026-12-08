@@ -1,8 +1,10 @@
+// Modified by TandemFolio contributors for live header/footer revision display.
 /**
  * Shared document-state types and header/footer helpers used by App.tsx and
  * the extracted action modules (file-actions, review-actions, …).
  */
-import type { HeaderFooter, HfPartInfo, ParsedDocFull } from '@genoffice/docx-engine'
+import { applyHeaderFooterDecisions, hfContentFromXml, sectionReferenceEdits } from '@genoffice/docx-engine'
+import type { HeaderFooter, HeaderFooterRevision, HfPartInfo, ParsedDocFull, SectionInfo } from '@genoffice/docx-engine'
 
 /** first-page / even-page header & footer variants */
 export type HfVariantKey = 'headerFirst' | 'footerFirst' | 'headerEven' | 'footerEven'
@@ -60,6 +62,45 @@ export function hfFromPart(part: HfPartInfo | null | undefined): HeaderFooter | 
     pageNumber: part.hasPageNumber,
     paras: part.paras.length > 0 ? part.paras : undefined,
   }
+}
+
+export function reviewedHeaderFooterParts(
+  parts: Record<string, HfPartInfo> = {},
+  review: HeaderFooterRevision[] | null,
+  doc?: Pick<ParsedDocFull, 'styles' | 'themeColors'>,
+) {
+  if (!review?.some((r) => r.decision)) return parts
+  const out = { ...parts }
+  for (const [id, part] of Object.entries(parts)) {
+    if (!part.source) continue
+    const decisions = review.filter((r) => r.decision && r.part === part.source!.path)
+    if (!decisions.length) continue
+    const hidden = new Set<string>()
+    const xml = applyHeaderFooterDecisions(part.source.xml, decisions, hidden)
+    out[id] = {
+      ...part,
+      ...hfContentFromXml(xml, doc?.themeColors, doc?.styles, part.source.tableMedia),
+      images: part.images?.filter((image) => !image.revisionId || !hidden.has(image.revisionId)),
+    }
+  }
+  return out
+}
+
+export function reviewedHeaderFooterSections(
+  sections: SectionInfo[], parts: Record<string, HfPartInfo> | undefined, review: HeaderFooterRevision[] | null,
+) {
+  const edits = sectionReferenceEdits(sections, parts, review)
+  if (!edits.length) return sections
+  const result = sections.slice()
+  for (const { sectionIndex, kind, variant, to } of edits) {
+    const key = kind === 'header' ? 'headerRefs' : 'footerRefs'
+    const section = result[sectionIndex]!
+    const refs = { ...section[key] }
+    if (to === null) delete refs[variant]
+    else refs[variant] = to
+    result[sectionIndex] = { ...section, [key]: refs }
+  }
+  return result
 }
 
 /**

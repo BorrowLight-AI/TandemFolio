@@ -21,6 +21,7 @@ import {
   type CustomNumberingLevel,
   type DocProtection,
   type HeaderFooter,
+  type HeaderFooterRevision,
   type HfImage,
   type NoteInfo,
   type SectionInfo,
@@ -30,7 +31,7 @@ import {
   type ThemeColors,
   type ThemeFonts,
 } from '@genoffice/docx-engine'
-import { readSections } from '@genoffice/docx-engine'
+import { parseDocx, readSections, reviewedNotes } from '@genoffice/docx-engine'
 import type { OpenFileResult } from '../shared/lite-api'
 import { asianCharCount, countWords, documentTextForWordCount, nonAsianWordCount } from './word-count'
 import { CommentsPanel } from './components/CommentsPanel'
@@ -125,6 +126,7 @@ import {
   LinkInsertModal,
   applyParagraphStyle,
   clearParagraphFormatting,
+  imageSizeOf,
   insertImageFromDataUrl,
   insertImageViaDialog,
   insertPageBreakAt,
@@ -150,7 +152,7 @@ import {
   setActiveSubEditor,
   subscribeSubEditorState,
 } from './editor/active-editor'
-import type { CompareEntry } from './editor/compare'
+import { exportRedlineCopy, type CompareEntry, type DocumentComparisonOptions } from './editor/compare'
 import {
   applyDocxDocumentDesign,
   type DocxDocumentDesignField,
@@ -206,6 +208,8 @@ import { insertSectionBreakAfterBlock, resolveSectionBreakSource } from './edito
 import {
   applySectionSettingsOverrides,
   collectSectionSettingsOverrides,
+  headerFooterEditAt,
+  sectionHeaderFooterEdits,
   isDocxPageNumberFormat,
   setDocumentDifferentOddEvenPages,
   setHeaderFooterValue,
@@ -221,6 +225,8 @@ import { isDocDirty } from './doc-dirty'
 import {
   EMPTY_HF_VARIANTS,
   hfFromPart,
+  reviewedHeaderFooterParts,
+  reviewedHeaderFooterSections,
   restingHfAreaVariant,
   type DocState,
   type HfVariantKey,
@@ -449,6 +455,8 @@ export function App() {
     () => true,
   )
   const [doc, setDoc] = useState<DocState | null>(null)
+  const [storyReview, setStoryReview] = useState<HeaderFooterRevision[] | null>(null)
+  const shownHfParts = useMemo(() => reviewedHeaderFooterParts(doc?.parsed.hfParts, storyReview, doc?.parsed), [doc, storyReview])
   /** true until the pending-open / new-blank boot checks settle; the start screen stays hidden meanwhile */
   const bootPendingRef = useRef<Promise<[OpenFileResult | null, boolean]> | null>(null)
   const bootHandledRef = useRef(false)
@@ -461,7 +469,8 @@ export function App() {
   const [darkCanvas, setDarkCanvas] = useState(false)
   const [section, setSection] = useState<SectionSettings | null>(null)
   /** All sections (readSections): pagination/preview use per-section geometry; layout edits apply to the cursor's section */
-  const [sections, setSections] = useState<SectionInfo[]>([])
+  const [sourceSections, setSections] = useState<SectionInfo[]>([])
+  const sections = useMemo(() => reviewedHeaderFooterSections(sourceSections, doc?.parsed.hfParts, storyReview), [sourceSections, doc, storyReview])
   const [sectionDirty, setSectionDirty] = useState(false)
   /** Index of the cursor's section (maintained by selectionUpdate) */
   const [activeSection, setActiveSection] = useState(0)
@@ -509,6 +518,11 @@ export function App() {
   const hfSectionClamped = 0
   const multiHf = sections.length > 1
   const effRefsAll = useMemo(() => effectiveHfRefs(sections), [sections])
+  const refsBeforeReview = useMemo(() => sections === sourceSections ? undefined : effectiveHfRefs(sourceSections), [sections, sourceSections])
+  const sectionIndices = useMemo(
+    () => new Map(sections.map((s, i) => [s.lastBlockIndex, i])),
+    [sections],
+  )
   const effHfView: HfView =
     (hfView === 'first' && !titlePg) || (hfView === 'even' && !evenOddHf) ? 'default' : hfView
   /** Effective indexed part: Undo journal override first, then the parsed section reference. */
@@ -517,20 +531,18 @@ export function App() {
       sectionIndex: number,
       kind: 'header' | 'footer',
       variant: HeaderFooterVariant,
+      refs = effRefsAll[sectionIndex],
     ): HeaderFooter | null => {
-      const edited = headerFooterOverrides.find(
-        (entry) =>
-          entry.sectionIndex === sectionIndex && entry.kind === kind && entry.variant === variant,
-      )
-      if (edited) return edited.value
-      const rId = effRefsAll[sectionIndex]?.[kind]?.[variant]
-      if (rId) return hfFromPart(doc?.parsed.hfParts?.[rId])
-      if (sectionIndex !== sections.length - 1) return null
+      const edited = headerFooterEditAt(headerFooterOverrides, sections, sectionIndex, kind, variant)
+      if (edited) return edited
+      const rId = refs?.[kind]?.[variant]
+      if (rId) return hfFromPart(shownHfParts[rId])
+      if (sectionIndex !== sections.length - 1 || refsBeforeReview?.[sectionIndex]?.[kind][variant]) return null
       if (variant === 'default') return kind === 'header' ? header : footer
       const key: HfVariantKey = `${kind}${variant === 'first' ? 'First' : 'Even'}`
       return hfVariants[key]
     },
-    [headerFooterOverrides, effRefsAll, doc, sections.length, header, footer, hfVariants],
+    [headerFooterOverrides, effRefsAll, shownHfParts, sections, refsBeforeReview, header, footer, hfVariants],
   )
   /** Variant an on-canvas area shows/edits: explicit chip choice wins; at rest the header area is page 1 and the footer area the last page */
   const areaView = (kind: 'header' | 'footer'): HfView =>
@@ -546,40 +558,58 @@ export function App() {
   const footerAreaView = areaView('footer')
   const shownHeader = headerFooterValueAt(hfSectionClamped, 'header', headerAreaView)
   const shownFooter = headerFooterValueAt(hfSectionClamped, 'footer', footerAreaView)
-  /** images of the part in the current view (logos etc., display-only; the save path keeps their bytes untouched) */
-  const hfImagesOf = (kind: 'header' | 'footer') => {
-    const parsed = doc?.parsed
-    if (!parsed) return undefined
-    const view = kind === 'header' ? headerAreaView : footerAreaView
-    if (view === 'first') {
-      return (kind === 'header' ? parsed.headerFirst : parsed.footerFirst)?.images
+  const storyImagesAt = useCallback((sectionIndex: number, kind: 'header' | 'footer', variant: HfView, refs = effRefsAll[sectionIndex]) => {
+    const id = refs?.[kind]?.[variant]
+    let images = id ? shownHfParts[id]?.images : undefined
+    if (!id && sectionIndex === sections.length - 1 && !refsBeforeReview?.[sectionIndex]?.[kind][variant]) {
+      const parsed = doc?.parsed
+      images = variant === 'default' ? (kind === 'header' ? parsed?.headerImages : parsed?.footerImages) ?? undefined
+        : parsed?.[`${kind}${variant === 'first' ? 'First' : 'Even'}`]?.images
     }
-    if (view === 'even') {
-      return (kind === 'header' ? parsed.headerEven : parsed.footerEven)?.images
-    }
-    if (multiHf) {
-      const rId = effRefsAll[hfSectionClamped]?.[kind]?.default
-      const fromPart = rId ? parsed.hfParts?.[rId]?.images : undefined
-      if (fromPart?.length) return fromPart
-    }
-    return (kind === 'header' ? parsed.headerImages : parsed.footerImages) ?? undefined
-  }
+    const added = headerFooterEditAt(headerFooterOverrides, sections, sectionIndex, kind, variant)?.picturesToInsert
+    if (!added?.length) return images
+    return [...added.map(({ mime, base64, widthPx, heightPx, align }, index) =>
+      ({ dataUrl: `data:${mime};base64,${base64}`, widthPx, heightPx, align, paragraphOffset: -1 - index })), ...(images ?? [])]
+  }, [doc, sections, headerFooterOverrides, effRefsAll, shownHfParts, refsBeforeReview])
+  const hfImagesOf = (kind: 'header' | 'footer') =>
+    storyImagesAt(hfSectionClamped, kind, kind === 'header' ? headerAreaView : footerAreaView)
 
   const commitHfVariant = (
     kind: 'header' | 'footer',
     variant: HeaderFooterVariant,
     next: HeaderFooter,
+    sectionIndex = hfSectionClamped,
   ) => {
     if (!editor || sections.length === 0) return
     setHeaderFooterValue(
       editor,
-      { sectionIndex: hfSectionClamped, kind, variant, value: next },
+      { sectionIndex, kind, variant, value: next },
       sections,
-      headerFooterValueAt(hfSectionClamped, kind, variant),
+      headerFooterValueAt(sectionIndex, kind, variant),
     )
   }
   const commitHf = (kind: 'header' | 'footer', next: HeaderFooter) =>
     commitHfVariant(kind, kind === 'header' ? headerAreaView : footerAreaView, next)
+  const insertHfPicture = async (sectionIndex: number, kind: 'header' | 'footer', variant: HeaderFooterVariant) => {
+    if (!editor || !editor.isEditable || !doc) return
+    try {
+      const picked = await window.desktop.pickImage()
+      if (!picked) return
+      const size = await imageSizeOf(`data:${picked.mime};base64,${picked.base64}`)
+      if (fileCtxRef.current.doc?.parsed !== doc.parsed || editor.isDestroyed || !editor.isEditable) return
+      const settings = sections[sectionIndex]?.settings
+      if (!settings) return
+      const width = twipsToPx(settings.pageWidth - settings.marginLeft - settings.marginRight)
+      const scale = Math.min(1, Math.max(1, Math.min(4096, width)) / size.width, 4096 / size.height)
+      const picture = { mime: picked.mime, base64: picked.base64, widthPx: Math.max(1, Math.round(size.width * scale)),
+        heightPx: Math.max(1, Math.round(size.height * scale)), align: 'left' as const }
+      const value = headerFooterValueAt(sectionIndex, kind, variant) ?? { text: '' }
+      const result = setHeaderFooterValue(editor, { sectionIndex, kind, variant, value, picture }, sections)
+      if (!result.ok) setStatus(result.message)
+    } catch {
+      setStatus(t('ribbonImageLoadFail'))
+    }
+  }
   /** "Different first page" toggle, shared by the ribbon checkbox and the on-page chip */
   const toggleTitlePg = (on: boolean) => {
     if (!editor || sections.length === 0) return
@@ -598,18 +628,6 @@ export function App() {
     setHfView(on ? 'first' : 'default')
     setStatus(on ? t('appTitlePgOn') : t('appTitlePgOff'))
   }
-  /** Unsaved section header/footer overrides for the pagination preview (default variant): local edits > document parts */
-  const sectionHfOverride = useCallback(
-    (si: number, kind: 'header' | 'footer'): HeaderFooter | null => {
-      return (
-        headerFooterOverrides.find(
-          (entry) =>
-            entry.sectionIndex === si && entry.kind === kind && entry.variant === 'default',
-        )?.value ?? null
-      )
-    },
-    [headerFooterOverrides],
-  )
   const [showMarks, setShowMarks] = useState(false)
   const [showRuler, setShowRuler] = useState(false)
   const [showNav, setShowNav] = useState(false)
@@ -645,10 +663,12 @@ export function App() {
     color: 'FFFF00',
     width: 10,
   })
-  const [footnotes, setFootnotes] = useState<NoteInfo[]>([])
+  const [sourceFootnotes, setFootnotes] = useState<NoteInfo[]>([])
+  const footnotes = useMemo(() => reviewedNotes(sourceFootnotes, 'footnote', storyReview), [sourceFootnotes, storyReview])
   /** Footnote ids already shown in canvas page gaps (the end-of-document list skips them to avoid duplication) */
   const [gapNoteIds, setGapNoteIds] = useState<Set<string>>(new Set())
-  const [endnotes, setEndnotes] = useState<NoteInfo[]>([])
+  const [sourceEndnotes, setEndnotes] = useState<NoteInfo[]>([])
+  const endnotes = useMemo(() => reviewedNotes(sourceEndnotes, 'endnote', storyReview), [sourceEndnotes, storyReview])
   const [endnotesAreaTop, setEndnotesAreaTop] = useState<number | null>(null)
   const [notesDirty, setNotesDirty] = useState(false)
   const managedNotesRef = useRef<Map<ManagedDocxNoteKey, ManagedDocxNoteState>>(new Map())
@@ -749,7 +769,9 @@ export function App() {
         ) {
           try {
             const dom = new window.DOMParser().parseFromString(cleanPastedHtml(html), 'text/html')
-            const parsed = PmDOMParser.fromSchema(view.state.schema).parse(dom.body)
+            const parser =
+              view.someProp('clipboardParser') ?? PmDOMParser.fromSchema(view.state.schema)
+            const parsed = parser.parse(dom.body)
             if (parsed.content.childCount > 0) {
               view.dispatch(
                 view.state.tr.replaceWith($from.before(1), $from.after(1), parsed.content),
@@ -821,6 +843,7 @@ export function App() {
     // typing in the main document takes ribbon routing back from any textbox
     onFocus: () => setActiveSubEditor(null),
     onUpdate: ({ editor: updatedEditor }) => {
+      setStoryReview(updatedEditor.state.doc.attrs.headerFooterReview)
       dirtyRef.current = true
       if (managedNotesRef.current.size > 0) {
         const current = noteStateRef.current
@@ -1094,14 +1117,7 @@ export function App() {
       const nextSignature = JSON.stringify(overrides)
       if (nextSignature === signature) return
       signature = nextSignature
-      setHeaderFooterOverrides(
-        overrides.flatMap((override) =>
-          (override.headerFooterEdits ?? []).map((edit) => ({
-            sectionIndex: override.sectionIndex,
-            ...edit,
-          })),
-        ),
-      )
+      setHeaderFooterOverrides(sectionHeaderFooterEdits(overrides))
       const parsed = fileCtxRef.current.doc?.parsed
       if (!parsed) return
       const effective = applySectionSettingsOverrides(readSections(parsed), overrides)
@@ -1535,7 +1551,30 @@ export function App() {
   const clearInks = useCallback(() => clearInksImpl(reviewCtxRef.current), [])
   const toggleProtection = useCallback(() => toggleProtectionImpl(reviewCtxRef.current), [])
   const submitProtectModal = useCallback(() => submitProtectModalImpl(reviewCtxRef.current), [])
-  const compareWithFile = useCallback(() => compareWithFileImpl(reviewCtxRef.current), [])
+  const readComparisonOriginal = useCallback(async () => {
+    window.dispatchEvent(new Event('docs-commit-tables'))
+    const ctx = fileCtxRef.current
+    const bytes = await buildDocBytes(ctx)
+    if (!ctx.doc || !bytes) throw new Error('DOCX comparison requires a mounted document.')
+    return { bytes, name: ctx.doc.fileName }
+  }, [])
+  const readComparisonDocument = useCallback(async () => {
+    const { bytes } = await readComparisonOriginal()
+    return parseDocx(bytes)
+  }, [readComparisonOriginal])
+  const exportRedline = useCallback(async (other: ArrayBuffer, options?: DocumentComparisonOptions) => {
+    const original = await readComparisonOriginal()
+    return exportRedlineCopy(original.bytes, other, original.name, options)
+  }, [readComparisonOriginal])
+  const compareWithFile = useCallback(async (redline = false, options?: DocumentComparisonOptions) => {
+    if (!redline) return compareWithFileImpl(reviewCtxRef.current, readComparisonDocument, options)
+    try {
+      const other = await window.desktop.pickComparisonDocx()
+      if (other) setStatus((await exportRedline(other.data, options)).redlinePath)
+    } catch (error) {
+      setStatus(t('appCompareFailed', { error: String(error) }))
+    }
+  }, [exportRedline, readComparisonDocument])
 
   const revisionCount = editor && doc ? revisionCountOfDoc(editor.state.doc) : 0
 
@@ -1663,15 +1702,15 @@ export function App() {
       headerPx: estimateHfHeight(
         headerFooterValueAt(0, 'header', 'default'),
         contentW,
-        doc?.parsed.headerImages,
+        storyImagesAt(0, 'header', 'default'),
       ),
       footerPx: estimateHfHeight(
         headerFooterValueAt(0, 'footer', 'default'),
         contentW,
-        doc?.parsed.footerImages,
+        storyImagesAt(0, 'footer', 'default'),
       ),
     }
-  }, [section, headerFooterValueAt, doc])
+  }, [section, headerFooterValueAt, storyImagesAt])
   const effTopSingle = section ? effectiveTopPx(section, singleHfPx.headerPx) : 0
   const effBottomSingle = section ? effectiveBottomPx(section, singleHfPx.footerPx) : 0
 
@@ -1683,25 +1722,16 @@ export function App() {
         const set = s.settings
         const contentW = twipsToPx(set.pageWidth - set.marginLeft - set.marginRight)
         const pick = (kind: 'header' | 'footer'): HeaderFooter | null =>
-          headerFooterValueAt(i, kind, 'default')
-        const imagesOf = (kind: 'header' | 'footer') => {
-          const rId = refs[i]?.[kind]?.default
-          const fromPart = rId ? doc?.parsed.hfParts?.[rId]?.images : undefined
-          if (fromPart?.length) return fromPart
-          if (i === secs.length - 1) {
-            return (
-              (kind === 'header' ? doc?.parsed.headerImages : doc?.parsed.footerImages) ?? undefined
-            )
-          }
-          return undefined
-        }
+          headerFooterValueAt(sectionIndices.get(s.lastBlockIndex) ?? i, kind, 'default', refs[i])
+        const imagesOf = (kind: 'header' | 'footer') =>
+          storyImagesAt(sectionIndices.get(s.lastBlockIndex) ?? i, kind, 'default')
         return {
           headerPx: estimateHfHeight(pick('header'), contentW, imagesOf('header')),
           footerPx: estimateHfHeight(pick('footer'), contentW, imagesOf('footer')),
         }
       })
     },
-    [doc, headerFooterValueAt],
+    [storyImagesAt, headerFooterValueAt, sectionIndices],
   )
 
   // pagination-constraint injection: docxIndex → parse-layer semantics (keepNext/keepLines/widow/table-row flags).
@@ -2060,8 +2090,7 @@ export function App() {
           // per-section references), with real page numbers for the '#' marker
           const nums = secList ? pageNumbers(slices, secList) : slices.map((_, n) => n + 1)
           const firsts = sectionFirstPages(slices)
-          const effRefs = secList ? effectiveHfRefs(secList) : null
-          const parsed = doc.parsed
+          const refs = secList ? effectiveHfRefs(secList) : effRefsAll
           const pageHfOf = (
             pageIdx: number,
             kind: 'header' | 'footer',
@@ -2071,35 +2100,20 @@ export function App() {
               images: images?.filter((image) => !image.floating),
               floats: images?.filter((image) => image.floating) ?? [],
             })
-            if (!secList || secList.length <= 1) {
-              if (titlePg && pageIdx === 0) {
-                return kind === 'header'
-                  ? { value: hfVariants.headerFirst, ...splitImages(parsed.headerFirst?.images) }
-                  : { value: hfVariants.footerFirst, ...splitImages(parsed.footerFirst?.images) }
-              }
-              if (evenOddHf && pageNo % 2 === 0) {
-                return kind === 'header'
-                  ? { value: hfVariants.headerEven, ...splitImages(parsed.headerEven?.images) }
-                  : { value: hfVariants.footerEven, ...splitImages(parsed.footerEven?.images) }
-              }
-              return kind === 'header'
-                ? { value: header, ...splitImages(parsed.headerImages) }
-                : { value: footer, ...splitImages(parsed.footerImages) }
-            }
-            const pageSlice = slices[pageIdx]
-            const sec = secList[Math.min(pageSlice.section, secList.length - 1)]
-            const refs = effRefs![Math.min(pageSlice.section, effRefs!.length - 1)]
-            const variant =
-              sec.titlePg && firsts[pageIdx]
-                ? 'first'
-                : evenOddHf && pageNo % 2 === 0
-                  ? 'even'
-                  : 'default'
-            const ov = variant === 'default' ? sectionHfOverride(pageSlice.section, kind) : null
-            const rId = refs[kind][variant]
+            const si = secList?.length ? Math.min(slices[pageIdx].section, secList.length - 1) : 0
+            const single = !secList || secList.length <= 1
+            const variant = (
+              single ? titlePg && pageIdx === 0 : secList[si].titlePg && firsts[pageIdx]
+            )
+              ? 'first'
+              : evenOddHf && pageNo % 2 === 0
+                ? 'even'
+                : 'default'
+            const sectionIndex = secList ? (sectionIndices.get(secList[si].lastBlockIndex) ?? si) : si
+            const images = storyImagesAt(sectionIndex, kind, variant, refs[si])
             return {
-              value: ov ?? hfFromPart(rId ? parsed.hfParts?.[rId] : null),
-              ...splitImages(rId ? parsed.hfParts?.[rId]?.images : undefined),
+              value: headerFooterValueAt(sectionIndex, kind, variant, refs[si]),
+              ...splitImages(images),
             }
           }
           const floatBoxOf = (pageIdx: number): HfFloatBox => {
@@ -2191,7 +2205,7 @@ export function App() {
                     hfEls,
                     // key must cover everything baked into the widgets (both pages'
                     // formatted numbers + total count), or stale PAGE/NUMPAGES survive reuse
-                    hfKey: `${pageNoTextOf(k)}·${pageNoTextOf(k + 1)}·${visiblePages}·${hfSig(gapFooter.value)}·${hfSig(gapHeader.value)}·f${floatSig(gapHeader.floats)}`,
+                    hfKey: `${pageNoTextOf(k)}·${pageNoTextOf(k + 1)}·${visiblePages}·${hfSig(gapFooter.value)}·${hfSig(gapHeader.value)}·${floatSig(gapFooter.images ?? [])}·${floatSig(gapHeader.images ?? [])}·f${floatSig(gapHeader.floats)}`,
                   }
                 : {}
             // previous page's footnotes: rendered into the top of the gap (page-bottom area), with the gap enlarged by the reserved height.
@@ -2367,7 +2381,7 @@ export function App() {
           const tocLines = pm.querySelectorAll<HTMLElement>('.doc-toc-line[data-toc-anchor]')
           if (tocLines.length > 0) {
             const anchorIdx = new Map<string, number>()
-            for (const b of parsed.blocks) {
+            for (const b of doc.parsed.blocks) {
               if (b.docxIndex == null) continue
               for (const a of b.hiddenBookmarks ?? []) anchorIdx.set(a, b.docxIndex)
             }
@@ -2579,7 +2593,7 @@ export function App() {
     hfVariants,
     titlePg,
     evenOddHf,
-    sectionHfOverride,
+    headerFooterValueAt, effRefsAll, shownHfParts, sectionIndices, storyImagesAt,
     delSectBreaks,
   ])
 
@@ -3316,6 +3330,8 @@ export function App() {
             state.setInksDirty(true)
             state.dirtyRef.current = true
           },
+          exportRedline,
+          readComparisonDocument,
           commitCompareResult: (result) => {
             fileCtxRef.current.setCompareResult({
               otherName: result.otherName,
@@ -3335,15 +3351,15 @@ export function App() {
             commitDocumentDesignState(fileCtxRef.current, nextDesign, fields)
           },
           getHeaderFooterValue: ({ sectionIndex, kind, variant }) => {
-            const current = collectSectionSettingsOverrides(editor)
-              .find((override) => override.sectionIndex === sectionIndex)
-              ?.headerFooterEdits?.find(
-                (edit) => edit.kind === kind && edit.variant === variant,
-              )?.value
+            const parsed = fileCtxRef.current.doc?.parsed
+            if (!parsed) return null
+            const review = editor.state.doc.attrs.headerFooterReview
+            const reviewed = reviewedHeaderFooterSections(readSections(parsed), parsed.hfParts, review)
+            const edits = sectionHeaderFooterEdits(collectSectionSettingsOverrides(editor))
+            const current = headerFooterEditAt(edits, reviewed, sectionIndex, kind, variant)
             if (current) return current
-            const state = fileCtxRef.current
-            const rId = effectiveHfRefs(state.sections)[sectionIndex]?.[kind]?.[variant]
-            return rId ? hfFromPart(state.doc?.parsed.hfParts?.[rId]) : null
+            const rId = effectiveHfRefs(reviewed)[sectionIndex]?.[kind]?.[variant]
+            return rId ? hfFromPart(reviewedHeaderFooterParts(parsed.hfParts, review, parsed)[rId]) : null
           },
           loadStaged: (input) => loadStagedDocx(input, loadFile),
           save: async () => {
@@ -3478,10 +3494,11 @@ export function App() {
     onZoom: setZoom,
     onZoomFit: zoomFit,
     onDarkCanvas: setDarkCanvas,
-    onHeader: (next: HeaderFooter) => commitHfVariant('header', 'default', next),
+    onHeader: (next: HeaderFooter) => commitHfVariant('header', 'default', next, activeSection),
+    onHeaderFooterPicture: (kind: 'header' | 'footer') => insertHfPicture(activeSection, kind, 'default'),
     onPageNumFormat: openPgNumModal,
     onInsertField: insertField,
-    onFooter: (next: HeaderFooter) => commitHfVariant('footer', 'default', next),
+    onFooter: (next: HeaderFooter) => commitHfVariant('footer', 'default', next, activeSection),
     onPageNumber: (kind: 'header' | 'footer', alignment: 'left' | 'center' | 'right' | null) => {
       if (!editor || sections.length === 0) return
       setHeaderFooterPageNumber(
@@ -3523,7 +3540,7 @@ export function App() {
       if (editor) gotoRevision(editor, dir)
     },
     onToggleProtection: toggleProtection,
-    onCompare: () => void compareWithFile(),
+    onCompare: compareWithFile,
     onViewMode: setViewMode,
     onReadMode: setReadMode,
     onShowGrid: setShowGrid,
@@ -3712,8 +3729,8 @@ export function App() {
         zoom={Math.round(zoom)}
         darkCanvas={darkCanvas}
         tabRequest={ribbonTabRequest}
-        header={headerFooterValueAt(hfSectionClamped, 'header', 'default')}
-        footer={headerFooterValueAt(hfSectionClamped, 'footer', 'default')}
+        header={headerFooterValueAt(activeSection, 'header', 'default')}
+        footer={headerFooterValueAt(activeSection, 'footer', 'default')}
         titlePg={titlePg}
         evenOddHf={evenOddHf}
         showMarks={showMarks}
@@ -3835,6 +3852,7 @@ export function App() {
                               images={hfImagesOf('header')}
                               readOnly={isProtected || readMode}
                               onCommit={(next) => commitHf('header', next)}
+                              onInsertPicture={() => insertHfPicture(hfSectionClamped, 'header', headerAreaView)}
                               pageTotal={pageInfo.total}
                               style={edgeHeaderStyle}
                             />
@@ -3864,6 +3882,7 @@ export function App() {
                               images={hfImagesOf('footer')}
                               readOnly={isProtected || readMode}
                               onCommit={(next) => commitHf('footer', next)}
+                              onInsertPicture={() => insertHfPicture(hfSectionClamped, 'footer', footerAreaView)}
                               pageNo={lastPageNo?.text ?? pageInfo.total}
                               pageTotal={pageInfo.total}
                               style={edgeFooterStyle}
@@ -4059,30 +4078,35 @@ export function App() {
         <PaginationPreview
           section={section}
           sections={sections}
-          hfParts={doc.parsed.hfParts ?? {}}
+          sectionStory={(section, kind, variant, refs) => {
+            const index = sectionIndices.get(section.lastBlockIndex) ?? 0
+            return { value: headerFooterValueAt(index, kind, variant, refs), images: storyImagesAt(index, kind, variant, refs) }
+          }}
           delSectBreaks={delSectBreaks}
           colFlow={viewMode === 'print' ? colFlow : null}
           colMode={viewMode === 'print' ? colMode : 'none'}
           hf={{
-            header,
-            footer,
-            ...hfVariants,
+            header: headerFooterValueAt(sections.length - 1, 'header', 'default'),
+            footer: headerFooterValueAt(sections.length - 1, 'footer', 'default'),
+            headerFirst: headerFooterValueAt(sections.length - 1, 'header', 'first'),
+            footerFirst: headerFooterValueAt(sections.length - 1, 'footer', 'first'),
+            headerEven: headerFooterValueAt(sections.length - 1, 'header', 'even'),
+            footerEven: headerFooterValueAt(sections.length - 1, 'footer', 'even'),
             titlePg,
             evenOddHf,
             images: {
-              header: doc.parsed.headerImages ?? undefined,
-              footer: doc.parsed.footerImages ?? undefined,
-              headerFirst: doc.parsed.headerFirst?.images,
-              footerFirst: doc.parsed.footerFirst?.images,
-              headerEven: doc.parsed.headerEven?.images,
-              footerEven: doc.parsed.footerEven?.images,
+              header: storyImagesAt(sections.length - 1, 'header', 'default'),
+              footer: storyImagesAt(sections.length - 1, 'footer', 'default'),
+              headerFirst: storyImagesAt(sections.length - 1, 'header', 'first'),
+              footerFirst: storyImagesAt(sections.length - 1, 'footer', 'first'),
+              headerEven: storyImagesAt(sections.length - 1, 'header', 'even'),
+              footerEven: storyImagesAt(sections.length - 1, 'footer', 'even'),
             },
           }}
           watermark={watermark}
           blockMetaOf={blockMetaOf}
           pageFootnotesOf={pageFootnotesOf}
           endnoteItems={endnoteItems}
-          sectionHfOverride={sectionHfOverride}
           comments={comments}
           anchorBlocks={doc.parsed.blocks}
           clearPageGaps={() => {

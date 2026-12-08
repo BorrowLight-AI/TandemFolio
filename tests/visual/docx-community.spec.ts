@@ -204,3 +204,140 @@ test('DOCX checkpoints direct UI changes once per persisted state version', asyn
   await editor.locator('.color-palette-page .color-swatch').nth(2).click()
   await expect.poll(() => page.evaluate(() => window.__codexVisualHost.recoveryCommits)).toBe(3)
 })
+
+test('exports the mounted unsaved text as an independent comparison copy', async ({ page }) => {
+  const { buildDocx } = await import('../../packages/docx-engine/tests/helpers/build-docx')
+  const { parseDocx } = await import('../../packages/docx-engine/src/index')
+  const { readFile } = await import('node:fs/promises')
+  const paragraph = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`
+  const fixture = (bodyWord: string, currency: string) =>
+    buildDocx({
+      bodyXml:
+        paragraph(`Pay the ${bodyWord} price today`) +
+        '<w:tbl><w:tblPr><w:tblW w:w="4600" w:type="dxa"/></w:tblPr>' +
+        '<w:tblGrid><w:gridCol w:w="2300"/><w:gridCol w:w="2300"/></w:tblGrid><w:tr>' +
+        `<w:tc>${paragraph('Currency')}</w:tc><w:tc>${paragraph(currency)}</w:tc></w:tr></w:tbl>`,
+    })
+  const original = await fixture('draft', 'USD')
+  const revised = await fixture('new', 'EUR')
+  const originalBase64 = Buffer.from(original).toString('base64')
+  const revisedBase64 = Buffer.from(revised).toString('base64')
+  await page.goto('/?format=docx&width=1280&height=900')
+  await page.waitForFunction(() => window.__codexVisualHost?.initialized)
+  const canvas = page.frameLocator('#editor-frame').locator('.editor-scroll .doc-page.ProseMirror')
+  await expect(canvas).toBeVisible()
+  const acknowledged = (id: string) =>
+    expect
+      .poll(() =>
+        page.evaluate(
+          (id) => window.__codexVisualHost.acknowledgements.find((ack) => ack.commandId === id),
+          id,
+        ),
+      )
+      .toMatchObject({ commandId: id, ok: true })
+  await page.evaluate(
+    ({ data, size }) => {
+      window.__codexVisualHost.enqueueCommand(
+        {
+          commandId: 'open-original',
+          baseRevision: 0,
+          operation: 'docx.document.load_staged',
+          arguments: { blobId: 'original', name: 'original.docx', size },
+        },
+        { blobId: 'original', base64: data },
+      )
+    },
+    { data: originalBase64, size: original.byteLength },
+  )
+  await acknowledged('open-original')
+  await expect(canvas).toContainText('Pay the draft price today')
+  await page.evaluate(() =>
+    window.__codexVisualHost.enqueueCommand({
+      commandId: 'source',
+      baseRevision: 1,
+      operation: 'docx.text.replace_all',
+      arguments: { containsText: 'draft', replaceText: 'old' },
+    }),
+  )
+  await acknowledged('source')
+  await expect(canvas).toContainText('Pay the old price today')
+  const download = page.waitForEvent('download')
+  await page.evaluate(
+    ({ data, size }) => {
+      window.__codexVisualHost.enqueueCommand(
+        {
+          commandId: 'redline',
+          baseRevision: 2,
+          operation: 'docx.document.compare_staged',
+          arguments: { blobId: 'revised', size, name: 'revised.docx', exportRedline: true },
+        },
+        { blobId: 'revised', base64: data },
+      )
+    },
+    { data: revisedBase64, size: revised.byteLength },
+  )
+  await acknowledged('redline')
+  const delivered = await download
+  expect(delivered.suggestedFilename()).toBe('original-redline.docx')
+  const redline = await parseDocx(await readFile((await delivered.path())!))
+  const runs = redline.blocks.flatMap((block) => block.runs ?? [])
+  expect(
+    runs
+      .filter((run) => run.del)
+      .map((run) => run.text)
+      .join('')
+      .trim(),
+  ).toBe('old')
+  expect(
+    runs
+      .filter((run) => run.ins)
+      .map((run) => run.text)
+      .join('')
+      .trim(),
+  ).toBe('new')
+  const savedTable = redline.blocks.find((block) => block.table)
+  expect(savedTable?.table?.rows[0]?.[0]?.paras).toEqual(['Currency'])
+  const cellRuns = savedTable?.table?.rows[0]?.[1]?.richParas?.[0]?.runs ?? []
+  expect(
+    cellRuns
+      .filter((run) => run.del)
+      .map((run) => run.text)
+      .join(''),
+  ).toBe('USD')
+  expect(
+    cellRuns
+      .filter((run) => run.ins)
+      .map((run) => run.text)
+      .join(''),
+  ).toBe('EUR')
+  expect(savedTable?.originalXml).toMatch(
+    /<w:del\b[^>]*><w:r>[^]*?<w:delText[^>]*>USD<\/w:delText>/,
+  )
+  expect(savedTable?.originalXml).toMatch(/<w:ins\b[^>]*><w:r>[^]*?<w:t[^>]*>EUR<\/w:t>/)
+  await expect(canvas).toContainText('Pay the old price today')
+  await expect(canvas.locator('td').filter({ hasText: 'USD' })).toHaveCount(1)
+  await expect(canvas).not.toContainText('EUR')
+  const current = await fixture('old', 'USD')
+  await page.evaluate(
+    ({ data, size }) => {
+      const host = window.__codexVisualHost
+      const last = host.acknowledgements.find((ack) => ack.commandId === 'redline')!
+      host.enqueueCommand(
+        {
+          commandId: 'summary-of-unsaved',
+          baseRevision: last.revision,
+          operation: 'docx.document.compare_staged',
+          arguments: { blobId: 'current', name: 'current.docx', size },
+        },
+        { blobId: 'current', base64: data },
+      )
+    },
+    { data: Buffer.from(current).toString('base64'), size: current.byteLength },
+  )
+  await acknowledged('summary-of-unsaved')
+  await expect(canvas).toContainText('Pay the old price today')
+  await expect(page.frameLocator('#editor-frame').getByText('两个文档内容一致')).toBeVisible()
+  const stagedInputs = await page.evaluate(() => window.__codexVisualHost.stagedFiles)
+  expect(stagedInputs.original).toBe(originalBase64)
+  expect(stagedInputs.revised).toBe(revisedBase64)
+})

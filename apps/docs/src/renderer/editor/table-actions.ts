@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for native DOCX editing and review.
 import type { Editor } from '@tiptap/core'
 import type { TableModel } from '@genoffice/docx-engine'
 import type { Node as PmNode } from '@tiptap/pm/model'
@@ -7,6 +8,7 @@ import {
   TableMap,
   addColumn,
   addRow,
+  deleteColumn,
   isInTable,
   mergeCells,
   removeColumn,
@@ -753,6 +755,13 @@ export function deleteTableColumns(
       input.columnIndex,
     )
   }
+  updateGridAfterColumnDeletion(
+    tr,
+    tablePosition,
+    sourceTable,
+    input.columnIndex,
+    input.columnIndex + input.count,
+  )
   editor.view.dispatch(tr)
   return { ok: true }
 }
@@ -1282,4 +1291,53 @@ export function setTableRowHeight(
     input.heightTwips,
   )
   return { ok: true, ...result }
+}
+
+/** Apply a single reviewed column removal inside the current history transaction. */
+export function removeTrackedColumn(tr: Transaction, pos: number, index: number): void {
+  const table = tr.doc.nodeAt(pos)!
+  const map = TableMap.get(table)
+  removeColumn(tr, { table, map, tableStart: pos + 1, left: 0, top: 0, right: map.width, bottom: map.height }, index)
+  updateGridAfterColumnDeletion(tr, pos, table, index, index + 1)
+}
+
+function updateGridAfterColumnDeletion(
+  tr: Transaction,
+  pos: number,
+  original: PmNode,
+  left: number,
+  right: number,
+): void {
+  const remaining = tr.doc.nodeAt(pos)
+  if (!remaining || remaining.type !== original.type) return
+  const shares = original.attrs.colWidthsPct as number[] | null
+  const widths = remaining.firstChild?.content.content.flatMap(
+    (cell) => cell.attrs.colwidth ?? [],
+  ) as number[] | undefined
+  const fixed =
+    original.attrs.widthPx != null &&
+    widths?.length === TableMap.get(remaining).width &&
+    widths.every((v) => Number.isFinite(v) && v > 0)
+  const grid = fixed ? widths : shares?.filter((_, index) => index < left || index >= right)
+  if (!grid?.length) return
+  const total = grid.reduce((sum, value) => sum + value, 0)
+  if (total <= 0) return
+  tr.setNodeMarkup(pos, undefined, {
+    ...remaining.attrs,
+    widthPx: fixed ? total : remaining.attrs.widthPx,
+    colWidthsPct: grid.map((value) => (100 * value) / total),
+  })
+}
+
+export const deleteSelectedTableColumns: Command = (state, dispatch) => {
+  if (!isInTable(state)) return false
+  const rect = selectedRect(state)
+  return deleteColumn(
+    state,
+    dispatch &&
+      ((tr) => {
+        updateGridAfterColumnDeletion(tr, rect.tableStart - 1, rect.table, rect.left, rect.right)
+        dispatch(tr)
+      }),
+  )
 }

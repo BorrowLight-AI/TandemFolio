@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for native DOCX editing and round-trip fidelity.
 import { Extension, Mark } from '@tiptap/core'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
@@ -97,6 +98,10 @@ export const LinkMark = Mark.create({
     return {
       href: { default: '' },
       rId: { default: null as string | null },
+      anchor: { default: null as string | null },
+      history: { default: null as string | null },
+      targetFrame: { default: null as string | null },
+      docLocation: { default: null as string | null },
       tooltip: { default: null as string | null },
     }
   },
@@ -145,6 +150,19 @@ export const CommentMark = Mark.create({
   },
 })
 
+export function revisionSpanAttrs(
+  kind: 'ins' | 'del',
+  credit: { author?: string; date?: string | null },
+): Record<string, string> {
+  const author = credit.author ?? ''
+  const label = kind === 'ins' ? 'editorInsertedBy' : 'editorDeletedBy'
+  return {
+    [`data-${kind}-author`]: author,
+    class: `doc-${kind}`,
+    title: t(label, { author }) + (credit.date ? ' · ' + credit.date.slice(0, 10) : ''),
+  }
+}
+
 /**
  * Tracked insertion (w:ins). Rendered underlined in the revision color; hover
  * shows author/date. `inclusive: false` so typing at the edge of someone
@@ -159,21 +177,14 @@ export const InsMark = Mark.create({
       author: { default: '' },
       date: { default: null as string | null },
       id: { default: null as string | null },
+      move: { default: null }, moveRangeId: { default: null },
     }
   },
   parseHTML() {
     return [{ tag: 'span[data-ins-author]' }]
   },
   renderHTML({ mark }) {
-    return [
-      'span',
-      {
-        'data-ins-author': mark.attrs.author,
-        class: 'doc-ins',
-        title: `${t('editorInsertedBy', { author: String(mark.attrs.author) })}${mark.attrs.date ? ` · ${String(mark.attrs.date).slice(0, 10)}` : ''}`,
-      },
-      0,
-    ]
+    return ['span', revisionSpanAttrs('ins', mark.attrs), 0]
   },
 })
 
@@ -186,21 +197,14 @@ export const DelMark = Mark.create({
       author: { default: '' },
       date: { default: null as string | null },
       id: { default: null as string | null },
+      move: { default: null }, moveRangeId: { default: null },
     }
   },
   parseHTML() {
     return [{ tag: 'span[data-del-author]' }]
   },
   renderHTML({ mark }) {
-    return [
-      'span',
-      {
-        'data-del-author': mark.attrs.author,
-        class: 'doc-del',
-        title: `${t('editorDeletedBy', { author: String(mark.attrs.author) })}${mark.attrs.date ? ` · ${String(mark.attrs.date).slice(0, 10)}` : ''}`,
-      },
-      0,
-    ]
+    return ['span', revisionSpanAttrs('del', mark.attrs), 0]
   },
 })
 

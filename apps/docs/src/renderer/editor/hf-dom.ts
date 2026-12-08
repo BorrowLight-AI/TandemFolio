@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors. See docs/migration/provenance.md.
 import {
   PAGE_MARK,
   TOTAL_PAGES_MARK,
@@ -6,7 +7,7 @@ import {
   type HfParagraph,
   type Run,
 } from '@genoffice/docx-engine'
-import { cssRunFontFamily, estimateHfHeight, runLetterSpacingCss } from '../line-metrics'
+import { cssRunFontFamily, estimateHfHeight, hfInlineImageRows, runLetterSpacingCss } from '../line-metrics'
 
 /**
  * Plain-DOM header/footer rendering for the canvas page gaps (M4 always-on
@@ -26,7 +27,7 @@ function applyRunStyle(span: HTMLElement, run: Run): void {
   else if (run.bold === false) span.style.fontWeight = 'normal'
   if (run.italic) span.style.fontStyle = 'italic'
   else if (run.italic === false) span.style.fontStyle = 'normal'
-  const deco = [run.underline && 'underline', run.strike && 'line-through'].filter(Boolean)
+  const deco = [(run.underline || run.ins) && 'underline', (run.strike || run.del) && 'line-through'].filter(Boolean)
   if (deco.length > 0) span.style.textDecoration = deco.join(' ')
   if (run.color) span.style.color = `#${run.color}`
   if (run.sizeHalfPoints) span.style.fontSize = `${run.sizeHalfPoints / 2}pt`
@@ -383,11 +384,11 @@ export function hfReservedHeightPx(
   if (!hfHasVisibleContent(value, inline) || contentWidthPx <= 0) return est
   if (typeof document === 'undefined' || !document.body) return est
   // cell-run images can carry megabytes of base64: key on the dataUrl length only
-  const noDataUrl = (k: string, v: unknown) => (k === 'dataUrl' ? String(v).length : v)
+  const noDataUrl = (k: string, v: unknown) => (k === 'dataUrl' || k === 'base64' ? String(v).length : v)
   const key =
     `${kind}|${Math.round(contentWidthPx)}|${mountedDocCssSig()}|` +
     `${JSON.stringify(value, noDataUrl)}|` +
-    inline.map((im) => `${im.widthPx ?? ''}x${im.heightPx ?? ''}:${im.dataUrl.length}`).join(',')
+    inline.map((im) => `${im.widthPx ?? ''}x${im.heightPx ?? ''}:${im.dataUrl.length}:${im.paragraphOffset ?? ''}`).join(',')
   let dom = hfHeightCache.get(key)
   if (dom === undefined) {
     const host = hfProbeHost()
@@ -586,14 +587,12 @@ export function makeGapHfEl(opts: {
   // cost every two-column page its 42nd grid row (+1 page).
   const strutPt = hfDeclaredStrutPt(parasOf(value))
   if (strutPt != null) wrap.style.fontSize = `min(${strutPt}pt, var(--hf-default-fs, 10.5pt))`
-  if (images && images.length > 0) {
+  for (const row of hfInlineImageRows(images)) {
     const imgWrap = document.createElement('div')
     imgWrap.className = 'page-hf-images'
-    if (images[0].align === 'right') imgWrap.style.justifyContent = 'flex-end'
-    else if (images[0].align === 'center') imgWrap.style.justifyContent = 'center'
-    for (const img of images) {
-      imgWrap.append(hfImgNode(img))
-    }
+    if (row[0].align === 'right') imgWrap.style.justifyContent = 'flex-end'
+    else if (row[0].align === 'center') imgWrap.style.justifyContent = 'center'
+    for (const img of row) imgWrap.append(hfImgNode(img))
     wrap.append(imgWrap)
   }
   for (const para of parasOf(value)) {

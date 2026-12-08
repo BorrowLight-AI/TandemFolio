@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors. See docs/migration/provenance.md.
 import { Editor } from '@tiptap/core'
 import { applyPageNumType, parseDocx, readSections, saveDocx } from '@genoffice/docx-engine'
 import { describe, expect, it } from 'vitest'
@@ -9,6 +10,9 @@ import {
   applySectionSettingsOverrides,
   setDocumentDifferentOddEvenPages,
   setHeaderFooterText,
+  setHeaderFooterValue,
+  headerFooterEditAt,
+  collectSectionSettingsOverrides,
   setHeaderFooterPageNumber,
   setHeaderFooterParagraphs,
   setSectionColumns,
@@ -21,6 +25,35 @@ import {
 const P = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`
 
 describe('DOCX section-layout persistence', () => {
+  it('keeps unsaved inherited wording when a later section receives its own picture', async () => {
+    const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/header'
+    const ref = '<w:headerReference w:type="default" r:id="rH"/>'
+    const parsed = await parseDocx(await buildDocx({
+      bodyXml: '<w:p><w:pPr><w:sectPr>' + ref + '</w:sectPr></w:pPr><w:r><w:t>A</w:t></w:r></w:p>' + P('B'),
+      extraRels: '<Relationship Id="rH" Type="' + rel + '" Target="header1.xml"/>',
+      extraParts: [{ path: 'word/header1.xml', contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml',
+        xml: '<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' + P('Old') + '</w:hdr>' }],
+    }))
+    const sections = readSections(parsed)
+    const editor = new Editor({ element: document.createElement('div'), extensions: editorExtensions, content: blocksToPmDoc(parsed.blocks, sections) as never })
+    const target = { kind: 'header', variant: 'default' } as const
+    const current = (index: number) => headerFooterEditAt(collectSectionSettingsOverrides(editor).flatMap(s =>
+      (s.headerFooterEdits ?? []).map(e => ({ ...e, sectionIndex: s.sectionIndex }))), sections, index, 'header', 'default')
+    try {
+      setHeaderFooterText(editor, { sectionIndex: 0, ...target, text: 'Draft' }, sections)
+      expect(current(1)?.text).toBe('Draft')
+      const image = { base64: 'R0lGODdh', mime: 'image/gif', widthPx: 20, heightPx: 20 } as const
+      expect(setHeaderFooterValue(editor, { sectionIndex: 1, ...target, value: current(1)!, picture: image }, sections)).toEqual({ ok: true, changed: true })
+      setHeaderFooterText(editor, { sectionIndex: 0, ...target, text: 'Approved' }, sections)
+      const plan = pmDocToSavePlan(editor.getJSON() as PmNode, parsed.blocks)
+      const out = await parseDocx(await saveDocx(parsed, plan.saveBlocks, {
+        header: current(1)!, sectionHf: [{ ...target, lastBlockIndex: sections[0]!.lastBlockIndex, hf: current(0)! }],
+      }))
+      const stories = readSections(out).map(s => out.hfParts![s.headerRefs.default!]!)
+      expect(stories.map(s => s.text)).toEqual(['Approved', 'Draft'])
+      expect(stories.map(s => s.images?.length ?? 0)).toEqual([0, 1])
+    } finally { editor.destroy() }
+  })
   it('persists an Undo-owned final-section orientation and reopens it exactly', async () => {
     const parsed = await parseDocx(await buildDocx({ bodyXml: P('Portrait') }))
     const sections = readSections(parsed)

@@ -1,8 +1,10 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import { defineStrings } from '@genoffice/i18n'
 
 /** Strings for App.tsx / SettingsModal / non-Ribbon components (keys use the app prefix to mark the area) */
 export const appStrings = defineStrings({
   zh: {
+    appExportRedline: '导出比较修订稿',
     // Common
     appClose: '关闭',
     appCancel: '取消',
@@ -95,6 +97,7 @@ export const appStrings = defineStrings({
     appWrongPassword: '密码不正确',
     // Compare
     appCompareFailed: '比较失败: {error}',
+    appCompareSection: '第 {n} 节',
     appCompareResult: '比较结果',
     appCompareWithPrefix: '与 ',
     appCompareStats: ' 相比:新增 {added} 段,删除 {removed} 段,修改 {changed} 段',
@@ -231,6 +234,7 @@ export const appStrings = defineStrings({
     appIndentLeft: '左缩进',
     appIndentRight: '右缩进',
     appIndentFirstLine: '首行缩进',
+    appParaUnitChars: '字符',
     appSpaceBefore: '段前间距',
     appSpaceAfter: '段后间距',
     // Equations
@@ -274,6 +278,7 @@ export const appStrings = defineStrings({
     appStyleNamePlaceholder: '样式名称',
   },
   en: {
+    appExportRedline: 'Export redline',
     appClose: 'Close',
     appCancel: 'Cancel',
     appOk: 'OK',
@@ -358,6 +363,7 @@ export const appStrings = defineStrings({
     appProtectionRemoved: 'Editing restrictions removed',
     appWrongPassword: 'Incorrect password',
     appCompareFailed: 'Compare failed: {error}',
+    appCompareSection: 'Section {n}',
     appCompareResult: 'Compare Results',
     appCompareWithPrefix: 'Compared with ',
     appCompareStats: ': {added} added, {removed} deleted, {changed} changed',
@@ -485,6 +491,7 @@ export const appStrings = defineStrings({
     appIndentLeft: 'Left indent',
     appIndentRight: 'Right indent',
     appIndentFirstLine: 'First line indent',
+    appParaUnitChars: 'Characters',
     appSpaceBefore: 'Space before',
     appSpaceAfter: 'Space after',
     appInsertEquation: 'Insert Equation',
@@ -525,6 +532,7 @@ export const appStrings = defineStrings({
     appStyleNamePlaceholder: 'Style name',
   },
   ja: {
+    appExportRedline: '比較結果をエクスポート',
     // Common
     appClose: '閉じる',
     appCancel: 'キャンセル',
@@ -625,6 +633,7 @@ export const appStrings = defineStrings({
     appWrongPassword: 'パスワードが正しくありません',
     // Compare
     appCompareFailed: '比較に失敗しました: {error}',
+    appCompareSection: '第 {n} 節',
     appCompareResult: '比較結果',
     appCompareWithPrefix: '',
     appCompareStats: ' との比較:追加 {added} 段落、削除 {removed} 段落、変更 {changed} 段落',
@@ -764,6 +773,7 @@ export const appStrings = defineStrings({
     appIndentLeft: '左インデント',
     appIndentRight: '右インデント',
     appIndentFirstLine: '1 行目の字下げ',
+    appParaUnitChars: '文字',
     appSpaceBefore: '段落前の間隔',
     appSpaceAfter: '段落後の間隔',
     // Equations
@@ -808,6 +818,7 @@ export const appStrings = defineStrings({
     appStyleNamePlaceholder: 'スタイル名',
   },
   ko: {
+    appExportRedline: '변경 내용 비교본 내보내기',
     // Common
     appClose: '닫기',
     appCancel: '취소',
@@ -906,6 +917,7 @@ export const appStrings = defineStrings({
     appWrongPassword: '암호가 올바르지 않습니다',
     // Compare
     appCompareFailed: '비교 실패: {error}',
+    appCompareSection: '{n}구역',
     appCompareResult: '비교 결과',
     appCompareWithPrefix: '',
     appCompareStats:
@@ -1046,6 +1058,7 @@ export const appStrings = defineStrings({
     appIndentLeft: '왼쪽 들여쓰기',
     appIndentRight: '오른쪽 들여쓰기',
     appIndentFirstLine: '첫 줄 들여쓰기',
+    appParaUnitChars: '문자',
     appSpaceBefore: '단락 앞 간격',
     appSpaceAfter: '단락 뒤 간격',
     // Equations
@@ -1090,6 +1103,7 @@ export const appStrings = defineStrings({
     appStyleNamePlaceholder: '스타일 이름',
   },
   fr: {
+    appExportRedline: 'Exporter la comparaison',
     appClose: 'Fermer',
     appCancel: 'Annuler',
     appOk: 'OK',
@@ -1181,6 +1195,7 @@ export const appStrings = defineStrings({
     appProtectionRemoved: 'Restriction de modification supprimée',
     appWrongPassword: 'Mot de passe incorrect',
     appCompareFailed: 'Échec de la comparaison : {error}',
+    appCompareSection: 'Section {n}',
     appCompareResult: 'Résultats de la comparaison',
     appCompareWithPrefix: 'Comparé avec ',
     appCompareStats: ' : {added} paragraphes ajoutés, {removed} supprimés, {changed} modifiés',
@@ -1311,6 +1326,7 @@ export const appStrings = defineStrings({
     appIndentLeft: 'Retrait à gauche',
     appIndentRight: 'Retrait à droite',
     appIndentFirstLine: 'Retrait de première ligne',
+    appParaUnitChars: 'Caractères',
     appSpaceBefore: 'Espace avant',
     appSpaceAfter: 'Espace après',
     appInsertEquation: 'Insérer une équation',
@@ -1352,6 +1368,7 @@ export const appStrings = defineStrings({
     appStyleNamePlaceholder: 'Nom du style',
   },
   de: {
+    appExportRedline: 'Vergleich exportieren',
     appClose: 'Schließen',
     appCancel: 'Abbrechen',
     appOk: 'OK',
@@ -1443,6 +1460,7 @@ export const appStrings = defineStrings({
     appProtectionRemoved: 'Bearbeitungseinschränkungen aufgehoben',
     appWrongPassword: 'Falsches Kennwort',
     appCompareFailed: 'Vergleich fehlgeschlagen: {error}',
+    appCompareSection: 'Abschnitt {n}',
     appCompareResult: 'Vergleichsergebnisse',
     appCompareWithPrefix: 'Verglichen mit ',
     appCompareStats: ': {added} Absätze hinzugefügt, {removed} gelöscht, {changed} geändert',
@@ -1573,6 +1591,7 @@ export const appStrings = defineStrings({
     appIndentLeft: 'Einzug links',
     appIndentRight: 'Einzug rechts',
     appIndentFirstLine: 'Erstzeileneinzug',
+    appParaUnitChars: 'Zeichen',
     appSpaceBefore: 'Abstand vor',
     appSpaceAfter: 'Abstand nach',
     appInsertEquation: 'Formel einfügen',
@@ -1616,6 +1635,7 @@ export const appStrings = defineStrings({
     appStyleNamePlaceholder: 'Name der Formatvorlage',
   },
   es: {
+    appExportRedline: 'Exportar comparación',
     appClose: 'Cerrar',
     appCancel: 'Cancelar',
     appOk: 'Aceptar',
@@ -1706,6 +1726,7 @@ export const appStrings = defineStrings({
     appProtectionRemoved: 'Restricciones de edición quitadas',
     appWrongPassword: 'Contraseña incorrecta',
     appCompareFailed: 'Error al comparar: {error}',
+    appCompareSection: 'Sección {n}',
     appCompareResult: 'Resultados de la comparación',
     appCompareWithPrefix: 'Comparado con ',
     appCompareStats: ': {added} párrafos agregados, {removed} eliminados, {changed} modificados',
@@ -1835,6 +1856,7 @@ export const appStrings = defineStrings({
     appIndentLeft: 'Sangría izquierda',
     appIndentRight: 'Sangría derecha',
     appIndentFirstLine: 'Sangría de primera línea',
+    appParaUnitChars: 'Caracteres',
     appSpaceBefore: 'Espacio anterior',
     appSpaceAfter: 'Espacio posterior',
     appInsertEquation: 'Insertar ecuación',
@@ -1876,6 +1898,7 @@ export const appStrings = defineStrings({
     appStyleNamePlaceholder: 'Nombre del estilo',
   },
   th: {
+    appExportRedline: 'ส่งออกเอกสารเปรียบเทียบ',
     appClose: 'ปิด',
     appCancel: 'ยกเลิก',
     appOk: 'ตกลง',
@@ -1963,6 +1986,7 @@ export const appStrings = defineStrings({
     appProtectionRemoved: 'ยกเลิกการจำกัดการแก้ไขแล้ว',
     appWrongPassword: 'รหัสผ่านไม่ถูกต้อง',
     appCompareFailed: 'เปรียบเทียบไม่สำเร็จ: {error}',
+    appCompareSection: 'ส่วนที่ {n}',
     appCompareResult: 'ผลการเปรียบเทียบ',
     appCompareWithPrefix: 'เปรียบเทียบกับ ',
     appCompareStats: ': เพิ่ม {added} ย่อหน้า ลบ {removed} ย่อหน้า แก้ไข {changed} ย่อหน้า',
@@ -2090,6 +2114,7 @@ export const appStrings = defineStrings({
     appIndentLeft: 'เยื้องซ้าย',
     appIndentRight: 'เยื้องขวา',
     appIndentFirstLine: 'เยื้องบรรทัดแรก',
+    appParaUnitChars: 'ตัวอักษร',
     appSpaceBefore: 'ระยะห่างก่อนย่อหน้า',
     appSpaceAfter: 'ระยะห่างหลังย่อหน้า',
     appInsertEquation: 'แทรกสมการ',
@@ -2130,6 +2155,7 @@ export const appStrings = defineStrings({
     appStyleNamePlaceholder: 'ชื่อสไตล์',
   },
   id: {
+    appExportRedline: 'Ekspor perbandingan',
     appClose: 'Tutup',
     appCancel: 'Batal',
     appOk: 'OK',
@@ -2218,6 +2244,7 @@ export const appStrings = defineStrings({
     appProtectionRemoved: 'Pembatasan pengeditan dihapus',
     appWrongPassword: 'Kata sandi salah',
     appCompareFailed: 'Gagal membandingkan: {error}',
+    appCompareSection: 'Bagian {n}',
     appCompareResult: 'Hasil Perbandingan',
     appCompareWithPrefix: 'Dibandingkan dengan ',
     appCompareStats: ': {added} paragraf ditambahkan, {removed} dihapus, {changed} diubah',
@@ -2345,6 +2372,7 @@ export const appStrings = defineStrings({
     appIndentLeft: 'Indentasi kiri',
     appIndentRight: 'Indentasi kanan',
     appIndentFirstLine: 'Indentasi baris pertama',
+    appParaUnitChars: 'karakter',
     appSpaceBefore: 'Spasi sebelum',
     appSpaceAfter: 'Spasi sesudah',
     appInsertEquation: 'Sisipkan Persamaan',
@@ -2386,6 +2414,7 @@ export const appStrings = defineStrings({
     appStyleNamePlaceholder: 'Nama gaya',
   },
   ru: {
+    appExportRedline: 'Экспортировать сравнение',
     appClose: 'Закрыть',
     appCancel: 'Отмена',
     appOk: 'ОК',
@@ -2476,6 +2505,7 @@ export const appStrings = defineStrings({
     appProtectionRemoved: 'Ограничения редактирования сняты',
     appWrongPassword: 'Неверный пароль',
     appCompareFailed: 'Не удалось сравнить: {error}',
+    appCompareSection: 'Раздел {n}',
     appCompareResult: 'Результаты сравнения',
     appCompareWithPrefix: 'По сравнению с ',
     appCompareStats: ': добавлено абзацев — {added}, удалено — {removed}, изменено — {changed}',
@@ -2604,6 +2634,7 @@ export const appStrings = defineStrings({
     appIndentLeft: 'Отступ слева',
     appIndentRight: 'Отступ справа',
     appIndentFirstLine: 'Отступ первой строки',
+    appParaUnitChars: 'символов',
     appSpaceBefore: 'Интервал перед',
     appSpaceAfter: 'Интервал после',
     appInsertEquation: 'Вставить уравнение',
@@ -2646,6 +2677,7 @@ export const appStrings = defineStrings({
     appStyleNamePlaceholder: 'Имя стиля',
   },
   ar: {
+    appExportRedline: 'تصدير المقارنة',
     appClose: 'إغلاق',
     appCancel: 'إلغاء',
     appOk: 'موافق',
@@ -2732,6 +2764,7 @@ export const appStrings = defineStrings({
     appProtectionRemoved: 'تمت إزالة قيود التحرير',
     appWrongPassword: 'كلمة المرور غير صحيحة',
     appCompareFailed: 'فشلت المقارنة: {error}',
+    appCompareSection: 'القسم {n}',
     appCompareResult: 'نتائج المقارنة',
     appCompareWithPrefix: 'مقارنةً بـ ',
     appCompareStats: ': تمت إضافة {added} فقرة، وحذف {removed}، وتغيير {changed}',
@@ -2858,6 +2891,7 @@ export const appStrings = defineStrings({
     appIndentLeft: 'مسافة بادئة يسرى',
     appIndentRight: 'مسافة بادئة يمنى',
     appIndentFirstLine: 'مسافة بادئة للسطر الأول',
+    appParaUnitChars: 'أحرف',
     appSpaceBefore: 'تباعد قبل',
     appSpaceAfter: 'تباعد بعد',
     appInsertEquation: 'إدراج معادلة',
@@ -2898,6 +2932,7 @@ export const appStrings = defineStrings({
     appStyleNamePlaceholder: 'اسم النمط',
   },
   pt: {
+    appExportRedline: 'Exportar comparação',
     appClose: 'Fechar',
     appCancel: 'Cancelar',
     appOk: 'OK',
@@ -2987,6 +3022,7 @@ export const appStrings = defineStrings({
     appProtectionRemoved: 'Restrições de edição removidas',
     appWrongPassword: 'Senha incorreta',
     appCompareFailed: 'Falha na comparação: {error}',
+    appCompareSection: 'Seção {n}',
     appCompareResult: 'Resultados da comparação',
     appCompareWithPrefix: 'Comparado com ',
     appCompareStats: ': {added} parágrafos adicionados, {removed} excluídos, {changed} alterados',
@@ -3115,6 +3151,7 @@ export const appStrings = defineStrings({
     appIndentLeft: 'Recuo à esquerda',
     appIndentRight: 'Recuo à direita',
     appIndentFirstLine: 'Recuo da primeira linha',
+    appParaUnitChars: 'Caracteres',
     appSpaceBefore: 'Espaço antes',
     appSpaceAfter: 'Espaço depois',
     appInsertEquation: 'Inserir equação',
@@ -3155,6 +3192,7 @@ export const appStrings = defineStrings({
     appStyleNamePlaceholder: 'Nome do estilo',
   },
   it: {
+    appExportRedline: 'Esporta confronto',
     appClose: 'Chiudi',
     appCancel: 'Annulla',
     appOk: 'OK',
@@ -3244,6 +3282,7 @@ export const appStrings = defineStrings({
     appProtectionRemoved: 'Limitazioni di modifica rimosse',
     appWrongPassword: 'Password errata',
     appCompareFailed: 'Confronto non riuscito: {error}',
+    appCompareSection: 'Sezione {n}',
     appCompareResult: 'Risultati del confronto',
     appCompareWithPrefix: 'Rispetto a ',
     appCompareStats: ': {added} paragrafi aggiunti, {removed} eliminati, {changed} modificati',
@@ -3372,6 +3411,7 @@ export const appStrings = defineStrings({
     appIndentLeft: 'Rientro sinistro',
     appIndentRight: 'Rientro destro',
     appIndentFirstLine: 'Rientro prima riga',
+    appParaUnitChars: 'Caratteri',
     appSpaceBefore: 'Spazio prima',
     appSpaceAfter: 'Spazio dopo',
     appInsertEquation: 'Inserisci equazione',
@@ -3412,6 +3452,7 @@ export const appStrings = defineStrings({
     appStyleNamePlaceholder: 'Nome dello stile',
   },
   pl: {
+    appExportRedline: 'Eksportuj porównanie',
     appClose: 'Zamknij',
     appCancel: 'Anuluj',
     appOk: 'OK',
@@ -3503,6 +3544,7 @@ export const appStrings = defineStrings({
     appProtectionRemoved: 'Usunięto ograniczenia edytowania',
     appWrongPassword: 'Nieprawidłowe hasło',
     appCompareFailed: 'Porównanie nie powiodło się: {error}',
+    appCompareSection: 'Sekcja {n}',
     appCompareResult: 'Wyniki porównania',
     appCompareWithPrefix: 'W porównaniu z ',
     appCompareStats: ': dodano {added}, usunięto {removed}, zmieniono {changed} akapitów',
@@ -3631,6 +3673,7 @@ export const appStrings = defineStrings({
     appIndentLeft: 'Wcięcie z lewej',
     appIndentRight: 'Wcięcie z prawej',
     appIndentFirstLine: 'Wcięcie pierwszego wiersza',
+    appParaUnitChars: 'znaki',
     appSpaceBefore: 'Odstęp przed',
     appSpaceAfter: 'Odstęp po',
     appInsertEquation: 'Wstaw równanie',
@@ -3672,6 +3715,7 @@ export const appStrings = defineStrings({
     appStyleNamePlaceholder: 'Nazwa stylu',
   },
   nl: {
+    appExportRedline: 'Vergelijking exporteren',
     appClose: 'Sluiten',
     appCancel: 'Annuleren',
     appOk: 'OK',
@@ -3763,6 +3807,7 @@ export const appStrings = defineStrings({
     appProtectionRemoved: 'Bewerkingsbeperkingen opgeheven',
     appWrongPassword: 'Onjuist wachtwoord',
     appCompareFailed: 'Vergelijken mislukt: {error}',
+    appCompareSection: 'Sectie {n}',
     appCompareResult: 'Vergelijkingsresultaten',
     appCompareWithPrefix: 'Vergeleken met ',
     appCompareStats: ": {added} alinea's toegevoegd, {removed} verwijderd, {changed} gewijzigd",
@@ -3893,6 +3938,7 @@ export const appStrings = defineStrings({
     appIndentLeft: 'Inspringing links',
     appIndentRight: 'Inspringing rechts',
     appIndentFirstLine: 'Inspringing eerste regel',
+    appParaUnitChars: 'tekens',
     appSpaceBefore: 'Ruimte ervoor',
     appSpaceAfter: 'Ruimte erna',
     appInsertEquation: 'Vergelijking invoegen',
@@ -3935,6 +3981,7 @@ export const appStrings = defineStrings({
     appStyleNamePlaceholder: 'Stijlnaam',
   },
   ms: {
+    appExportRedline: 'Eksport perbandingan',
     appClose: 'Tutup',
     appCancel: 'Batal',
     appOk: 'OK',
@@ -4024,6 +4071,7 @@ export const appStrings = defineStrings({
     appProtectionRemoved: 'Sekatan penyuntingan dibuang',
     appWrongPassword: 'Kata laluan salah',
     appCompareFailed: 'Perbandingan gagal: {error}',
+    appCompareSection: 'Bahagian {n}',
     appCompareResult: 'Hasil Perbandingan',
     appCompareWithPrefix: 'Berbanding dengan ',
     appCompareStats: ': {added} perenggan ditambah, {removed} dipadamkan, {changed} diubah',
@@ -4151,6 +4199,7 @@ export const appStrings = defineStrings({
     appIndentLeft: 'Inden kiri',
     appIndentRight: 'Inden kanan',
     appIndentFirstLine: 'Inden baris pertama',
+    appParaUnitChars: 'aksara',
     appSpaceBefore: 'Jarak sebelum',
     appSpaceAfter: 'Jarak selepas',
     appInsertEquation: 'Sisipkan Persamaan',
@@ -4191,6 +4240,7 @@ export const appStrings = defineStrings({
     appStyleNamePlaceholder: 'Nama gaya',
   },
   he: {
+    appExportRedline: 'ייצוא השוואה',
     appClose: 'סגירה',
     appCancel: 'ביטול',
     appOk: 'אישור',
@@ -4274,6 +4324,7 @@ export const appStrings = defineStrings({
     appProtectionRemoved: 'הגבלות העריכה הוסרו',
     appWrongPassword: 'סיסמה שגויה',
     appCompareFailed: 'ההשוואה נכשלה: {error}',
+    appCompareSection: 'מקטע {n}',
     appCompareResult: 'תוצאות השוואה',
     appCompareWithPrefix: 'בהשוואה ל-',
     appCompareStats: ': נוספו {added} פסקאות, נמחקו {removed}, שונו {changed}',
@@ -4401,6 +4452,7 @@ export const appStrings = defineStrings({
     appIndentLeft: 'כניסה משמאל',
     appIndentRight: 'כניסה מימין',
     appIndentFirstLine: 'כניסת שורה ראשונה',
+    appParaUnitChars: 'תווים',
     appSpaceBefore: 'מרווח לפני',
     appSpaceAfter: 'מרווח אחרי',
     appInsertEquation: 'הוספת משוואה',
@@ -4441,6 +4493,7 @@ export const appStrings = defineStrings({
     appStyleNamePlaceholder: 'שם הסגנון',
   },
   hi: {
+    appExportRedline: 'तुलना निर्यात करें',
     appClose: 'बंद करें',
     appCancel: 'रद्द करें',
     appOk: 'ठीक है',
@@ -4529,6 +4582,7 @@ export const appStrings = defineStrings({
     appProtectionRemoved: 'संपादन प्रतिबंध हटाए गए',
     appWrongPassword: 'गलत पासवर्ड',
     appCompareFailed: 'तुलना विफल: {error}',
+    appCompareSection: 'अनुभाग {n}',
     appCompareResult: 'तुलना परिणाम',
     appCompareWithPrefix: 'इससे तुलना: ',
     appCompareStats: ': {added} अनुच्छेद जोड़े गए, {removed} हटाए गए, {changed} बदले गए',
@@ -4656,6 +4710,7 @@ export const appStrings = defineStrings({
     appIndentLeft: 'बायाँ इंडेंट',
     appIndentRight: 'दायाँ इंडेंट',
     appIndentFirstLine: 'पहली पंक्ति का इंडेंट',
+    appParaUnitChars: 'वर्ण',
     appSpaceBefore: 'पहले रिक्ति',
     appSpaceAfter: 'बाद में रिक्ति',
     appInsertEquation: 'समीकरण सम्मिलित करें',
@@ -4696,6 +4751,7 @@ export const appStrings = defineStrings({
     appStyleNamePlaceholder: 'शैली का नाम',
   },
   'zh-TW': {
+    appExportRedline: '匯出比較修訂稿',
     appClose: '關閉',
     appCancel: '取消',
     appOk: '確定',
@@ -4778,6 +4834,7 @@ export const appStrings = defineStrings({
     appProtectionRemoved: '已解除限制編輯',
     appWrongPassword: '密碼不正確',
     appCompareFailed: '比較失敗: {error}',
+    appCompareSection: '第 {n} セクション',
     appCompareResult: '比較結果',
     appCompareWithPrefix: '與 ',
     appCompareStats: ' 相比:新增 {added} 段,刪除 {removed} 段,修改 {changed} 段',
@@ -4902,6 +4959,7 @@ export const appStrings = defineStrings({
     appIndentLeft: '左縮排',
     appIndentRight: '右縮排',
     appIndentFirstLine: '首行縮排',
+    appParaUnitChars: '字元',
     appSpaceBefore: '段落前間距',
     appSpaceAfter: '段落後間距',
     appInsertEquation: '插入方程式',

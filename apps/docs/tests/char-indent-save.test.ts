@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import { afterEach, describe, expect, it } from 'vitest'
 import { Editor } from '@tiptap/core'
 import { parseDocx, saveDocx } from '@genoffice/docx-engine'
@@ -26,7 +27,7 @@ async function openEditor() {
   const parsed = await parseDocx(await buildDocx({ bodyXml: BODY, stylesXml: STYLES }))
   const editor = new Editor({ element: document.createElement('div'), extensions: editorExtensions })
   editors.push(editor)
-  editor.commands.setContent(blocksToPmDoc(parsed.blocks) as never)
+  editor.chain().setMeta('addToHistory', false).setContent(blocksToPmDoc(parsed.blocks) as never).run()
   return { editor, parsed }
 }
 
@@ -90,4 +91,35 @@ describe('character-unit indents: saving a native indent edit', () => {
       charIndents: { firstLine: 200 },
     })
   })
+})
+
+it('writes the chosen character unit without freezing an inherited indent on other paragraphs', async () => {
+  const { editor, parsed } = await openEditor()
+  setParaAttrs(editor, { indentFirstLineChars: 300 }, { from: 1, to: 2 })
+  const plan = pmDocToSavePlan(editor.getJSON() as PmNode, parsed.blocks)
+  expect(plan.changedCount).toBe(1)
+  const reopened = await parseDocx(await saveDocx(parsed, plan.saveBlocks))
+  expect(reopened.blocks[0]?.format).toMatchObject({ charIndents: { firstLine: 300 }, indentFirstLine: 720 })
+  expect(reopened.blocks[1]?.rawPPr).toBe(parsed.blocks[1]?.rawPPr)
+  expect(editor.commands.undo()).toBe(true)
+  expect(pmDocToSavePlan(editor.getJSON() as PmNode, parsed.blocks).changedCount).toBe(0)
+})
+
+it('keeps the native character indent proportional when the first run changes font size', async () => {
+  const { editor, parsed } = await openEditor()
+  setParaAttrs(editor, { indentFirstLineChars: 200 }, { from: 1, to: 2 })
+  editor.chain().setTextSelection({ from: 1, to: 2 }).setMark('docTextStyle', { sizeHalfPoints: 36 }).run()
+  expect(editor.view.dom.querySelector('p')?.style.textIndent).toBe('36pt')
+  const plan = pmDocToSavePlan(editor.getJSON() as PmNode, parsed.blocks)
+  const reopened = await parseDocx(await saveDocx(parsed, plan.saveBlocks))
+  expect(reopened.blocks[0]?.format).toMatchObject({ indentFirstLine: 720, directCharIndents: { firstLine: 200 } })
+})
+
+it('can replace an inherited indent with the same absolute width', async () => {
+  const { editor, parsed } = await openEditor()
+  setParaAttrs(editor, { indentFirstLine: 480 }, { from: 1, to: 2 })
+  const plan = pmDocToSavePlan(editor.getJSON() as PmNode, parsed.blocks)
+  const reopened = await parseDocx(await saveDocx(parsed, plan.saveBlocks))
+  expect(reopened.blocks[0]?.originalXml).toContain('w:firstLineChars="0"')
+  expect(reopened.blocks[0]?.format).toEqual({ indentFirstLine: 480 })
 })

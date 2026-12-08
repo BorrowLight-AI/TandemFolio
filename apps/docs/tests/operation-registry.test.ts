@@ -1,8 +1,12 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import { Editor } from '@tiptap/core'
 import {
   generateTocFieldXml,
   PAGE_MARK,
   TOTAL_PAGES_MARK,
+  readSections,
+  parseDocx,
+  buildBlankDocx,
   type NoteInfo,
   type SourceInfo,
 } from '@genoffice/docx-engine'
@@ -49,6 +53,33 @@ function createEditorWithBlocks(texts: readonly string[]): Editor {
 }
 
 describe('DOCX operation registry', () => {
+  it('inserts two pictures in an even-page footer and keeps them when editing the text in either order', async () => {
+    const editor = createEditor('Body')
+    const sections = readSections(await parseDocx(await buildBlankDocx()))
+    const runtime = { ...services, getSectionLayoutState: () => sections, getHeaderFooterValue: () => ({ text: 'Legal' }) }
+    const target = { sectionIndex: 0, kind: 'footer', variant: 'even' }
+    const data = new TextEncoder().encode('GIF87a').buffer
+    const args = { ...target, blobId: 'logo', name: 'logo.gif', size: data.byteLength, data, widthPx: 80, heightPx: 32, alignment: 'right' }
+    const insert = (extra: Record<string, unknown> = {}) => executeDocxOperation(editor, { operation: 'docx.header_footer.insert_image_staged', arguments: { ...args, ...extra } }, runtime)
+    const value = () => editor.state.doc.firstChild!.attrs.sectionSettingsOverride?.headerFooterEdits[0].value
+    expect(docxOperationCatalog.operations.find(op => op.id === 'docx.header_footer.insert_image')).toMatchObject({ visibility: 'agent', undoable: true, atomic: true })
+    for (const invalid of [{ name: 'logo.png' }, { widthPx: 4097 }, { sectionIndex: 8 }]) {
+      expect(await insert(invalid)).toMatchObject({ ok: false, error: 'invalid_arguments' })
+      expect(value()).toBeUndefined()
+    }
+    expect(await insert()).toMatchObject({ ok: true, output: { ...target, changed: true } })
+    expect(value()).toMatchObject({ text: 'Legal', preserveContent: true, picturesToInsert: [{ mime: 'image/gif', base64: 'R0lGODdh', align: 'right' }] })
+    expect(editor.commands.undo()).toBe(true)
+    expect(value()).toBeUndefined()
+    expect(editor.commands.redo()).toBe(true)
+    expect(await executeDocxOperation(editor, { operation: 'docx.header_footer.set_text', arguments: { ...target, text: 'Revised footer' } }, runtime)).toMatchObject({ ok: true })
+    expect(value()).toMatchObject({ text: 'Revised footer', picturesToInsert: [{ widthPx: 80 }] })
+    expect(value().preserveContent).toBeFalsy()
+    expect(await insert({ widthPx: 44 })).toMatchObject({ ok: true })
+    expect(value().picturesToInsert.map((p: { widthPx: number }) => p.widthPx)).toEqual([80, 44])
+    expect(value().preserveContent).toBeFalsy()
+    expect(value().text).toBe('Revised footer')
+  })
   it('declares bounded deterministic DOCX WordArt insertion', () => {
     const descriptor = docxOperationCatalog.operations.find(
       (operation) => operation.id === 'docx.wordart.insert',
@@ -460,7 +491,7 @@ describe('DOCX operation registry', () => {
       inputSchema: {
         properties: {
           decision: { type: 'string', enum: ['accept', 'reject'] },
-          scope: { type: 'string', enum: ['current', 'all'] },
+          scope: { type: 'string', enum: ['current', 'all', 'index'] },
         },
         required: ['decision', 'scope'],
         additionalProperties: false,
@@ -497,6 +528,8 @@ describe('DOCX operation registry', () => {
       },
     })
     editors.push(editor)
+    await expect(executeDocxOperation(editor, { operation: 'docx.revision.list', arguments: {} }, services))
+      .resolves.toMatchObject({ ok: true, output: { total: 1, revisions: [{ index: 0, author: 'Agent', kind: 'ins' }] } })
     await expect(
       executeDocxOperation(
         editor,
@@ -7360,6 +7393,18 @@ describe('DOCX operation registry', () => {
         .child(0)
         .marks.find((mark) => mark.type.name === 'docTextStyle')?.attrs,
     ).toMatchObject({ color: 'FF0000', fontAscii: 'Arial' })
+  })
+
+  it('sets a first-line character indent through the existing paragraph style transaction', async () => {
+    const editor = createEditor('Indented paragraph')
+    const result = await executeDocxOperation(editor, {
+      operation: 'docx.paragraph.set_style',
+      arguments: { target: { blockIndexes: [0] }, style: { indentFirstLineChars: 250 }, fields: ['indentFirstLineChars'] },
+    }, services)
+    expect(result).toMatchObject({ ok: true })
+    expect(editor.state.doc.child(0).attrs.indentFirstLineChars).toBe(250)
+    expect(editor.commands.undo()).toBe(true)
+    expect(editor.state.doc.child(0).attrs.indentFirstLineChars).toBeNull()
   })
 
   it('sets DOCX paragraph style through one native undo transaction', async () => {

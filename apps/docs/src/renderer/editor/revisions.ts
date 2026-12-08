@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors: resolve Word paragraph-mark revisions through the mounted editor.
 /**
  * Word revisions (track changes) support for the TipTap editor.
  *
@@ -9,19 +10,33 @@
  * then deleted while tracking): the text never existed in the base document,
  * so both accepting and rejecting remove it.
  */
+import { reviewTextboxRuns } from './textbox-review'
 import { Extension, type Editor } from '@tiptap/core'
+import { readTrackedChangeRecords, applyTrackedChangesXml, type TrackedChangeRecord } from '@genoffice/docx-engine'
+import type { HeaderFooterRevision, TableModel, TextboxDisplay } from '@genoffice/docx-engine'
+import type { SectionSettingsOverride } from './section-layout'
 import type { Node as PmNode } from '@tiptap/pm/model'
-import { Plugin, PluginKey, TextSelection } from '@tiptap/pm/state'
+import { Plugin, PluginKey, TextSelection, type Transaction } from '@tiptap/pm/state'
 import {
   AddMarkStep,
+  canJoin,
   Mapping,
   RemoveMarkStep,
   ReplaceAroundStep,
   ReplaceStep,
 } from '@tiptap/pm/transform'
 import { t } from '../i18n/locale'
+import { removeTrackedColumn } from './table-actions'
+import { nestedTableRevisions, reviewNestedTable } from './nested-table-review'
 
 export interface RevisionRange {
+  moveName?: string
+  story?: HeaderFooterRevision
+  protectedRecord?: TrackedChangeRecord
+  nestedKey?: string
+  rows?: RevisionRange[]
+  column?: { table: number; index: number; cells: { from: number; to: number }[] }
+  textboxParagraph?: { box: number; para: number }
   from: number
   to: number
   kind:
@@ -29,6 +44,8 @@ export interface RevisionRange {
     | 'del'
     | 'both'
     | 'pPrChange'
+    | 'paraMarkDel'
+    | 'paraMarkIns'
     | 'moveFrom'
     | 'moveTo'
     | 'rPrChange'
@@ -68,6 +85,7 @@ const PARAGRAPH_FORMAT_FIELDS = [
   'indentLeft',
   'indentRight',
   'indentFirstLine',
+  'indentFirstLineChars',
   'spaceBefore',
   'spaceAfter',
   'pageBreakBefore',
@@ -127,6 +145,50 @@ function formatSnapshot(node: PmNode): Record<string, unknown> {
   return snapshot
 }
 
+const PARAGRAPH_MARKS = [
+  ['paraMarkIns', 'ins'],
+  ['paraMarkDel', 'del'],
+] as const
+
+type ParagraphMarkKind = (typeof PARAGRAPH_MARKS)[number][0]
+
+function markCredit(node: PmNode, kind: ParagraphMarkKind): { author: string; date?: string } | null {
+  if (!node.attrs[kind]) return null
+  try {
+    const { author, date } = JSON.parse(node.attrs[kind])
+    return { author: String(author ?? ''), ...(date ? { date: String(date) } : {}) }
+  } catch {
+    return null
+  }
+}
+
+/** Word Compare marks both the paragraph separator and all its runs. One decision resolves the pair. */
+function wholeParagraphRevision(node: PmNode) {
+  if (!node.isTextblock || (node.childCount === 0 && node.attrs.sourceCellParagraph == null)) return null
+  for (const [record, kind] of PARAGRAPH_MARKS) {
+    const credit = markCredit(node, record)
+    if (!credit) continue
+    const opposite = kind === 'ins' ? 'del' : 'ins'
+    const sameWrite = node.content.content.every(
+      (child) =>
+        child.isText &&
+        !child.marks.some((mark) => mark.type.name === opposite) &&
+        child.marks.some(
+          (mark) =>
+            mark.type.name === kind &&
+            mark.attrs.author === credit.author &&
+            (mark.attrs.date ?? null) === (credit.date ?? null),
+        ),
+    )
+    if (sameWrite) {
+      const move = node.firstChild?.marks.find(m => m.type.name === kind)?.attrs.move
+      const moveName = move && node.content.content.every(child => child.marks.some(m => m.type.name === kind && m.attrs.move === move)) ? String(move) : undefined
+      return { ...credit, kind, moveName }
+    }
+  }
+  return null
+}
+
 /** contiguous revision ranges in document order (adjacent same-kind ranges merged) */
 export function collectRevisions(doc: PmNode): RevisionRange[] {
   const out: RevisionRange[] = []
@@ -135,9 +197,47 @@ export function collectRevisions(doc: PmNode): RevisionRange[] {
   // Text ins/del marks inside such a row/cell belong to the same revision and
   // are suppressed in the text pass (Word: one revision per inserted/deleted row).
   const tableRevs: RevisionRange[] = []
+  let trackedVerticalMerge = false
   const suppressed: Array<{ from: number; to: number; kind: 'ins' | 'del' }> = []
+  const wholeParagraphs = new Set<PmNode>()
   doc.forEach((node, pos) => {
-    const revision = node.attrs?.blockRevision as {
+    if (node.type.name === 'docProtected') {
+      const boxes = node.attrs.textboxes as TextboxDisplay[] | null
+      const raw = node.attrs.protectedRevisionXml as string | null
+      if (raw) {
+        const owned = new Set(boxes?.filter(b => !b.readOnly && b.txbxIndex !== undefined)
+          .flatMap(b => b.paras.flatMap(p => p.pPrChangeInfo?.id ? [p.pPrChangeInfo.id] : [])))
+        for (const id of node.attrs.reviewedTextboxProperties ?? []) owned.add(id)
+        const seen = new Set<string>()
+        for (const record of readTrackedChangeRecords(raw)) {
+          if (record.tag === 'w:pPrChange' && record.id && owned.has(record.id)) continue
+          if (node.attrs.blockRevision?.id === record.id && node.attrs.blockRevision?.kind === record.kind) continue
+          const key = JSON.stringify([record.kind, record.id, record.author, record.date])
+          if (record.id && seen.has(key)) continue
+          seen.add(key)
+          const kind = record.kind === 'formatting' ? 'rPrChange' : record.kind === 'move'
+            ? (record.tag === 'w:moveFrom' ? 'moveFrom' : 'moveTo') : record.kind
+          out.push({ from: pos, to: pos + node.nodeSize, kind, author: record.author ?? '', date: record.date, protectedRecord: record })
+        }
+      }
+      boxes?.forEach((box, boxIndex) => {
+        if (box.readOnly || box.txbxIndex === undefined) return
+        box.paras.forEach((para, paraIndex) => {
+          if (!para.pPrChangeInfo) return
+          out.push({
+            from: pos,
+            to: pos + node.nodeSize,
+            kind: 'pPrChange',
+            author: para.pPrChangeInfo.author,
+            date: para.pPrChangeInfo.date,
+            textboxParagraph: { box: boxIndex, para: paraIndex },
+          })
+        })
+      })
+    }
+    const paragraphRevision = wholeParagraphRevision(node)
+    if (paragraphRevision) wholeParagraphs.add(node)
+    const revision = (node.attrs?.blockRevision ?? paragraphRevision) as {
       kind?: 'ins' | 'del'
       author?: string
       date?: string
@@ -147,13 +247,19 @@ export function collectRevisions(doc: PmNode): RevisionRange[] {
       from: pos,
       to: pos + node.nodeSize,
       kind: revision.kind === 'ins' ? 'blockIns' : 'blockDel',
+      ...(paragraphRevision?.moveName ? { moveName: paragraphRevision.moveName } : {}),
       author: revision.author ?? '',
       ...(revision.date ? { date: revision.date } : {}),
     })
-    suppressed.push({ from: pos, to: pos + node.nodeSize, kind: revision.kind })
+    if (!paragraphRevision) suppressed.push({ from: pos, to: pos + node.nodeSize, kind: revision.kind })
   })
   doc.descendants((node, pos) => {
     const name = node.type.name
+    if (name === 'docNestedTable' && node.attrs.model) {
+      for (const { key, kind, author, date } of nestedTableRevisions(node.attrs.model as TableModel))
+        out.push({ from: pos, to: pos + node.nodeSize, kind, author, date, nestedKey: key })
+      return false
+    }
     if (name !== 'docTableRow' && name !== 'docTableCell' && name !== 'docTableHeader') return
     const isRow = name === 'docTableRow'
     const rev = (isRow ? node.attrs?.rowRevision : node.attrs?.cellRevision) as {
@@ -162,6 +268,7 @@ export function collectRevisions(doc: PmNode): RevisionRange[] {
       date?: string
     } | null
     if (!rev?.kind) return
+    if (isRow && node.content.content.some(cell => cell.attrs.rowspan > 1)) trackedVerticalMerge = true
     tableRevs.push({
       from: pos,
       to: pos + node.nodeSize,
@@ -183,6 +290,22 @@ export function collectRevisions(doc: PmNode): RevisionRange[] {
   // First pass: collect paragraph revisions at any depth, including table cells.
   doc.descendants((node, pos) => {
     if (!PARAGRAPH_NODE_TYPES.has(node.type.name)) return
+    if (node.attrs.sourceCellParagraph != null && !wholeParagraphs.has(node)) {
+      const revision = wholeParagraphRevision(node)
+      if (revision && !isSuppressed(pos, revision.kind)) {
+        wholeParagraphs.add(node)
+        out.push({
+          from: pos, to: pos + node.nodeSize, kind: revision.kind === 'ins' ? 'blockIns' : 'blockDel',
+          author: revision.author, date: revision.date,
+        })
+      }
+    }
+    for (const [record, kind] of PARAGRAPH_MARKS) {
+      const credit = markCredit(node, record)
+      if (credit && !wholeParagraphs.has(node) && !isSuppressed(pos, kind)) {
+        out.push({ from: pos, to: pos + node.nodeSize, kind: record, ...credit })
+      }
+    }
     const pPrChange = node.attrs?.pPrChange as string | null
     const moveRevision = node.attrs?.moveRevision as string | null
     if (pPrChange) {
@@ -202,7 +325,8 @@ export function collectRevisions(doc: PmNode): RevisionRange[] {
         author,
         ...(date ? { date } : {}),
       })
-    } else if (moveRevision === 'from' || moveRevision === 'to') {
+    } else if ((moveRevision === 'from' || moveRevision === 'to') && !wholeParagraphs.has(node) &&
+      !node.content.content.some(child => child.marks.some(m => (m.type.name === 'del' || m.type.name === 'ins') && m.attrs.move))) {
       out.push({
         from: pos,
         to: pos + node.nodeSize,
@@ -214,6 +338,7 @@ export function collectRevisions(doc: PmNode): RevisionRange[] {
 
   // Second pass: collect run-level text revisions (ins/del marks)
   doc.descendants((node, pos) => {
+    if (wholeParagraphs.has(node)) return false
     if (!node.isText) return
     const ins = node.marks.find((m) => m.type.name === 'ins')
     const del = node.marks.find((m) => m.type.name === 'del')
@@ -239,8 +364,9 @@ export function collectRevisions(doc: PmNode): RevisionRange[] {
     if (isSuppressed(pos, kind)) return
     const src = del ?? ins!
     const author = String(src.attrs.author ?? '')
+    const moveName = src.attrs.move ? String(src.attrs.move) : undefined
     const prev = out[out.length - 1]
-    if (prev && prev.to === pos && prev.kind === kind && prev.author === author) {
+    if (prev && prev.to === pos && prev.kind === kind && prev.author === author && prev.moveName === moveName) {
       prev.to = pos + node.nodeSize
     } else {
       out.push({
@@ -248,11 +374,75 @@ export function collectRevisions(doc: PmNode): RevisionRange[] {
         to: pos + node.nodeSize,
         kind,
         author,
+        ...(moveName ? { moveName } : {}),
         ...(src.attrs.date ? { date: String(src.attrs.date) } : {}),
       })
     }
   })
-  out.push(...tableRevs)
+  const byPos = new Map(tableRevs.map(r => [r.from, r]))
+  if (trackedVerticalMerge) {
+    doc.descendants((table, pos) => {
+      if (table.type.name !== 'docTable') return
+      let members: RevisionRange[] = []
+      let until = 0
+      const finish = () => {
+        if (members.length > 1) {
+          const first = members[0]!
+          for (const row of members) byPos.delete(row.from)
+          byPos.set(first.from, { ...first, to: members[members.length - 1]!.to, rows: members })
+        }
+        members = []
+        until = 0
+      }
+      table.forEach((row, rowPos, index) => {
+        const revision = byPos.get(pos + rowPos + 1)
+        const first = members[0]
+        if (!revision || index >= until || (first && (revision.kind !== first.kind ||
+          revision.author !== first.author || revision.date !== first.date))) finish()
+        if (!revision) return
+        members.push(revision)
+        const height = row.content.content.reduce((n, cell) => Math.max(n, cell.attrs.rowspan ?? 1), 1)
+        until = Math.max(until, index + height)
+      })
+      finish()
+      return false
+    })
+  }
+  if (tableRevs.some(r => r.kind === 'cellIns' || r.kind === 'cellDel')) {
+    doc.descendants((table, pos) => {
+      if (table.type.name !== 'docTable') return
+      const width = table.firstChild?.childCount ?? 0
+      if (width < 2 || table.content.content.some(row => row.childCount !== width ||
+          row.content.content.some(cell => cell.attrs.colspan !== 1 || cell.attrs.rowspan !== 1))) return
+      const columns: RevisionRange[][] = Array.from({ length: width }, () => [])
+      table.forEach((row, rowPos) => row.forEach((_cell, cellPos, index) => {
+        const revision = byPos.get(pos + rowPos + cellPos + 2)
+        if (revision) columns[index]!.push(revision)
+      }))
+      // A structural column has a cell record on every row and a surviving grid column.
+      if (columns.every(cells => cells.length)) return
+      columns.forEach((cells, index) => {
+        if (cells.length !== table.childCount) return
+        const first = cells[0]!
+        if (!cells.every(r => r.kind === first.kind && r.author === first.author && r.date === first.date)) return
+        for (const cell of cells) byPos.delete(cell.from)
+        byPos.set(first.from, {...first, column: { table: pos, index, cells }})
+      })
+    })
+  }
+  out.push(...byPos.values())
+  const stories = doc.attrs.headerFooterReview as HeaderFooterRevision[] | null
+  if (stories?.length) {
+    const edited = new Set<string>()
+    doc.forEach(node => {
+      const override = node.attrs.sectionSettingsOverride as SectionSettingsOverride | null
+      for (const e of override?.headerFooterEdits ?? []) edited.add(`${override!.sectionIndex}/${e.kind}/${e.variant}`)
+    })
+    for (const story of stories) {
+      if (!story.decision && !story.slots.some(slot => edited.has(slot)))
+        out.push({ from: doc.content.size, to: doc.content.size, kind: story.kind, author: story.author, date: story.date, story })
+    }
+  }
   return out.sort((a, b) => a.from - b.from)
 }
 
@@ -266,13 +456,119 @@ function stripTrackMarker(raw: string | null, tag: string, container: string): s
   return out
 }
 
+/** A native row or column can mark its paragraph ends and runs under the same author. */
+function clearTableCompanions(
+  tr: Transaction, pos: number, node: PmNode, kind: 'ins' | 'del', owner: RevisionRange,
+) {
+  const boundary = kind === 'ins' ? 'paraMarkIns' : 'paraMarkDel'
+  const same = (credit: { author?: string; date?: string | null }) =>
+    credit.author === owner.author && (credit.date ?? '') === (owner.date ?? '')
+  node.descendants((child, offset) => {
+    const at = pos + 1 + offset
+    const credit = markCredit(child, boundary)
+    if (credit && same(credit)) tr.setNodeMarkup(at, undefined, { ...child.attrs, [boundary]: null })
+    for (const mark of child.marks) {
+      if (mark.type.name === kind && same(mark.attrs)) tr.removeMark(at, at + child.nodeSize, mark)
+    }
+  })
+}
+
 function applyRevisions(editor: Editor, ranges: RevisionRange[], mode: 'accept' | 'reject'): void {
   if (ranges.length === 0) return
   const { state } = editor
+  ranges = ranges.flatMap(range => range.rows ?? [range])
+  const moves = new Set(ranges.flatMap(r => r.moveName ? [r.moveName] : []))
+  if (moves.size) {
+    const pairs = collectRevisions(state.doc).filter(r => r.moveName && moves.has(r.moveName))
+    ranges = [...ranges.filter(r => !r.moveName), ...pairs]
+  }
   const tr = state.tr
   tr.setMeta(TRACK_IGNORE, true)
-  // reverse order keeps earlier positions valid while later ranges mutate
-  for (const r of [...ranges].sort((a, b) => b.from - a.from)) {
+  const stories = new Set(ranges.flatMap(range => range.story ? [range.story] : []))
+  if (stories.size) {
+    tr.setDocAttribute('headerFooterReview', (state.doc.attrs.headerFooterReview as HeaderFooterRevision[])
+      .map(story => stories.has(story) ? { ...story, decision: mode } : story))
+  }
+  const nested = new Map<number, Set<string>>()
+  for (const r of ranges) if (r.nestedKey) {
+    const keys = nested.get(r.from) ?? new Set<string>()
+    keys.add(r.nestedKey)
+    nested.set(r.from, keys)
+  }
+  // Resolve local ranges from the end, then whole columns against the surviving grid.
+  for (const r of [...ranges].sort((a, b) => Number(!!a.column) - Number(!!b.column) || b.from - a.from || (b.protectedRecord?.ordinal ?? 0) - (a.protectedRecord?.ordinal ?? 0))) {
+    if (r.story) continue
+    if (r.protectedRecord) {
+      const at = tr.mapping.map(r.from, -1), node = tr.doc.nodeAt(at)
+      if (!node?.attrs.protectedRevisionXml) continue
+      const record = r.protectedRecord
+      const filter = record.id ? { ids: [record.id], author: record.author, type: ({
+        ins: 'insertion', del: 'deletion', formatting: 'formatting', move: 'move',
+      } as const)[record.kind] } : { ordinal: record.ordinal }
+      const result = applyTrackedChangesXml(node.attrs.protectedRevisionXml, mode, filter)
+      if (result.applied) {
+        const decision = {record,mode}
+        tr.setNodeMarkup(at, undefined, { ...node.attrs, protectedRevisionXml: result.xml,
+          ...(node.attrs.textboxes ? {textboxes:reviewTextboxRuns(node.attrs.textboxes,decision),
+            protectedTextboxDecisions:[...(node.attrs.protectedTextboxDecisions ?? []),decision]} : {}) })
+      }
+      continue
+    }
+    if (r.nestedKey) {
+      const keys = nested.get(r.from)
+      if (keys) {
+        const at = tr.mapping.map(r.from), node = tr.doc.nodeAt(at)
+        if (node?.type.name === 'docNestedTable') tr.setNodeMarkup(at, undefined, {
+          ...node.attrs, model: reviewNestedTable(node.attrs.model, keys, mode),
+        })
+        nested.delete(r.from)
+      }
+      continue
+    }
+    if (r.column) {
+      const drop = mode === 'accept' ? r.kind === 'cellDel' : r.kind === 'cellIns'
+      if (drop) {
+        const table = r.column.table
+        const start = tr.mapping.map(table, -1)
+        const end = tr.mapping.map(table + state.doc.nodeAt(table)!.nodeSize, 1)
+        if (end > start && tr.doc.nodeAt(start)?.type.name === 'docTable') removeTrackedColumn(tr, start, r.column.index)
+      } else {
+        const mark = r.kind === 'cellIns' ? 'ins' : 'del'
+        for (const range of r.column.cells) {
+          const mapped = tr.mapping.mapResult(range.from)
+          const pos = mapped.pos
+          const cell = tr.doc.nodeAt(pos)
+          if (mapped.deleted || cell?.attrs.cellRevision?.kind !== mark) continue
+          tr.setNodeMarkup(pos, undefined, { ...cell.attrs, cellRevision: null,
+            rawTcPr: stripTrackMarker(cell.attrs.rawTcPr, 'w:' + r.kind, 'w:tcPr') })
+          clearTableCompanions(tr, pos, cell, mark, r)
+        }
+      }
+      continue
+    }
+    if (r.textboxParagraph) {
+      const { box, para } = r.textboxParagraph
+      const node = tr.doc.nodeAt(r.from)
+      const boxes = node?.attrs.textboxes as TextboxDisplay[] | null
+      const original = boxes?.[box]?.paras[para]
+      if (!node || !boxes || !original?.pPrChangeInfo) continue
+      const { pPrChangeInfo, pPrChangeOld, ...current } = original
+      const resolved =
+        mode === 'reject' && pPrChangeOld
+          ? { ...pPrChangeOld, runs: current.runs, pPrResolved: mode }
+          : { ...current, pPrResolved: mode }
+      const textboxes = boxes.map((entry, i) =>
+        i === box
+          ? {
+              ...entry,
+              paras: entry.paras.map((paragraph, j) => (j === para ? resolved : paragraph)),
+            }
+          : entry,
+      )
+      tr.setNodeMarkup(r.from, undefined, { ...node.attrs, textboxes,
+        reviewedTextboxProperties: [...(node.attrs.reviewedTextboxProperties ?? []), pPrChangeInfo.id] })
+      continue
+    }
     if (r.kind === 'blockIns' || r.kind === 'blockDel') {
       const revisionKind = r.kind === 'blockIns' ? 'ins' : 'del'
       const removeNode = mode === 'accept' ? revisionKind === 'del' : revisionKind === 'ins'
@@ -280,13 +576,32 @@ function applyRevisions(editor: Editor, ranges: RevisionRange[], mode: 'accept' 
       const node = tr.doc.nodeAt(nodePos)
       if (!node) continue
       if (removeNode) {
-        if (tr.doc.childCount > 1) tr.delete(nodePos, nodePos + node.nodeSize)
+        if (tr.doc.resolve(nodePos).parent.childCount > 1) tr.delete(nodePos, nodePos + node.nodeSize)
+        else tr.replaceWith(nodePos, nodePos + node.nodeSize, state.schema.nodes.docParagraph.create())
       } else {
-        tr.setNodeMarkup(nodePos, undefined, { ...node.attrs, blockRevision: null })
+        const mark = revisionKind === 'ins' ? 'paraMarkIns' : 'paraMarkDel'
+        tr.setNodeMarkup(nodePos, undefined, { ...node.attrs, blockRevision: null, [mark]: null, ...(r.moveName ? { moveRevision: null } : {}) })
+        if (node.isTextblock) tr.removeMark(nodePos, nodePos + node.nodeSize, state.schema.marks[revisionKind])
       }
       continue
     }
 
+    if (r.kind === 'paraMarkDel' || r.kind === 'paraMarkIns') {
+      const pos = tr.mapping.map(r.from, 1)
+      const node = tr.doc.nodeAt(pos)
+      if (!node?.attrs[r.kind]) continue
+      tr.setNodeMarkup(pos, undefined, { ...node.attrs, [r.kind]: null })
+      const after = pos + node.nodeSize
+      const next = tr.doc.resolve(after).nodeAfter
+      if ((mode === 'accept') === (r.kind === 'paraMarkDel') && next?.isTextblock && canJoin(tr.doc, after)) {
+        // The joined text keeps the first paragraph's formatting and the next paragraph's separator.
+        tr.join(after)
+        tr.setNodeMarkup(pos, undefined, {
+          ...node.attrs, paraMarkIns: next.attrs.paraMarkIns, paraMarkDel: next.attrs.paraMarkDel,
+        })
+      }
+      continue
+    }
     if (r.kind === 'pPrChange') {
       const $pos = state.doc.resolve(r.from + 1)
       if ($pos.parent.attrs && $pos.parent.attrs.pPrChange != null) {
@@ -412,16 +727,17 @@ function applyRevisions(editor: Editor, ranges: RevisionRange[], mode: 'accept' 
       const isRow = r.kind === 'rowIns' || r.kind === 'rowDel'
       const revKind = r.kind === 'rowIns' || r.kind === 'cellIns' ? 'ins' : 'del'
       const removeNode = mode === 'accept' ? revKind === 'del' : revKind === 'ins'
-      const node = state.doc.nodeAt(r.from)
+      const pos = tr.mapping.map(r.from)
+      const node = tr.doc.nodeAt(pos)
       if (!node) continue
       if (removeNode && isRow) {
         // accepting a deleted row / rejecting an inserted row = remove the whole row; if it is the only row, remove the whole table
-        const $pos = state.doc.resolve(r.from)
+        const $pos = tr.doc.resolve(pos)
         if ($pos.parent.childCount <= 1) tr.delete($pos.before(), $pos.after())
-        else tr.delete(r.from, r.to)
+        else tr.delete(pos, pos + node.nodeSize)
       } else if (removeNode) {
         // a cell cannot be removed outright (table grid self-repair would re-add an empty one): clear it in place and strip the marker
-        tr.setNodeMarkup(r.from, undefined, {
+        tr.setNodeMarkup(pos, undefined, {
           ...node.attrs,
           cellRevision: null,
           rawTcPr: stripTrackMarker(
@@ -431,7 +747,7 @@ function applyRevisions(editor: Editor, ranges: RevisionRange[], mode: 'accept' 
           ),
         })
         const empty = state.schema.nodes.docParagraph.createAndFill()
-        if (empty) tr.replaceWith(r.from + 1, r.to - 1, empty)
+        if (empty) tr.replaceWith(pos + 1, pos + node.nodeSize - 1, empty)
       } else {
         // keep the content: clear the revision marker and strip the record from the raw trPr/tcPr bytes (takes effect on save)
         const attrs = isRow
@@ -453,13 +769,17 @@ function applyRevisions(editor: Editor, ranges: RevisionRange[], mode: 'accept' 
                 'w:tcPr',
               ),
             }
-        tr.setNodeMarkup(r.from, undefined, attrs)
-        const markType = state.schema.marks[revKind]
-        if (markType) tr.removeMark(r.from + 1, r.to - 1, markType)
+        tr.setNodeMarkup(pos, undefined, attrs)
+        clearTableCompanions(tr, pos, node, revKind, r)
       }
       continue
     }
 
+    if (r.moveName) {
+      const pos = tr.doc.resolve(tr.mapping.map(r.from, 1))
+      if (pos.parent.attrs.moveRevision)
+        tr.setNodeMarkup(pos.before(), undefined, { ...pos.parent.attrs, moveRevision: null })
+    }
     const removeText = mode === 'accept' ? r.kind !== 'ins' : r.kind !== 'del'
     if (removeText) {
       // a revision covering a block's entire content removes the block itself
@@ -511,7 +831,7 @@ function currentRevision(editor: Editor): RevisionRange | null {
   if (ranges.length === 0) return null
   const head = editor.state.selection.head
   return (
-    ranges.find((r) => head >= r.from && head <= r.to) ??
+    ranges.find(r => (r.column?.cells ?? [r]).some(cell => head >= cell.from && head <= cell.to)) ??
     ranges.find((r) => r.from > head) ??
     ranges[0]
   )
@@ -533,14 +853,15 @@ export function rejectCurrentRevision(editor: Editor): boolean {
 
 export interface ApplyDocxRevisionDecisionInput {
   readonly decision: 'accept' | 'reject'
-  readonly scope: 'current' | 'all'
+  readonly scope: 'current' | 'all' | 'index'
+  readonly index?: number
 }
 
 export type ApplyDocxRevisionDecisionResult =
   | {
       readonly ok: true
       readonly decision: 'accept' | 'reject'
-      readonly scope: 'current' | 'all'
+      readonly scope: 'current' | 'all' | 'index'
       readonly matched: number
       readonly remaining: number
       readonly changed: true
@@ -558,12 +879,13 @@ export function applyDocxRevisionDecision(
 ): ApplyDocxRevisionDecisionResult {
   if (
     (input?.decision !== 'accept' && input?.decision !== 'reject') ||
-    (input?.scope !== 'current' && input?.scope !== 'all')
+    (input?.scope !== 'current' && input?.scope !== 'all' && input?.scope !== 'index') ||
+    (input.scope === 'index' ? !Number.isSafeInteger(input.index) || input.index! < 0 : input.index !== undefined)
   ) {
     return {
       ok: false,
       error: 'invalid_arguments',
-      message: 'DOCX revision decisions require accept/reject and current/all.',
+      message: 'Choose current, all, or a nonnegative revision index.',
     }
   }
   const revisions = collectRevisions(editor.state.doc)
@@ -574,7 +896,9 @@ export function applyDocxRevisionDecision(
       message: 'The mounted DOCX document has no revisions to handle.',
     }
   }
-  const targets = input.scope === 'all' ? revisions : [currentRevision(editor)!]
+  if (input.scope === 'index' && !revisions[input.index!])
+    return { ok: false, error: 'invalid_arguments', message: 'Revision index is outside this document.' }
+  const targets = input.scope === 'all' ? revisions : [input.scope === 'index' ? revisions[input.index!]! : currentRevision(editor)!]
   applyRevisions(editor, targets, input.decision)
   return {
     ok: true,

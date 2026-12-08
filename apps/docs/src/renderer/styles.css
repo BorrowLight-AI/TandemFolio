@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors for the mounted Word comparison and review UI. */
 /* Per-app accent (word-blue family) + docs-only tokens.
  * Shared chrome tokens come from @genoffice/ui/tokens.css. */
 :root {
@@ -1649,6 +1650,13 @@ button {
   border-radius: 6px;
   box-shadow: var(--docs-shadow-menu);
   padding: 5px;
+}
+
+.compare-options label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
 }
 
 .layout-menu button {

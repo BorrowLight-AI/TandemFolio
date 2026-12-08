@@ -1361,7 +1361,8 @@
         "document"
       ],
       "effects": [
-        "view"
+        "view",
+        "persistence"
       ],
       "family": "document",
       "format": "docx",
@@ -1369,6 +1370,50 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "compareComments": {
+            "description": "Include document comments and their ranges (default true).",
+            "type": "boolean"
+          },
+          "compareFields": {
+            "description": "Compare field instructions and cached results (default true).",
+            "type": "boolean"
+          },
+          "compareNotes": {
+            "description": "Include footnote and endnote text (default true).",
+            "type": "boolean"
+          },
+          "compareTextBoxes": {
+            "description": "Compare anchored text box contents (default true).",
+            "type": "boolean"
+          },
+          "detectMoves": {
+            "description": "Group matching moved text in the body (default true).",
+            "type": "boolean"
+          },
+          "exportRedline": {
+            "description": "Write an independent tracked-changes DOCX copy.",
+            "type": "boolean"
+          },
+          "granularity": {
+            "description": "Level of detail for text revisions (default word).",
+            "enum": [
+              "word",
+              "char"
+            ],
+            "type": "string"
+          },
+          "ignore": {
+            "description": "Text differences to ignore in the preview and the exported copy.",
+            "items": {
+              "enum": [
+                "case",
+                "whitespace"
+              ],
+              "type": "string"
+            },
+            "maxItems": 2,
+            "type": "array"
+          },
           "path": {
             "maxLength": 1024,
             "minLength": 1,
@@ -1397,8 +1442,16 @@
           "identical": {
             "type": "boolean"
           },
+          "moved": {
+            "minimum": 0,
+            "type": "integer"
+          },
           "otherName": {
             "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          },
+          "redlinePath": {
             "minLength": 1,
             "type": "string"
           },
@@ -1421,8 +1474,8 @@
         ],
         "type": "object"
       },
-      "risk": "low",
-      "summary": "Compare the mounted DOCX with one bounded local DOCX path.",
+      "risk": "medium",
+      "summary": "Compare the mounted original with a revised DOCX, optionally exporting an independent redline.",
       "undoable": false,
       "visibility": "agent"
     },
@@ -1433,7 +1486,8 @@
         "document"
       ],
       "effects": [
-        "view"
+        "view",
+        "persistence"
       ],
       "family": "document",
       "format": "docx",
@@ -1446,12 +1500,55 @@
             "minLength": 1,
             "type": "string"
           },
+          "compareComments": {
+            "description": "Include document comments and their ranges (default true).",
+            "type": "boolean"
+          },
+          "compareFields": {
+            "description": "Compare field instructions and cached results (default true).",
+            "type": "boolean"
+          },
+          "compareNotes": {
+            "description": "Include footnote and endnote text (default true).",
+            "type": "boolean"
+          },
+          "compareTextBoxes": {
+            "description": "Compare anchored text box contents (default true).",
+            "type": "boolean"
+          },
           "data": {
             "additionalProperties": false,
             "description": "Hydrated ArrayBuffer supplied by the live-session host bridge.",
             "properties": {},
             "required": [],
             "type": "object"
+          },
+          "detectMoves": {
+            "description": "Group matching moved text in the body (default true).",
+            "type": "boolean"
+          },
+          "exportRedline": {
+            "type": "boolean"
+          },
+          "granularity": {
+            "description": "Level of detail for text revisions (default word).",
+            "enum": [
+              "word",
+              "char"
+            ],
+            "type": "string"
+          },
+          "ignore": {
+            "description": "Text differences to ignore in the preview and the exported copy.",
+            "items": {
+              "enum": [
+                "case",
+                "whitespace"
+              ],
+              "type": "string"
+            },
+            "maxItems": 2,
+            "type": "array"
           },
           "name": {
             "maxLength": 255,
@@ -1489,8 +1586,16 @@
           "identical": {
             "type": "boolean"
           },
+          "moved": {
+            "minimum": 0,
+            "type": "integer"
+          },
           "otherName": {
             "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          },
+          "redlinePath": {
             "minLength": 1,
             "type": "string"
           },
@@ -1513,7 +1618,7 @@
         ],
         "type": "object"
       },
-      "risk": "low",
+      "risk": "medium",
       "summary": "Compare hydrated staged DOCX bytes with the mounted document.",
       "undoable": false,
       "visibility": "internal"
@@ -2429,6 +2534,280 @@
       "summary": "Update bounded exact DOCX generic-field caches in one transaction.",
       "undoable": true,
       "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "header_footer",
+      "format": "docx",
+      "id": "docx.header_footer.insert_image",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "alignment": {
+            "enum": [
+              "left",
+              "center",
+              "right"
+            ],
+            "type": "string"
+          },
+          "heightPx": {
+            "maximum": 4096,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "header",
+              "footer"
+            ],
+            "type": "string"
+          },
+          "path": {
+            "maxLength": 1024,
+            "type": "string"
+          },
+          "sectionIndex": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "variant": {
+            "enum": [
+              "default",
+              "first",
+              "even"
+            ],
+            "type": "string"
+          },
+          "widthPx": {
+            "maximum": 4096,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sectionIndex",
+          "kind",
+          "variant",
+          "widthPx",
+          "heightPx",
+          "alignment",
+          "path"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "alignment": {
+            "enum": [
+              "left",
+              "center",
+              "right"
+            ],
+            "type": "string"
+          },
+          "changed": {
+            "type": "boolean"
+          },
+          "heightPx": {
+            "maximum": 4096,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "header",
+              "footer"
+            ],
+            "type": "string"
+          },
+          "sectionIndex": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "variant": {
+            "enum": [
+              "default",
+              "first",
+              "even"
+            ],
+            "type": "string"
+          },
+          "widthPx": {
+            "maximum": 4096,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sectionIndex",
+          "kind",
+          "variant",
+          "widthPx",
+          "heightPx",
+          "alignment",
+          "changed"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Add a local inline picture before the existing content of a section header or footer.",
+      "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [
+        "document"
+      ],
+      "family": "header_footer",
+      "format": "docx",
+      "id": "docx.header_footer.insert_image_staged",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "alignment": {
+            "enum": [
+              "left",
+              "center",
+              "right"
+            ],
+            "type": "string"
+          },
+          "blobId": {
+            "type": "string"
+          },
+          "data": {
+            "additionalProperties": false,
+            "properties": {},
+            "required": [],
+            "type": "object"
+          },
+          "heightPx": {
+            "maximum": 4096,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "header",
+              "footer"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "sectionIndex": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "size": {
+            "maximum": 20971520,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "variant": {
+            "enum": [
+              "default",
+              "first",
+              "even"
+            ],
+            "type": "string"
+          },
+          "widthPx": {
+            "maximum": 4096,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sectionIndex",
+          "kind",
+          "variant",
+          "widthPx",
+          "heightPx",
+          "alignment",
+          "blobId",
+          "name",
+          "size",
+          "data"
+        ],
+        "type": "object"
+      },
+      "mutates": true,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "alignment": {
+            "enum": [
+              "left",
+              "center",
+              "right"
+            ],
+            "type": "string"
+          },
+          "changed": {
+            "type": "boolean"
+          },
+          "heightPx": {
+            "maximum": 4096,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "header",
+              "footer"
+            ],
+            "type": "string"
+          },
+          "sectionIndex": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "variant": {
+            "enum": [
+              "default",
+              "first",
+              "even"
+            ],
+            "type": "string"
+          },
+          "widthPx": {
+            "maximum": 4096,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sectionIndex",
+          "kind",
+          "variant",
+          "widthPx",
+          "heightPx",
+          "alignment",
+          "changed"
+        ],
+        "type": "object"
+      },
+      "risk": "medium",
+      "summary": "Add hydrated image bytes to the selected section header or footer.",
+      "undoable": true,
+      "visibility": "internal"
     },
     {
       "atomic": true,
@@ -5984,6 +6363,7 @@
                 "indentLeft",
                 "indentRight",
                 "indentFirstLine",
+                "indentFirstLineChars",
                 "spaceBefore",
                 "spaceAfter",
                 "pageBreakBefore",
@@ -6023,6 +6403,15 @@
                 "minimum": -31680,
                 "type": [
                   "number",
+                  "null"
+                ]
+              },
+              "indentFirstLineChars": {
+                "description": "First-line indent in hundredths of a character (200 = 2 characters).",
+                "maximum": 10000,
+                "minimum": 0,
+                "type": [
+                  "integer",
                   "null"
                 ]
               },
@@ -6247,10 +6636,16 @@
             ],
             "type": "string"
           },
+          "index": {
+            "description": "Zero-based index from docx.revision.list, required for index scope.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "scope": {
             "enum": [
               "current",
-              "all"
+              "all",
+              "index"
             ],
             "type": "string"
           }
@@ -6291,7 +6686,8 @@
           "scope": {
             "enum": [
               "current",
-              "all"
+              "all",
+              "index"
             ],
             "type": "string"
           },
@@ -6310,8 +6706,85 @@
         "type": "object"
       },
       "risk": "medium",
-      "summary": "Accept or reject the current or all DOCX revisions in one bounded operation.",
+      "summary": "Accept or reject one listed change, the current change, or all changes in one undo step.",
       "undoable": true,
+      "visibility": "agent"
+    },
+    {
+      "atomic": true,
+      "compatibilityAliases": [],
+      "context": [
+        "document"
+      ],
+      "effects": [],
+      "family": "revision",
+      "format": "docx",
+      "id": "docx.revision.list",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "maximum": 200,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "mutates": false,
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "revisions": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "author": {
+                  "type": "string"
+                },
+                "date": {
+                  "type": "string"
+                },
+                "index": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "recordId": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "index",
+                "kind",
+                "author"
+              ],
+              "type": "object"
+            },
+            "maxItems": 200,
+            "type": "array"
+          },
+          "total": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "revisions"
+        ],
+        "type": "object"
+      },
+      "risk": "low",
+      "summary": "List pending changes in document order for the current revision.",
+      "undoable": false,
       "visibility": "agent"
     },
     {

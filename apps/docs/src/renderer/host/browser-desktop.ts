@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import type {
   DesktopApi,
   MenuCommand,
@@ -32,6 +33,7 @@ async function openWithInput(accept: string): Promise<File | null> {
     input.type = 'file'
     input.accept = accept
     input.addEventListener('change', () => resolve(input.files?.[0] ?? null), { once: true })
+    input.addEventListener('cancel', () => resolve(null), { once: true })
     input.click()
   })
 }
@@ -44,7 +46,7 @@ async function toOpenResult(file: File, handle?: FileSystemFileHandle): Promise<
   return { path, name: file.name, data, hash: await sha256(data) }
 }
 
-async function openDocx(): Promise<OpenFileResult | null> {
+async function pickDocxFile(): Promise<{ file: File; handle?: FileSystemFileHandle } | null> {
   const picker = window as PickerWindow
   try {
     if (picker.showOpenFilePicker) {
@@ -59,10 +61,10 @@ async function openDocx(): Promise<OpenFileResult | null> {
           },
         ],
       })
-      return handle ? await toOpenResult(await handle.getFile(), handle) : null
+      return handle ? { file: await handle.getFile(), handle } : null
     }
     const file = await openWithInput('.docx')
-    return file ? await toOpenResult(file) : null
+    return file ? { file } : null
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') return null
     throw error
@@ -133,7 +135,14 @@ export function installBrowserDesktop(): void {
     onLanguageChanged: noopSubscription,
     getTheme: async () => 'system',
     onThemeChanged: noopSubscription,
-    openDocx,
+    openDocx: async () => {
+      const picked = await pickDocxFile()
+      return picked ? toOpenResult(picked.file, picked.handle) : null
+    },
+    pickComparisonDocx: async () => {
+      const picked = await pickDocxFile()
+      return picked ? { name: picked.file.name, data: await picked.file.arrayBuffer() } : null
+    },
     openDocxPath: async () => null,
     consumePendingOpenDocx: async () => null,
     consumeNewBlankDoc: async () => true,
@@ -161,6 +170,11 @@ export function installBrowserDesktop(): void {
     },
     writeRecoveryCopy: async () => ({ ok: false }),
     onTeardown: noopSubscription,
+    exportDocxCopy: async (fileName, data) => {
+      if (window.parent !== window) return saveLiveEditorFile({ fileName, data, mode: 'export-copy' })
+      download(fileName, data)
+      return { ok: true, path: `download:${fileName}` }
+    },
     saveDocxAs: saveAs,
     saveDocxNew: saveAs,
     getRecentFiles: async () => [...recent],

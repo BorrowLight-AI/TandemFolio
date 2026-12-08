@@ -1,8 +1,11 @@
+// Modified by TandemFolio contributors. See docs/migration/provenance.md.
 import type { Editor } from '@tiptap/core'
+import { closeHistory } from '@tiptap/pm/history'
 import {
   PAGE_MARK,
   TOTAL_PAGES_MARK,
   type HeaderFooter,
+  type NewImage,
   type Run,
   type SectionInfo,
   type SectionSettings,
@@ -46,6 +49,25 @@ export interface HeaderFooterEdit {
   readonly kind: HeaderFooterKind
   readonly variant: HeaderFooterVariant
   readonly value: HeaderFooter
+}
+
+export function sectionHeaderFooterEdits(overrides: readonly SectionSettingsOverride[]) {
+  return overrides.flatMap(section => (section.headerFooterEdits ?? [])
+    .map(edit => ({ ...edit, sectionIndex: section.sectionIndex })))
+}
+
+export function headerFooterEditAt(
+  edits: ReadonlyArray<HeaderFooterEdit & { sectionIndex: number }>, sections: readonly SectionInfo[],
+  sectionIndex: number, kind: HeaderFooterKind, variant: HeaderFooterVariant,
+): HeaderFooter | null {
+  const key = kind === 'header' ? 'headerRefs' : 'footerRefs'
+  for (let i = sectionIndex; i >= 0; i--) {
+    const edit = edits.find(entry => entry.sectionIndex === i && entry.kind === kind && entry.variant === variant)
+    if (edit) return edit.value
+    const id = sections[i]?.[key][variant]
+    if (id) return edits.find(entry => entry.kind === kind && entry.variant === variant && sections[entry.sectionIndex]?.[key][variant] === id)?.value ?? null
+  }
+  return null
 }
 
 export function applySectionSettingsOverrides(
@@ -532,11 +554,17 @@ export function setSectionPageNumbering(
 
 export function setHeaderFooterValue(
   editor: Editor,
-  input: Omit<SetHeaderFooterTextInput, 'text'> & { readonly value: HeaderFooter },
+  input: Omit<SetHeaderFooterTextInput, 'text'> & { readonly value: HeaderFooter; readonly picture?: NewImage },
   sections: readonly SectionInfo[],
   currentValue: HeaderFooter | null = null,
 ): SetSectionLayoutResult {
-  const section = sections[input.sectionIndex]
+  const slot = input.kind === 'header' ? 'headerRefs' : 'footerRefs'
+  const journal = sectionHeaderFooterEdits(collectSectionSettingsOverrides(editor))
+  // An explicitly shared part uses the same pending edit wherever it is referenced.
+  const id = sections[input.sectionIndex]?.[slot][input.variant]
+  const owner = id ? journal.find(e => e.kind === input.kind && e.variant === input.variant && sections[e.sectionIndex]?.[slot][e.variant] === id) : undefined
+  const sectionIndex = owner?.sectionIndex ?? input.sectionIndex
+  const section = sections[sectionIndex]
   if (!section) {
     return {
       ok: false,
@@ -564,22 +592,31 @@ export function setHeaderFooterValue(
   const existing = edits.find(
     (edit) => edit.kind === input.kind && edit.variant === input.variant,
   )?.value
-  if (JSON.stringify(existing ?? currentValue) === JSON.stringify(input.value)) {
+  let value = input.value
+  if (input.picture) {
+    const pending = existing ?? headerFooterEditAt(journal, sections, sectionIndex, input.kind, input.variant)
+    const base = pending ?? value
+    value = { ...base, preserveContent: pending?.preserveContent ?? !pending,
+      picturesToInsert: [...(base.picturesToInsert ?? []), input.picture] }
+  } else if (existing?.picturesToInsert) {
+    value = { ...value, preserveContent: false, picturesToInsert: existing.picturesToInsert }
+  }
+  if (!input.picture && JSON.stringify(existing ?? currentValue) === JSON.stringify(value)) {
     return { ok: true, changed: false }
   }
   const nextEdit: HeaderFooterEdit = {
     kind: input.kind,
     variant: input.variant,
-    value: input.value,
+    value,
   }
   editor.view.dispatch(
-    editor.state.tr.setNodeMarkup(anchor.pos, undefined, {
+    closeHistory(editor.state.tr.setNodeMarkup(anchor.pos, undefined, {
       ...anchor.attrs,
       sectionSettingsOverride: {
-        ...(current?.sectionIndex === input.sectionIndex ? current : {}),
-        sectionIndex: input.sectionIndex,
+        ...(current?.sectionIndex === sectionIndex ? current : {}),
+        sectionIndex,
         settings:
-          current?.sectionIndex === input.sectionIndex ? current.settings : section.settings,
+          current?.sectionIndex === sectionIndex ? current.settings : section.settings,
         headerFooterEdits: [
           ...edits.filter(
             (edit) => edit.kind !== input.kind || edit.variant !== input.variant,
@@ -587,7 +624,7 @@ export function setHeaderFooterValue(
           nextEdit,
         ],
       },
-    }),
+    })),
   )
   return { ok: true, changed: true }
 }

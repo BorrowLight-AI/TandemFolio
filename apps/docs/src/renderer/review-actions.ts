@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 /**
  * Review-tab actions: footnotes/endnotes, comments, revisions, ink
  * annotations, document protection and compare. Extracted from App.tsx; the
@@ -7,6 +8,7 @@
 import type { Editor } from '@tiptap/core'
 import {
   nextNoteId,
+  type ParsedDocFull,
   type CommentInfo,
   type DocProtection,
   type NoteInfo,
@@ -20,7 +22,7 @@ import {
   replyDocxComment,
   setDocxCommentResolved,
 } from './editor/comments'
-import { compareDocxBytes, type CompareEntry } from './editor/compare'
+import { compareDocxBytes, type CompareEntry, type DocumentComparisonOptions } from './editor/compare'
 import { pendingCommentPluginKey } from './editor/extensions'
 import {
   collectDocxNotes,
@@ -354,15 +356,19 @@ export async function submitProtectModal(ctx: ReviewContext): Promise<void> {
 }
 
 /** Compare: pick a second .docx and diff it against the open document */
-export async function compareWithFile(ctx: ReviewContext): Promise<void> {
+export async function compareWithFile(
+  ctx: ReviewContext,
+  readDocument: () => Promise<ParsedDocFull>,
+  options?: DocumentComparisonOptions,
+): Promise<void> {
   if (!ctx.doc) return
-  const other = await window.desktop.openDocx()
-  if (!other) return
   try {
-    const result = await compareDocxBytes(ctx.doc.parsed.blocks, {
+    const other = await window.desktop.pickComparisonDocx()
+    if (!other) return
+    const result = await compareDocxBytes(await readDocument(), {
       name: other.name,
       data: other.data,
-    })
+    }, options)
     if (!result.ok) throw new Error(result.message)
     ctx.setCompareResult({ otherName: result.otherName, entries: result.entries })
   } catch (err) {

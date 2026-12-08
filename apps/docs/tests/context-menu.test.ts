@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import { describe, expect, it, vi } from 'vitest'
 import { createElement } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -209,6 +210,22 @@ describe('FontDialog', () => {
 })
 
 describe('ParagraphDialog', () => {
+  it('applies the selected character unit to the first line through an undoable edit', () => {
+    const editor = createEditor()
+    select(editor, 2, 2)
+    const { container, unmount } = render(createElement(ParagraphDialog, { editor, onClose: noop }))
+    const unit = container.querySelector<HTMLSelectElement>('select:has(option[value="chars"])')!
+    act(() => { unit.value = 'chars'; unit.dispatchEvent(new Event('change', { bubbles: true })) })
+    const ok = [...container.querySelectorAll('button')].find(button => button.textContent === '确定')!
+    act(() => ok.click())
+    expect(editor.getAttributes('docParagraph').indentFirstLineChars).toBe(200)
+    expect(editor.view.dom.querySelector('p')?.style.textIndent).toBe('2em')
+    expect(editor.commands.undo()).toBe(true)
+    expect(editor.getAttributes('docParagraph').indentFirstLineChars).toBeNull()
+    unmount()
+    editor.destroy()
+  })
+
   it('applies alignment and spacing to the paragraph on OK', () => {
     const editor = createEditor()
     select(editor, 2, 2)

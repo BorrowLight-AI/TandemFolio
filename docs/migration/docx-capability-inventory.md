@@ -1,9 +1,15 @@
 # DOCX community renderer capability inventory
 
+## December 3 migration-start review, completed December 8
+
+Compare comments, fields and matching text boxes in an independent redline. Review individual records in protected blocks through the review pane, list operation and indexed native decision. The current catalog contains 101 Agent operations and 5 internal routes. [Per-format migration and boundaries](upstream-2026-12-docx.md)
+
+## Earlier inventory
+
 - Extraction baseline: `genspark-ai/genoffice@dc4d7e5927864498913b7ba42d0da06cc7cf628e`
 - Selectively reviewed DOCX source: `genspark-ai/genoffice@f2c3d0879df29622d5a447935d2b4aeac033544d`
 - Renderer authority: the mounted TipTap/ProseMirror community editor in `apps/docs/src/renderer`
-- Current registry: 103 operations (99 Agent-visible, four internal staged operations)
+- Current registry: 105 operations (100 Agent-visible, five internal staged operations)
 - Capability status: retained state-changing command parity complete; functional tests pass; prior R6 evidence is historical and the source-current release gate remains fail-closed.
 
 This inventory is the R2-132 command-parity baseline. It treats visible buttons that resolve to the
@@ -13,6 +19,8 @@ complete merely because a broader block command can approximate it: exact select
 native Undo, recovery, and save/reopen behavior must match the retained UI route.
 
 ## Already registry-owned
+
+The Insert ribbon and on-page story editor share `docx.header_footer.insert_image` with MCP. Its internal staged operation resolves the bytes inside the mounted editor. A new inline picture can target the default, first-page or even-page header or footer of one section. [Save and Undo verification](upstream-2026-12-docx.md#向页眉或页脚插入图片)
 
 | Family                     | Operations                                                                                                                                                                                                                                                                                                                                                  | Current shared route                                                                                                                                                                     |
 | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -775,3 +783,32 @@ image patches and newly embedded images write `a:srcRect`. Original/generated no
 and original-image save/reopen are covered. Cutout remains on the R2-173 replacement kernel. The
 generated Manifest contains 184 operations, including sixty DOCX operations (fifty-seven
 Agent-visible and three internal).
+
+## December 2026 community comparison export
+
+Review → Export redline and `docx.document.compare {path, exportRedline: true}` compare
+the current renderer serialization (including unsaved edits) as the original against the selected
+revised DOCX. The renderer writes a separate `*-redline.docx` with the existing export-copy
+sink. The acknowledgement identifies the delivered copy in `redlinePath`. The original session
+keeps its binding, selection and history. The default comparison uses the same current unsaved document and opens the summary pane. The second file is read without registering a writable handle.
+
+For ordinary unmerged tables with the same rows, cells, paragraph counts and table
+properties, comparison writes native `w:ins` and `w:del` runs inside the changed cell
+paragraphs. The comparison pane reads the entire table. `docx.revision.apply_decision`
+accepts or rejects the changes through the mounted editor. Saving and reopening restores
+the revised or original cell text respectively. Ordinary tables with matching column structure
+can also insert/delete entire rows. Aligned rows with at least one unchanged column support
+whole-column additions/deletions when the retained columns keep their content, format and explicit widths.
+Review decisions restore the corresponding grid widths and preserve both originals. Simultaneous
+row and column restructuring, merges, nested tables and changed complex content have explicit
+export boundaries. Browser coverage includes `docx-community.spec.ts` and `docx-comparison-rows.spec.ts`.
+The accept, reject, undo, and reopen cases are in `apps/docs/tests/compare-table-review.test.ts`.
+
+This port covers body-text changes and whole paragraphs, including Word paragraph-mark revisions.
+Deleted standard inline images are copied with their original bytes and new package relationships.
+Comparison stops before export when changed content contains unsupported fields, charts, or image transforms.
+Matching section headers and footers support text, entire paragraphs, complete page-number fields and embedded picture revisions, including shared parts and first/even variants. The comparison pane identifies the section and previews replaced pictures. Native review and Undo operate in the mounted editor. Rewiring whole section references, structural edits inside header tables and Word Combine remain separate workflows. [Header and footer verification](upstream-2026-12-docx.md#按节比较页眉和页脚)
+Unchanged custom XML run wrappers and their metadata survive a passthrough save, and visible
+text inside nested custom XML, SDT and directional wrappers is included when editing.
+
+The Paragraph dialog accepts first-line indentation in points or characters. `docx.paragraph.set_style` shares the mounted editor's paragraph transaction and accepts `indentFirstLineChars` in hundredths of a character (200 = two characters). A native `w:firstLineChars` persists the setting and lets the indent follow font-size changes. A paragraph that inherits its indent retains the style reference through unrelated edits. [Community first-line character indents](https://github.com/genspark-ai/genoffice/pull/1898).

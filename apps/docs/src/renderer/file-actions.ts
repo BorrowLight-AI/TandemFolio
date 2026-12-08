@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 /**
  * Document lifecycle: open/new (full state reset from a parsed docx), the
  * save pipeline (PM doc → save plan → docx bytes → reparse), and PDF export.
@@ -49,7 +50,7 @@ import { docStyleCss } from './doc-style-css'
 import type { CompareEntry } from './editor/compare'
 import { blocksToPmDoc, pmDocToSavePlan, type PmNode } from './editor/convert'
 import { materializeSectionBreakStarts } from './editor/section-actions'
-import { applySectionSettingsOverrides } from './editor/section-layout'
+import { applySectionSettingsOverrides, sectionHeaderFooterEdits } from './editor/section-layout'
 import {
   annotationsFromParsed,
   buildInkImages,
@@ -205,6 +206,14 @@ function resetEditorHistory(editor: Editor): void {
   editor.registerPlugin(history((plugin.spec as { config?: object }).config))
 }
 
+/** TipTap replaces body content on setContent. Install the story review state in the same transaction. */
+function installDocContent(editor: Editor, content: PmNode) {
+  editor.chain().setContent(content as never).command(({ tr }) => {
+    tr.setDocAttribute('headerFooterReview', content.attrs?.headerFooterReview ?? null)
+    return true
+  }).run()
+}
+
 export async function loadFile(
   ctx: FileActionContext,
   result: OpenFileResult | null,
@@ -217,7 +226,7 @@ export async function loadFile(
     ctx.editor.storage.listNumbering.styles = parsed.styles
     ctx.editor.storage.listNumbering.docDefaults = parsed.docDefaults
     applyDocLayoutSettings(ctx.editor, parsed)
-    ctx.editor.commands.setContent(blocksToPmDoc(parsed.blocks, readSections(parsed)) as never)
+    installDocContent(ctx.editor, blocksToPmDoc(parsed.blocks, readSections(parsed), parsed.hfParts, parsed))
     resetEditorHistory(ctx.editor)
     noteDocumentSwapped()
     ctx.setDoc({ parsed, filePath: result.path, fileName: result.name, hash: result.hash })
@@ -318,7 +327,7 @@ export async function newFile(ctx: FileActionContext): Promise<boolean | undefin
     ctx.editor.storage.listNumbering.styles = parsed.styles
     ctx.editor.storage.listNumbering.docDefaults = parsed.docDefaults
     applyDocLayoutSettings(ctx.editor, parsed)
-    ctx.editor.commands.setContent(blocksToPmDoc(parsed.blocks, readSections(parsed)) as never)
+    installDocContent(ctx.editor, blocksToPmDoc(parsed.blocks, readSections(parsed), parsed.hfParts, parsed))
     resetEditorHistory(ctx.editor)
     noteDocumentSwapped()
     ctx.setDoc({ parsed, filePath: null, fileName: t('appUntitledDocx'), hash: '', isBlank: true })
@@ -500,12 +509,7 @@ export async function buildDocBytes(ctx: FileActionContext): Promise<Uint8Array 
   saveBlocks = materializedSectionBreaks.saveBlocks
   // Header/footer content is Undo-owned on section anchors. Non-final sections use
   // indexed part writes; final-section variants use the retained save options.
-  const headerFooterEdits = plan.sectionSettingsOverrides.flatMap((override) =>
-    (override.headerFooterEdits ?? []).map((edit) => ({
-      sectionIndex: override.sectionIndex,
-      ...edit,
-    })),
-  )
+  const headerFooterEdits = sectionHeaderFooterEdits(plan.sectionSettingsOverrides)
   const finalHeaderFooterEdits = headerFooterEdits.filter(
     (edit) => edit.sectionIndex === effectiveSections.length - 1,
   )
@@ -520,6 +524,7 @@ export async function buildDocBytes(ctx: FileActionContext): Promise<Uint8Array 
       hf: edit.value,
     }))
   const bytes = await saveDocx(doc.parsed, saveBlocks, {
+    headerFooterReview: plan.headerFooterReview,
     section:
       effectiveSections.length > 0 &&
       (ctx.sectionDirty || overriddenSectionIndexes.includes(effectiveSections.length - 1))
@@ -643,7 +648,6 @@ async function saveOnce(ctx: FileActionContext, saveAs: boolean, auto: boolean):
     window.dispatchEvent(new Event('docs-commit-tables'))
     // identity snapshot: detects edits that arrive while the save is in flight
     const docSnapshot = editor.state.doc
-    const selectionPos = editor.state.selection.from
     const bytes = await buildDocBytes(ctx)
     if (!bytes) return false
     const buffer = bytes.buffer.slice(
@@ -712,7 +716,7 @@ async function saveOnce(ctx: FileActionContext, saveAs: boolean, auto: boolean):
     editor.storage.listNumbering.styles = reparsed.styles
     editor.storage.listNumbering.docDefaults = reparsed.docDefaults
     applyDocLayoutSettings(editor, reparsed)
-    const rebasedPm = blocksToPmDoc(reparsed.blocks, readSections(reparsed))
+    const rebasedPm = blocksToPmDoc(reparsed.blocks, readSections(reparsed), reparsed.hfParts, reparsed)
     let unchanged = false
     try {
       unchanged = editor.state.doc.eq(editor.schema.nodeFromJSON(rebasedPm))
@@ -721,13 +725,11 @@ async function saveOnce(ctx: FileActionContext, saveAs: boolean, auto: boolean):
     }
     // Equal doc: skip the rewrite so undo history, caret and scroll survive.
     if (!unchanged) {
-      editor.commands.setContent(rebasedPm as never)
+      const { anchor, head } = editor.state.selection
+      installDocContent(editor, rebasedPm)
       resetEditorHistory(editor)
-      const chain = editor
-        .chain()
-        .setTextSelection(Math.min(selectionPos, editor.state.doc.content.size))
-      if (!auto) chain.scrollIntoView()
-      chain.run()
+      const end = editor.state.doc.content.size
+      editor.commands.setTextSelection({ from: Math.min(anchor, end), to: Math.min(head, end) })
     }
     ctx.setDocCss(docStyleCss(reparsed))
     ctx.setDoc((prev) =>

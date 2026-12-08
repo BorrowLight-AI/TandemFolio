@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import { useEffect, useRef, useState } from 'react'
 import type { Editor } from '@tiptap/core'
 import type { Command } from '@tiptap/pm/state'
@@ -8,7 +9,6 @@ import {
   addColumnBefore,
   addRowAfter,
   addRowBefore,
-  deleteColumn,
   deleteRow,
   deleteTable,
   isInTable,
@@ -23,6 +23,7 @@ import { fontFamiliesFor, isEastAsianFontName } from '../font-list'
 import { useSystemFontFamilies } from '../system-fonts'
 import { cssFontFamily } from '../line-metrics'
 import { setParaAttrs, activeParaAttrs } from './ribbon-tabs'
+import { deleteSelectedTableColumns } from '../editor/table-actions'
 import { setSelectionAlign } from '../editor/direction'
 import {
   setSelectedDocxImageWrap,
@@ -317,7 +318,7 @@ export function EditorContextMenu({
                 {(
                   [
                     ['ribbonDeleteRow', deleteRow],
-                    ['ribbonDeleteColumn', deleteColumn],
+                    ['ribbonDeleteColumn', deleteSelectedTableColumns],
                     ['ribbonDeleteTable', deleteTable],
                   ] as Array<[StringKey, Command]>
                 ).map(([labelKey, command]) => (
@@ -674,7 +675,11 @@ export function ParagraphDialog({ editor, onClose }: { editor: Editor; onClose: 
   const twipsToPt = (v: unknown) => Math.round((Number(v) || 0) * PT_PER_TWIP)
   const [indentLeft, setIndentLeft] = useState(twipsToPt(attrs.indentLeft))
   const [indentRight, setIndentRight] = useState(twipsToPt(attrs.indentRight))
+  const initialChars = Number(attrs.indentFirstLineChars) || 0
   const [indentFirstLine, setIndentFirstLine] = useState(twipsToPt(attrs.indentFirstLine))
+  const [indentChars, setIndentChars] = useState(initialChars ? initialChars / 100 : 2)
+  const [indentUnit, setIndentUnit] = useState(initialChars > 0 ? 'chars' : 'pt')
+  const [firstLineEdited, setFirstLineEdited] = useState(false)
   const [spaceBefore, setSpaceBefore] = useState(twipsToPt(attrs.spaceBefore))
   const [spaceAfter, setSpaceAfter] = useState(twipsToPt(attrs.spaceAfter))
 
@@ -699,7 +704,9 @@ export function ParagraphDialog({ editor, onClose }: { editor: Editor; onClose: 
       ...spacing,
       indentLeft: ptToTwips(indentLeft),
       indentRight: ptToTwips(indentRight),
-      indentFirstLine: ptToTwips(indentFirstLine),
+      ...(firstLineEdited ? (indentUnit === 'chars'
+        ? { indentFirstLineChars: Math.round(indentChars * 100) || null }
+        : { indentFirstLine: ptToTwips(indentFirstLine) }) : {}),
       spaceBefore: ptToTwips(spaceBefore),
       spaceAfter: ptToTwips(spaceAfter),
     })
@@ -805,7 +812,28 @@ export function ParagraphDialog({ editor, onClose }: { editor: Editor; onClose: 
         <div className="font-dialog-row">
           {numInput(t('appIndentLeft'), indentLeft, setIndentLeft)}
           {numInput(t('appIndentRight'), indentRight, setIndentRight)}
-          {numInput(t('appIndentFirstLine'), indentFirstLine, setIndentFirstLine)}
+          <label>
+            {t('appIndentFirstLine')}
+            <span className="para-num">
+              <input type="number" min={0} max={indentUnit === 'chars' ? 100 : 400}
+                step={indentUnit === 'chars' ? 0.01 : 1}
+                value={indentUnit === 'chars' ? indentChars : indentFirstLine}
+                onChange={event => {
+                  setFirstLineEdited(true)
+                  const value = Math.max(0, Number(event.target.value) || 0)
+                  if (indentUnit === 'chars') setIndentChars(Math.min(100, value))
+                  else setIndentFirstLine(Math.min(400, value))
+                }}
+              />
+            </span>
+          </label>
+          <select aria-label={t('appParaUnitChars')} value={indentUnit} onChange={event => {
+            setFirstLineEdited(true)
+            setIndentUnit(event.target.value)
+          }}>
+            <option value="pt">pt</option>
+            <option value="chars">{t('appParaUnitChars')}</option>
+          </select>
         </div>
         <div className="font-dialog-row">
           {numInput(t('appSpaceBefore'), spaceBefore, setSpaceBefore)}

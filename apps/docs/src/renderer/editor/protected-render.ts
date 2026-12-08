@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for native DOCX editing and round-trip fidelity.
 import type { Node as PmNode } from '@tiptap/pm/model'
 import {} from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
@@ -28,6 +29,7 @@ import {
 import { custGeomBackgroundCss, shapeBackgroundCss, shapeTextInsetsPx } from './shape-svg'
 import { updateDocxChartAtPosition, type DocxChartUpdateField } from './chart-actions'
 import { t } from '../i18n/locale'
+import { revisionSpanAttrs } from './marks'
 import {
   lumHex,
   type ChartDisplay,
@@ -310,7 +312,7 @@ export function drawChartSvg(dom: HTMLElement, chart: ChartDisplay | null): void
   const catLabelPx = (s: string) =>
     [...s].reduce((w, ch) => w + (isCjk(ch.codePointAt(0) ?? 0) ? 10 : 7), 0)
   const maxCatPx = Math.max(0, ...chart.categories.map(catLabelPx))
-  const width = Math.min(chart.widthPx ?? 560, CHART_MAX_WIDTH_PX)
+  const width = chart.widthPx ?? 560
   // l/r/tr legends stack vertically in a side gutter, like Word; other
   // positions (and legacy models without legendPos) keep the bottom row
   const sideLegend =
@@ -1096,6 +1098,12 @@ export function runSpanSpecs(run: Run, autoSpace?: boolean): DomSpec[] {
       attrs.style = `width:${widthPx}px;${heightPx ? `height:${heightPx}px` : 'height:auto'}`
     out.push(['img', attrs])
   }
+  if (run.ins || run.del) {
+    let spans = out
+    if (run.ins) spans = [['span', revisionSpanAttrs('ins', run.ins), ...spans]]
+    if (run.del) spans = [['span', revisionSpanAttrs('del', run.del), ...spans]]
+    return spans
+  }
   return out
 }
 
@@ -1437,6 +1445,11 @@ export function renderTableSpec(model: TableModel, nested = false): DomSpec {
       }
     })
     const trAttrs: Record<string, string> = {}
+    const revision = model.rowRevisions?.[ri]
+    if (revision) {
+      trAttrs.class = 'row-rev-' + revision.kind
+      if (revision.author) trAttrs.title = revision.author
+    }
     const rh = model.rowHeightsTwips?.[ri]
     if (rh) trAttrs.style = `height:${((rh / 1440) * 96).toFixed(1)}px`
     return ['tr', trAttrs, ...tds]

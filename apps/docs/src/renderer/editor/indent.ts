@@ -1,7 +1,15 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import type { Editor } from '@tiptap/core'
 
 /** Word's ribbon indent step: half an inch, in twips */
 const STEP = 720
+
+/** A change in one unit replaces the preceding direct value in the other unit. */
+export function firstLineIndentPatch(attrs: Record<string, unknown>): Record<string, unknown> {
+  if ('indentFirstLineChars' in attrs && !('indentFirstLine' in attrs)) return { ...attrs, indentFirstLine: null }
+  if ('indentFirstLine' in attrs && !('indentFirstLineChars' in attrs)) return { ...attrs, indentFirstLineChars: 0 }
+  return attrs
+}
 
 export function normalizeListLevel(level: number): number {
   return Math.min(Math.max(Math.trunc(level), 0), 8)
@@ -21,7 +29,7 @@ export function stepHangingIndent(editor: Editor, delta: 1 | -1): boolean {
       const nextLeft = Math.max(delta > 0 ? Math.floor(left / STEP) * STEP + STEP : Math.ceil(left / STEP) * STEP - STEP, 0)
       const nextHanging = nextLeft > 0 ? -Math.min(nextLeft, STEP) : 0
       if (nextLeft === left && nextHanging === (Number(node.attrs.indentFirstLine) || 0)) return
-      tr.setNodeMarkup(pos, undefined, { ...node.attrs, indentLeft: nextLeft || null, indentFirstLine: nextHanging || null })
+      tr.setNodeMarkup(pos, undefined, { ...node.attrs, indentLeft: nextLeft || null, indentFirstLine: nextHanging || null, indentFirstLineChars: null })
       changed = true
     })
     if (changed && dispatch) dispatch(tr)

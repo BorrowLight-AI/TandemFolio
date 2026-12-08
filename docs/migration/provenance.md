@@ -459,6 +459,15 @@ Candidate `genspark-ai/genoffice@91a9ae18403d4763a5da0053018743962d55ba61`, with
 - DOCX comparison adapts `packages/docx-engine/src/compare.ts` from `4525025e` and the paragraph-mark writer from `d939f30e`. The renderer and Broker add lease-bound export-copy delivery. Custom XML parsing follows `35dbe62e` and `5f907f2f`; text statistics (shared in `packages/i18n/src/word-count.ts`) and viewport restoration follow `de1c4d55` and `1c39068a`. Native first-line character indents adapt `c0e7b66d` (#1898).
 | Directory | Changed or newly retained files |
 | --- | --- |
+| `apps/docs/src/renderer` | `App.tsx`, `file-actions.ts`, `word-count.ts` |
+| `apps/docs/src/renderer/components` | `ContextMenu.tsx`, `Ribbon.tsx`, `ribbon-tabs.tsx` |
+| `apps/docs/src/renderer/editor` | `commands.ts`, `compare.ts`, `convert.ts`, `extensions.ts`, `indent.ts`, `revisions.ts` |
+| `apps/docs/src/renderer/host` | `browser-desktop.ts` |
+| `apps/docs/src/renderer/i18n` | `strings-app.ts` |
+| `apps/docs/src/renderer/operations` | `catalog.ts`, `registry.ts` |
+| `apps/docs/src/shared` | `lite-api.ts` |
+| `apps/docs/tests` | `char-indent-save.test.ts`, `context-menu.test.ts`, `operation-registry.test.ts`, `paragraph-revision-decisions.test.ts`, `save-keeps-viewport.test.ts`, `word-count.test.ts` |
+| `apps/docs` | `vite.renderer.config.ts` |
 | `packages/docx-engine/src` | `compare.ts`, `generate.ts`, `index.ts`, `parse.ts`, `patch.ts`, `types.ts`, `xml-utils.ts` |
 | `packages/docx-engine/tests` | `char-unit-indents.test.ts`, `compare-redline.test.ts`, `custom-xml-run.test.ts`, `ppr-format-fidelity.test.ts`, `sdt.test.ts` |
 | `packages/i18n/src` | `word-count.ts` |
@@ -560,3 +569,10 @@ The native row and column comparison from the community table implementation is 
 Inline header/footer image insertion adapts [the community header/footer editor](https://github.com/genspark-ai/genoffice/pull/2935) and [part-local picture relationships](https://github.com/genspark-ai/genoffice/pull/2976). The local integration uses `packages/docx-engine/src/{types,parse,patch}.ts`, `apps/docs/src/renderer/{App.tsx,file-actions.ts,pagination-hf.ts,line-metrics.ts}`, and the existing `editor/{section-layout,image-actions,hf-dom}.ts` and `components/{HeaderFooterArea,PaginationPreview,Ribbon,ribbon-tabs,ribbon-insert-tab}.tsx`. Public and internal routes are in the DOCX operation catalog and registry, the MCP server, its generated manifest and the host bridge. Regression coverage is in `hf-images.test.ts`, `section-layout.test.ts`, `operation-registry.test.ts`, `pagination.test.ts`, the broker's `execute-tool.test.ts` and the packaged `docx-comparison-rows.spec.ts`. [Validation](upstream-2026-12-docx.md#向页眉或页脚插入图片)
 
 The changed-width merged-table fallback adapts the [upstream Word comparison](https://github.com/genspark-ai/genoffice/blob/8f3030834e8363bcd59b6a94b1727f9b90c0a5d1/packages/docx-engine/src/compare.ts) in `packages/docx-engine/src/compare.ts`. Cell paragraph review uses the existing engine in `{types,parse,generate,patch,header-footer-review,xml-utils,index}.ts` and the mounted DOCX editor in `{convert,extensions,nested-table-review,revisions}.ts`. The native XML fixture in `packages/docx-engine/tests/helpers/build-docx.ts`, the table and header/footer comparison suites, and the packaged `docx-comparison-rows.spec.ts` cover complete grids, individual paragraph decisions, other reviewers' records and nested reading order. [Migration evidence](upstream-2026-12-docx.md#列数变化的合并表格与内表段落)
+## December 8 selective port from the December 3 migration-start snapshot
+
+Reviewed community tree `genspark-ai/genoffice@91a9ae18403d4763a5da0053018743962d55ba61` against the existing `dc4d7e59` fork. The following Apache-2.0 renderer/engine areas were retained and locally modified. Interface wiring, recovery, scoped persistence and regression fixtures use the respective TandemFolio format owners.
+
+| Area | Reviewed community source | Local adaptation |
+| --- | --- | --- |
+| Word | `packages/docx-engine/src/{compare,revision-xml}.ts`, Docs review and comparison controls | Independent review-copy options, paired DrawingML/VML stories and selective review through the mounted ProseMirror transaction |

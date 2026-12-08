@@ -1,9 +1,9 @@
+// Modified by TandemFolio contributors. See docs/migration/provenance.md.
 import { useEffect, useMemo, useState } from 'react'
 import type {
   CommentInfo,
   HeaderFooter,
   HfImage,
-  HfPartInfo,
   SectionInfo,
   SectionSettings,
 } from '@genoffice/docx-engine'
@@ -31,6 +31,8 @@ import {
   type PageNoteItem,
   type PageSlice,
   type SectionHfHeights,
+  type SectionHfRefs,
+  type HfVariant,
 } from '../pagination'
 import { hfHeaderGeom, FOOTNOTE_SEPARATOR_H } from '../line-metrics'
 import type { AnchorBlock } from '../editor/margin-annotations'
@@ -378,7 +380,7 @@ export function PaginationPreview({
   section,
   sections,
   delSectBreaks,
-  hfParts,
+  sectionStory,
   colFlow,
   colMode,
   hf,
@@ -386,7 +388,6 @@ export function PaginationPreview({
   blockMetaOf,
   pageFootnotesOf,
   endnoteItems,
-  sectionHfOverride,
   clearPageGaps,
   comments,
   anchorBlocks,
@@ -400,8 +401,8 @@ export function PaginationPreview({
   sections: SectionInfo[]
   /** section-break paragraphs whose mark is a tracked deletion (no break in markup views) */
   delSectBreaks?: Set<number>
-  /** rId → header/footer parts (multi-section picks by each section's references) */
-  hfParts: Record<string, HfPartInfo>
+  /** Project the mounted section edits and its effective part into print layout. */
+  sectionStory: (section: SectionInfo, kind: 'header' | 'footer', variant: HfVariant, refs?: SectionHfRefs) => { value: HeaderFooter | null; images?: HfImage[] }
   /** Canvas column-flow geometry (non-null when the canvas column CSS is active): shared by the measuring state / clone wrap width */
   colFlow: { cols: number; colWidthPx: number; gapPx: number } | null
   /** canvas column mode: 'uniform' = whole-page CSS multicol, 'mixed' = per-block layout decorations */
@@ -414,8 +415,6 @@ export function PaginationPreview({
   pageFootnotesOf?: (blocks: BlockBox[], slices: PageSlice[]) => PageNoteItem[][]
   /** Endnote entries (placed together at the document end, take part in slicing, may continue across pages) */
   endnoteItems?: PageNoteItem[]
-  /** Multi-section: unsaved per-section header/footer edit overrides (default variant) */
-  sectionHfOverride?: (sectionIndex: number, kind: 'header' | 'footer') => HeaderFooter | null
   /**
    * Clears the canvas page-gap decorations before the snapshot measure. In-table
    * gap/repeated-header widgets are extra <tr>s that consume rowspan slots, so a
@@ -522,62 +521,14 @@ export function PaginationPreview({
         const hfHs: SectionHfHeights[] = live.map((s, i) => {
           const set = s.settings
           const w = twipsToPx(set.pageWidth - set.marginLeft - set.marginRight)
-          const pick = (kind: 'header' | 'footer'): HeaderFooter | null => {
-            if (i === live.length - 1) return kind === 'header' ? hf.header : hf.footer
-            const ov = sectionHfOverride?.(i, kind)
-            if (ov) return ov
-            const rId = refs[i]?.[kind]?.default
-            const part = rId ? hfParts[rId] : undefined
-            return part
-              ? { text: part.text, pageNumber: part.hasPageNumber, paras: part.paras }
-              : null
-          }
-          const imagesOf = (kind: 'header' | 'footer') => {
-            const rId = refs[i]?.[kind]?.default
-            const fromPart = rId ? hfParts[rId]?.images : undefined
-            if (fromPart?.length) return fromPart
-            return i === live.length - 1 ? hf.images?.[kind] : undefined
-          }
-          // titlePg first-page variant heights: the section's first page renders
-          // these strips (hfFor), so its slice capacity must match or the taller
-          // variant's push-down clips slice content off the page (prod100r4/43)
-          const firstPart = (kind: 'header' | 'footer') => {
-            const rId = refs[i]?.[kind]?.first
-            const part = rId ? hfParts[rId] : undefined
-            return part
-              ? { text: part.text, pageNumber: part.hasPageNumber, paras: part.paras }
-              : null
-          }
-          const firstImagesOf = (kind: 'header' | 'footer') => {
-            const rId = refs[i]?.[kind]?.first
-            return rId ? hfParts[rId]?.images : undefined
+          const height = (kind: 'header' | 'footer', variant: HfVariant) => {
+            const story = sectionStory(s, kind, variant, refs[i])
+            return hfReservedHeightPx(kind, story.value, w, story.images, kind === 'header' ? hfHeaderGeom(set) : undefined)
           }
           return {
-            headerPx: hfReservedHeightPx(
-              'header',
-              pick('header'),
-              w,
-              imagesOf('header'),
-              hfHeaderGeom(set),
-            ),
-            footerPx: hfReservedHeightPx('footer', pick('footer'), w, imagesOf('footer')),
-            ...(s.titlePg
-              ? {
-                  firstHeaderPx: hfReservedHeightPx(
-                    'header',
-                    firstPart('header'),
-                    w,
-                    firstImagesOf('header'),
-                    hfHeaderGeom(set),
-                  ),
-                  firstFooterPx: hfReservedHeightPx(
-                    'footer',
-                    firstPart('footer'),
-                    w,
-                    firstImagesOf('footer'),
-                  ),
-                }
-              : {}),
+            headerPx: height('header', 'default'),
+            footerPx: height('footer', 'default'),
+            ...(s.titlePg ? { firstHeaderPx: height('header', 'first'), firstFooterPx: height('footer', 'first') } : {}),
           }
         })
         const geoms = sectionGeoms(live, hfHs)
@@ -803,16 +754,6 @@ export function PaginationPreview({
     })
   }, [endnotesTop, endnoteItems])
 
-  const toHf = (rId: string | undefined): HeaderFooter | null => {
-    const part = rId ? hfParts[rId] : undefined
-    if (!part) return null
-    return {
-      text: part.text,
-      pageNumber: part.hasPageNumber,
-      paras: part.paras.length > 0 ? part.paras : undefined,
-    }
-  }
-
   /** Single section: reuse the editing state (unsaved header edits are visible); multi-section: pick parts by each section's references */
   const hfFor = (
     i: number,
@@ -852,17 +793,9 @@ export function PaginationPreview({
     const refs = effRefs[Math.min(slice.section, effRefs.length - 1)]
     const variant =
       sec.titlePg && firsts[i] ? 'first' : hf.evenOddHf && pageNo % 2 === 0 ? 'even' : 'default'
-    // unsaved per-section header/footer edits take priority over document parts (default variant)
-    const ovHeader = variant === 'default' ? sectionHfOverride?.(slice.section, 'header') : null
-    const ovFooter = variant === 'default' ? sectionHfOverride?.(slice.section, 'footer') : null
-    const headerRId = refs.header[variant]
-    const footerRId = refs.footer[variant]
-    return {
-      header: ovHeader ?? toHf(headerRId),
-      footer: ovFooter ?? toHf(footerRId),
-      headerImages: headerRId ? hfParts[headerRId]?.images : undefined,
-      footerImages: footerRId ? hfParts[footerRId]?.images : undefined,
-    }
+    const header = sectionStory(sec, 'header', variant, refs)
+    const footer = sectionStory(sec, 'footer', variant, refs)
+    return { header: header.value, footer: footer.value, headerImages: header.images, footerImages: footer.images }
   }
 
   return (

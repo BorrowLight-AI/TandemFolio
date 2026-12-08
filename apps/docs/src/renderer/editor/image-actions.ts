@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors. See docs/migration/provenance.md.
 import type { Editor, JSONContent } from '@tiptap/core'
 import type { ImageWrap, NewImage } from '@genoffice/docx-engine'
 
@@ -133,7 +134,7 @@ export type RemoveDocxImageResult =
       readonly message: string
     }
 
-function encodeBase64(data: ArrayBuffer): string {
+export function encodeBase64(data: ArrayBuffer): string {
   const bytes = new Uint8Array(data)
   let binary = ''
   for (let offset = 0; offset < bytes.length; offset += 32_768) {

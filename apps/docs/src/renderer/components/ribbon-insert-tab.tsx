@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors. See docs/migration/provenance.md.
 import { useState } from 'react'
 import type { CSSProperties } from 'react'
 import type { Editor } from '@tiptap/core'
@@ -123,11 +124,13 @@ function HfEditor({
   label,
   current,
   onApply,
+  onPicture,
   onClose,
 }: {
   label: string
   current: string
   onApply: (text: string) => void
+  onPicture: () => void
   onClose: () => void
 }) {
   const { t } = useI18n()
@@ -148,6 +151,11 @@ function HfEditor({
         }}
       />
       <div className="hf-menu-actions">
+        <button onClick={() => {
+          if (text !== current) onApply(text.trim())
+          onPicture()
+          onClose()
+        }}>{t('ribbonPictureTip')}</button>
         <button
           className="btn-primary"
           onClick={() => {
@@ -646,6 +654,7 @@ export function InsertTab({
   setDropdown,
   header,
   onHeader,
+  onHeaderFooterPicture,
   footer,
   onFooter,
   onPageNumber,
@@ -1100,6 +1109,7 @@ export function InsertTab({
                 label={t('ribbonHeader')}
                 current={header?.text ?? ''}
                 onApply={(text) => onHeader({ text })}
+                onPicture={() => onHeaderFooterPicture('header')}
                 onClose={() => setDropdown(() => null)}
               />
             )}
@@ -1122,6 +1132,7 @@ export function InsertTab({
                 label={t('ribbonFooter')}
                 current={footer?.text ?? ''}
                 onApply={(text) => onFooter({ text, pageNumber: footer?.pageNumber ?? false })}
+                onPicture={() => onHeaderFooterPicture('footer')}
                 onClose={() => setDropdown(() => null)}
               />
             )}

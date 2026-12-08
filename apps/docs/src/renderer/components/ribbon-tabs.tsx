@@ -1,3 +1,5 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
+import { firstLineIndentPatch } from '../editor/indent'
 import { useState } from 'react'
 import type { Editor, JSONContent } from '@tiptap/core'
 import { SHAPE_GALLERY_GROUPS } from '@genoffice/ui'
@@ -16,6 +18,8 @@ import {
   insertDocxTextboxAtPosition,
 } from '../editor/textbox-actions'
 import type { InkTool } from '../editor/ink'
+import { applyDocxRevisionDecision, collectRevisions } from '../editor/revisions'
+import type { DocumentComparisonOptions } from '../editor/compare'
 export { insertPageBreakAt } from '../editor/page-actions'
 import { t, useI18n, type StringKey } from '../i18n/locale'
 import {
@@ -78,6 +82,7 @@ export function setParaAttrs(
   attrs: Record<string, unknown>,
   range?: { from: number; to: number },
 ): void {
+  attrs = firstLineIndentPatch(attrs)
   if ('spaceBefore' in attrs && !('spaceBeforeAuto' in attrs)) attrs.spaceBeforeAuto = false
   if ('spaceAfter' in attrs && !('spaceAfterAuto' in attrs)) attrs.spaceAfterAuto = false
   if (range) {
@@ -120,6 +125,7 @@ const DIRECT_PARA_ATTRS: Record<string, unknown> = {
   indentLeft: null,
   indentRight: null,
   indentFirstLine: null,
+  indentFirstLineChars: null,
   spaceBefore: null,
   spaceAfter: null,
   spaceBeforeAuto: null,
@@ -407,6 +413,7 @@ export function insertBlankPageAt(editor: Editor): void {
 }
 
 export interface InsertTabProps extends TabProps {
+  onHeaderFooterPicture: (kind: 'header' | 'footer') => void
   header: HeaderFooter | null
   onHeader: (next: HeaderFooter) => void
   footer: HeaderFooter | null
@@ -427,7 +434,7 @@ export interface InsertTabProps extends TabProps {
 /** Revision display modes: All Markup (default) / No Markup (as accepted) / Original (as rejected) */
 export type RevisionDisplayMode = 'all' | 'none' | 'original'
 
-interface ReviewTabProps extends TabProps {
+export interface ReviewTabProps extends TabProps {
   commentCount: number
   onShowComments: () => void
   /** create a comment on the current selection (disabled when selection is empty) */
@@ -444,10 +451,11 @@ interface ReviewTabProps extends TabProps {
   /** Restrict Editing (read-only) is enforced */
   isProtected: boolean
   onToggleProtection: () => void
-  onCompare: () => void
+  onCompare: (redline?: boolean, options?: DocumentComparisonOptions) => void
 }
 
 export function ReviewTab({
+  editor,
   hasDoc,
   dropdown,
   setDropdown,
@@ -468,6 +476,18 @@ export function ReviewTab({
   onCompare,
 }: ReviewTabProps) {
   const { t } = useI18n()
+  const [granularity, setGranularity] = useState<'word' | 'char'>('word')
+  const [ignore, setIgnore] = useState<Array<'case' | 'whitespace'>>([])
+  const [revisionIndex, setRevisionIndex] = useState(0)
+  const [compareNotes, setCompareNotes] = useState(true)
+  const [compareComments, setCompareComments] = useState(true)
+  const [compareTextBoxes, setCompareTextBoxes] = useState(true)
+  const [compareFields, setCompareFields] = useState(true)
+  const [detectMoves, setDetectMoves] = useState(true)
+  const compare = (redline: boolean) => {
+    setDropdown(() => null)
+    onCompare(redline, { granularity, ignore, compareNotes, compareComments, compareTextBoxes, compareFields, detectMoves })
+  }
   return (
     <>
       <div className="ribbon-group">
@@ -546,6 +566,28 @@ export function ReviewTab({
                     {revisionDisplay === mode ? ' ✓' : ''}
                   </button>
                 ))}
+              </div>
+            )}
+          </div>
+          <div className="rb-split-wrap">
+            <button className="rb-small" disabled={!hasDoc || revisionCount === 0}
+              aria-expanded={dropdown === 'reviewList'} onClick={() => toggleDropdown(setDropdown, 'reviewList')}>
+              {t('ribbonReviewingPane')} <IconCaret />
+            </button>
+            {dropdown === 'reviewList' && revisionCount > 0 && (
+              <div className="layout-menu" role="group" aria-label={t('ribbonReviewingPane')}>
+                <select aria-label={t('ribbonReviewingPane')} value={Math.min(revisionIndex, revisionCount - 1)}
+                  onChange={e => setRevisionIndex(Number(e.target.value))}>
+                  {collectRevisions(editor.state.doc).map((r, i) => {
+                    const kind = /ins/i.test(r.kind) ? 'ribbonTcInsertions' : /del/i.test(r.kind) ? 'ribbonTcDeletions'
+                      : r.kind.startsWith('move') ? 'ribbonTcMoves' : 'ribbonTcFormatting'
+                    return <option key={i} value={i}>{i + 1}. {t(kind)} · {r.author}{r.protectedRecord?.id ? ' #' + r.protectedRecord.id : ''}</option>
+                  })}
+                </select>
+                {(['accept', 'reject'] as const).map(decision => <button key={decision} disabled={isProtected}
+                  onClick={() => applyDocxRevisionDecision(editor, { decision, scope: 'index', index: Math.min(revisionIndex, revisionCount - 1) })}>
+                  {t(decision === 'accept' ? 'ribbonAcceptOne' : 'ribbonRejectOne')}
+                </button>)}
               </div>
             )}
           </div>
@@ -651,13 +693,46 @@ export function ReviewTab({
             className="rb-big"
             disabled={!hasDoc}
             title={t('ribbonCompareTip')}
-            onClick={onCompare}
+            onClick={() => compare(false)}
           >
             <span className="rb-big-icon">
               <IconCompare size={BIG} />
             </span>
             <span>{t('ribbonCompare')}</span>
           </button>
+          <button className="rb-big" disabled={!hasDoc} onClick={() => compare(true)}>
+            <span className="rb-big-icon"><IconCompare size={BIG} /></span>
+            <span>{t('appExportRedline')}</span>
+          </button>
+          <div className="rb-split-wrap">
+            <button className="rb-small" disabled={!hasDoc} aria-expanded={dropdown === 'compareOptions'}
+              onClick={() => toggleDropdown(setDropdown, 'compareOptions')}>
+              {t('ribbonCmpDlgSettings')} <IconCaret />
+            </button>
+            {dropdown === 'compareOptions' && (
+              <div className="layout-menu compare-options" role="group" aria-label={t('ribbonCmpDlgSettings')}>
+                {(['word', 'char'] as const).map(level => (
+                  <label key={level}><input type="radio" name="compare-level" checked={granularity === level}
+                    onChange={() => setGranularity(level)} />{t(level === 'char' ? 'ribbonCmpDlgCharLevel' : 'ribbonCmpDlgWordLevel')}</label>
+                ))}
+                {(['case', 'whitespace'] as const).map(kind => (
+                  <label key={kind}><input type="checkbox" checked={!ignore.includes(kind)}
+                    onChange={e => setIgnore(e.target.checked ? ignore.filter(v => v !== kind) : [...ignore, kind])} />
+                    {t(kind === 'case' ? 'ribbonCmpDlgCase' : 'ribbonCmpDlgWhiteSpace')}</label>
+                ))}
+                <label><input type="checkbox" checked={compareComments} onChange={e => setCompareComments(e.target.checked)} />
+                  {t('ribbonTcComments')}</label>
+                <label><input type="checkbox" checked={compareTextBoxes} onChange={e => setCompareTextBoxes(e.target.checked)} />
+                  {t('ribbonCmpDlgTextBoxes')}</label>
+                <label><input type="checkbox" checked={compareFields} onChange={e => setCompareFields(e.target.checked)} />
+                  {t('ribbonCmpDlgFields')}</label>
+                <label><input type="checkbox" checked={compareNotes} onChange={e => setCompareNotes(e.target.checked)} />
+                  {t('ribbonCmpDlgNotes')}</label>
+                <label><input type="checkbox" checked={detectMoves} onChange={e => setDetectMoves(e.target.checked)} />
+                  {t('ribbonTcMoves')}</label>
+              </div>
+            )}
+          </div>
         </div>
         <div className="ribbon-group-label">{t('ribbonCompare')}</div>
       </div>

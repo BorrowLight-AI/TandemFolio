@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors for native DOCX editing and review.
 import type { Editor, JSONContent } from '@tiptap/core'
 import { buildTextboxParagraphXml, type TextboxDisplay } from '@genoffice/docx-engine'
 import { closeHistory } from '@tiptap/pm/history'
@@ -269,10 +270,18 @@ function prepareTextboxContent(
     return invalidContent('DOCX textbox heightPx must be null or an integer from 8 through 4096.')
   }
 
-  const paragraphs = input.paragraphs.map((paragraph) => ({
-    ...paragraph,
-    runs: paragraph.runs.map((run) => ({ ...run })),
-  })) as TextboxDisplay['paras']
+  // Review metadata belongs to the native paragraph that the save path patches.
+  const paragraphs = input.paragraphs.map((paragraph, index) => {
+    const previous = box.paras[index]
+    return {
+      ...paragraph,
+      ...(previous?.pPrChangeInfo
+        ? { pPrChangeInfo: previous.pPrChangeInfo, pPrChangeOld: previous.pPrChangeOld }
+        : {}),
+      ...(previous?.pPrResolved ? { pPrResolved: previous.pPrResolved } : {}),
+      runs: paragraph.runs.map((run) => ({ ...run })),
+    }
+  }) as TextboxDisplay['paras']
   const heightPx = input.heightPx ?? box.heightPx ?? null
   const nextBox: TextboxDisplay = {
     ...box,

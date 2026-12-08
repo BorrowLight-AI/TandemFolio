@@ -9,7 +9,6 @@ import {
   addColumnBefore,
   addRowAfter,
   addRowBefore,
-  deleteColumn,
   deleteRow,
   deleteTable,
   isInTable,
@@ -53,6 +52,7 @@ import type { InkTool } from '../editor/ink'
 import type { RibbonFormatState } from './ribbon-format-state'
 import { setSelectedColumnWidth } from '../editor/table-sizing'
 import {
+  deleteSelectedTableColumns,
   setSelectedTableCellBorders,
   setSelectedTableCellFormat,
   setSelectedTableRowHeight,
@@ -74,6 +74,7 @@ import {
   ViewTab,
   type InkPenSettings,
   type RevisionDisplayMode,
+  type ReviewTabProps,
   type ViewMode,
 } from './ribbon-tabs'
 import { WRAP_OPTIONS } from './ContextMenu'
@@ -202,6 +203,7 @@ interface RibbonProps {
   tabRequest?: { tab: string; nonce: number } | null
   header: HeaderFooter | null
   onHeader: (next: HeaderFooter) => void
+  onHeaderFooterPicture: (kind: 'header' | 'footer') => void
   onPageNumFormat: () => void
   onInsertField: (instr: string) => void
   footer: HeaderFooter | null
@@ -234,7 +236,7 @@ interface RibbonProps {
   onGotoRevision: (dir: 1 | -1) => void
   isProtected: boolean
   onToggleProtection: () => void
-  onCompare: () => void
+  onCompare: ReviewTabProps['onCompare']
   /** current document path (View → New Window opens it in another window) */
   filePath: string | null
   viewMode: ViewMode
@@ -673,6 +675,7 @@ function RibbonInner({
   tabRequest,
   header,
   onHeader,
+  onHeaderFooterPicture,
   onPageNumFormat,
   onInsertField,
   footer,
@@ -2254,7 +2257,7 @@ function RibbonInner({
                   <IconRowDelete />
                   {t('ribbonDeleteRow')}
                 </button>
-                <button onClick={() => runTableCommand(deleteColumn)}>
+                <button onClick={() => runTableCommand(deleteSelectedTableColumns)}>
                   <IconColDelete />
                   {t('ribbonDeleteColumn')}
                 </button>
@@ -3135,6 +3138,7 @@ function RibbonInner({
             setDropdown={setDropdown}
             header={header}
             onHeader={onHeader}
+            onHeaderFooterPicture={onHeaderFooterPicture}
             onPageNumFormat={onPageNumFormat}
             onInsertField={onInsertField}
             footer={footer}

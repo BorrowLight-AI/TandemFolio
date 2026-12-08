@@ -1,3 +1,5 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
+import { firstLineIndentPatch } from './indent'
 import type { Editor } from '@tiptap/core'
 import type { Node as PmDocNode, Schema } from '@tiptap/pm/model'
 import type { Transaction } from '@tiptap/pm/state'
@@ -71,6 +73,8 @@ export interface UpdateParagraphStyle {
     indentRight?: number | null
     /** First-line indent in twips; positive = first-line indent, negative = hanging indent (aligned with Google indentFirstLine) */
     indentFirstLine?: number | null
+    /** First-line indent in hundredths of a character. */
+    indentFirstLineChars?: number | null
     spaceBefore?: number | null
     spaceAfter?: number | null
     pageBreakBefore?: boolean
@@ -245,6 +249,7 @@ const PARA_STYLE_KEYS = [
   'indentLeft',
   'indentRight',
   'indentFirstLine',
+  'indentFirstLineChars',
   'spaceBefore',
   'spaceAfter',
   'pageBreakBefore',
@@ -389,6 +394,10 @@ export function validateEnvelope(envelope: unknown): string | null {
             !boundedNumber(style.indentFirstLine, -31680, 31680)
           ) {
             error = `${where}: paragraph indents must be null or between -31680 and 31680`
+          } else if (
+            style.indentFirstLineChars != null && (!Number.isInteger(style.indentFirstLineChars) || !boundedNumber(style.indentFirstLineChars, 0, 10000))
+          ) {
+            error = `${where}: indentFirstLineChars must be an integer between 0 and 10000 or null`
           } else if (
             !boundedNumber(style.spaceBefore, 0, 31680) ||
             !boundedNumber(style.spaceAfter, 0, 31680)
@@ -696,14 +705,15 @@ function runUpdateParagraphStyle(
       skippedProtected++
       continue
     }
-    const attrs: Record<string, unknown> = { ...b.node.attrs }
+    const patch: Record<string, unknown> = {}
     for (const f of cmd.fields) {
-      attrs[f] =
+      patch[f] =
         f === 'tabStops'
           ? serializeParagraphTabStops(cmd.style.tabStops ?? null)
           : (cmd.style[f] ?? (f === 'pageBreakBefore' ? false : null))
     }
-    const dirty = cmd.fields.some((f) => attrs[f] !== b.node.attrs[f])
+    const attrs = { ...b.node.attrs, ...firstLineIndentPatch(patch) }
+    const dirty = Object.keys(attrs).some((f) => attrs[f] !== b.node.attrs[f])
     if (!dirty) continue
     tr.setNodeMarkup(b.pos, undefined, { ...attrs, externalChanged: true })
     changed++

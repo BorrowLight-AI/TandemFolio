@@ -119,6 +119,26 @@ describe('explicit revision-tracking state', () => {
 })
 
 describe('explicit revision decisions', () => {
+  it('lists and rejects one change inside a protected object without disturbing its other change or the original', async () => {
+    const bodyXml = '<w:p><w:r><w:object><v:shape id="preview"/></w:object></w:r>' +
+      '<w:del w:id="31" w:author="Alex"><w:r><w:delText>before</w:delText></w:r></w:del>' +
+      '<w:ins w:id="32" w:author="Sam"><w:r><w:t>after</w:t></w:r></w:ins></w:p>'
+    const parsed = await parseDocx(await buildDocx({ bodyXml }))
+    const editor = new Editor({ extensions: editorExtensions, content: blocksToPmDoc(parsed.blocks) })
+    try {
+      expect(editor.state.doc.firstChild?.type.name).toBe('docProtected')
+      expect(collectRevisions(editor.state.doc)).toMatchObject([{ author: 'Alex' }, { author: 'Sam' }])
+      expect(applyDocxRevisionDecision(editor, { decision: 'reject', scope: 'index', index: 1 })).toMatchObject({ ok: true, remaining: 1 })
+      const plan = pmDocToSavePlan(editor.getJSON() as PmNode, parsed.blocks)
+      const reopened = await parseDocx(await saveDocx(parsed, plan.saveBlocks))
+      expect(reopened.internal.documentXml).toContain('<v:shape id="preview"/>')
+      expect(reopened.internal.documentXml).toContain('w:id="31"')
+      expect(reopened.internal.documentXml).not.toContain('after')
+      expect(editor.commands.undo()).toBe(true)
+      expect(collectRevisions(editor.state.doc)).toHaveLength(2)
+      expect(parsed.internal.documentXml).toContain('after')
+    } finally { editor.destroy() }
+  })
   it('accepts the current revision as one native Undo unit', () => {
     const editor = createEditor(revisedDoc())
     editor.commands.setTextSelection(5)

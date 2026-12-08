@@ -1,7 +1,8 @@
+// Modified by TandemFolio contributors: resolve Word paragraph-mark revisions through the mounted editor.
 import { Editor, Extension, Node } from '@tiptap/core'
 import type { ChainedCommands, RawCommands } from '@tiptap/core'
 import { UndoRedo } from '@tiptap/extensions'
-import { DOMSerializer } from '@tiptap/pm/model'
+import { DOMParser as PmDOMParser, DOMSerializer } from '@tiptap/pm/model'
 import type { DOMOutputSpec, Node as PmNode } from '@tiptap/pm/model'
 import {
   AllSelection,
@@ -173,6 +174,10 @@ const anchorAttrs = {
   indentLeft: { default: null as number | null },
   indentRight: { default: null as number | null },
   indentFirstLine: { default: null as number | null },
+  /** w:firstLineChars (hundredths of a character, 200 = 2 chars): the first-line
+   *  indent as a character unit — rescales with the first run's font size
+   *  (issue #1892); indentFirstLine carries the resolved twips twin */
+  indentFirstLineChars: { default: null as number | null },
   spaceBefore: { default: null as number | null },
   spaceAfter: { default: null as number | null },
   /** w:beforeAutospacing / w:afterAutospacing: Word's HTML auto spacing (14pt) replaces
@@ -215,6 +220,9 @@ const anchorAttrs = {
   pPrChange: { default: null as string | null },
   /** JSON {author,date?,id?} when the paragraph mark is a tracked deletion (w:pPr/w:rPr/w:del) */
   paraMarkDel: { default: null as string | null },
+  paraMarkIns: { default: null as string | null },
+  /** Imported direct paragraph number in a table cell that has tracked paragraph ends. */
+  sourceCellParagraph: { default: null as number | null, rendered: false },
   /** top-level insertion/deletion revision ({kind,author,date?}) */
   blockRevision: { default: null as Record<string, string> | null },
   /** JSON marks snapshot for an empty block's caret (Word's pilcrow
@@ -373,6 +381,7 @@ const CLIPBOARD_PARA_ATTR_TYPES: Record<string, 'string' | 'number' | 'boolean'>
   indentLeft: 'number',
   indentRight: 'number',
   indentFirstLine: 'number',
+  indentFirstLineChars: 'number',
   spaceBefore: 'number',
   spaceAfter: 'number',
   spaceBeforeAuto: 'boolean',
@@ -555,7 +564,10 @@ function blockAttrs(
   }
   if (node.attrs.indentRight)
     styles.push(`margin-inline-end:${Number(node.attrs.indentRight) / 20}pt`)
-  if (node.attrs.indentFirstLine) {
+  const firstLineChars = Number(node.attrs.indentFirstLineChars)
+  if (firstLineChars > 0) {
+    styles.push(`text-indent:${firstLineChars / 100}em`)
+  } else if (node.attrs.indentFirstLine) {
     const firstLine = Number(node.attrs.indentFirstLine)
     if (listGeometry && firstLine < 0) styles.push(`--li-hang:${-firstLine / 20}pt`)
     else styles.push(`text-indent:${firstLine / 20}pt`)
@@ -621,6 +633,7 @@ export const DocDocument = Node.create({
   name: 'doc',
   topNode: true,
   content: 'block+',
+  addAttributes: () => ({ headerFooterReview: { default: null, rendered: false } }),
 })
 
 /** Undo-owned full section settings attached to that section's last visible block. */
@@ -685,14 +698,58 @@ export const DocNoteRef = Node.create({
       kind: { default: 'footnote' as 'footnote' | 'endnote' },
       id: { default: '' },
       num: { default: 1 },
+      bookmark: { default: null, rendered: false, parseHTML: () => null },
       /** Body text for notes created in this editor; survives native Undo/Redo with the atom. */
       noteText: { default: null },
       /** True when note-part membership is governed by this reference's history state. */
       managed: { default: false },
     }
   },
-  parseHTML() {
-    return [{ tag: 'sup[data-note-ref]' }]
+  addProseMirrorPlugins() {
+    const editor = this.editor
+    const schema = editor.schema
+    const copied = new Map<string, PmNode>()
+    const serializer = DOMSerializer.fromSchema(schema)
+    const clipboardSerializer = new DOMSerializer({
+      ...serializer.nodes,
+      docNoteRef(node) {
+        const token = crypto.randomUUID()
+        copied.set(token, node)
+        return ['sup', { 'data-note-token': token }, noteMarkText(node.attrs.kind, node.attrs.num)]
+      },
+    }, serializer.marks)
+    const clipboardParser = new PmDOMParser(schema, [{
+      tag: 'sup[data-note-token]',
+      node: 'docNoteRef',
+      getAttrs(el) {
+        const token = el.getAttribute('data-note-token')!
+        const note = copied.get(token)
+        if (!note) return false
+        // Only the first occurrence may restore a cut anchor, even if HTML repeats it.
+        if ((el.getRootNode() as ParentNode).querySelector(`[data-note-token="${token}"]`) !== el) return false
+        const { id, kind, bookmark } = note.attrs
+        let present = false
+        editor.state.doc.descendants(node => {
+          const attrs = node.attrs
+          if ((node.type === note.type && attrs.kind === kind && attrs.id === id) ||
+            (bookmark && (attrs.bookmark?.name === bookmark.name || attrs.bookmark?.id === bookmark.id ||
+              attrs.bookmarks?.includes(bookmark.name) || attrs.hiddenBookmarks?.includes(bookmark.name)))) present = true
+          return !present
+        })
+        return present ? false : note.attrs
+      },
+    }, ...PmDOMParser.fromSchema(schema).rules])
+    return [new Plugin({
+      props: {
+        clipboardSerializer, clipboardParser,
+        transformCopied(slice) { copied.clear(); return slice },
+      },
+      // Opening/rebasing a DOCX reconfigures history on the existing EditorView.
+      view: () => ({ destroy: () => copied.clear() }),
+    })]
+  },
+  renderText({ node }) {
+    return noteMarkText(node.attrs.kind, node.attrs.num)
   },
   renderHTML({ node }) {
     return [
@@ -1446,6 +1503,12 @@ function lineFactorDecos(doc: PmNode): DecorationSet {
         else if (paraMixedDeclaredCjk(node)) cls = 'doc-grid-strut'
         const strut = explicitStrutHalfPoints(node)
         if (strut) style += `;${strutFontCss(strut).join(';')}`
+        const chars = Number(node.attrs.indentFirstLineChars)
+        if (chars > 0 && node.firstChild?.isText) {
+          const mark = node.firstChild.marks.find(mark => mark.type.name === 'docTextStyle')
+          const size = Number(mark?.attrs.sizeHalfPoints)
+          if (size > 0) style += `;text-indent:${chars * size / 200}pt`
+        }
         cached = { style, ...(cls ? { cls } : {}) }
         lineFactorCache.set(node, cached)
       }
@@ -1726,6 +1789,7 @@ const tableCellAttrs = {
   colspan: { default: 1 },
   rowspan: { default: 1 },
   colwidth: { default: null as number[] | null },
+  sourceWidthTwips: { default: null as number | null },
   fill: { default: null as string | null },
   color: { default: null as string | null },
   bold: { default: false },
@@ -2134,6 +2198,7 @@ export const DocTableRow = Node.create({
       repeatHeader: { default: false },
       repeatHeaderEdited: { default: false },
       rawTrPr: { default: null as string | null },
+      sourceRow: { default: null as number | null },
       /** trPr w:ins/w:del row-level revision ({kind, author, ...} | null) */
       rowRevision: { default: null as Record<string, string> | null },
     }
@@ -2295,7 +2360,9 @@ export const DocNestedTable = Node.create({
         })
       }
 
+      const editedCells = new Set<HTMLElement>()
       const render = () => {
+        editedCells.clear()
         dom.innerHTML = ''
         const model = currentNode.attrs.model as TableModel | null
         if (model?.rows?.length) {
@@ -2316,7 +2383,7 @@ export const DocNestedTable = Node.create({
           row.map((cell) => {
             if (cell.vMerge === 'continue') return cell
             const td = tds[k++]
-            if (!td || cell.nestedTables?.length) return cell
+            if (!td || !editedCells.has(td) || cell.nestedTables?.length) return cell
             const paras = tdParas(td)
             if (paras.join('\n') === cell.paras.join('\n')) return cell
             changed = true
@@ -2338,6 +2405,10 @@ export const DocNestedTable = Node.create({
         if (next && dom.contains(next)) return
         commit()
       }
+      dom.addEventListener('input', (event) => {
+        const cell = (event.target as HTMLElement).closest<HTMLElement>('td[contenteditable="true"]')
+        if (cell) editedCells.add(cell)
+      })
       dom.addEventListener('focusout', onFocusOut)
       window.addEventListener('docs-commit-tables', commit)
       editor.on('update', applyEditable)
@@ -2481,6 +2552,9 @@ export const DocProtected = Node.create({
       docxIndex: { default: null as number | null },
       blockRevision: { default: null as Record<string, string> | null },
       blockType: { default: 'passthrough' },
+      reviewedTextboxProperties: { default: null, rendered: false },
+      protectedTextboxDecisions: { default: null, rendered: false },
+      protectedRevisionXml: { default: null as string | null, rendered: false },
       /** w:pStyle of field/TOC paragraphs: doc style CSS (spacing/line-height) targets data-style */
       styleId: { default: null as string | null },
       label: { default: '' },
@@ -4082,8 +4156,8 @@ function imageResizePlugin(): Plugin {
             const lockH = !isChart && isStraightLineKind(boxes![0].prst)
             const minW = isChart ? 120 : 24
             const minH = isChart ? 80 : 8
-            // charts never draw wider than the render cap, so don't let the model exceed it
-            const maxW = isChart ? CHART_MAX_WIDTH_PX : 4096
+            // Preserve an authored wide chart when the user begins resizing it.
+            const maxW = isChart ? Math.max(CHART_MAX_WIDTH_PX, chart?.widthPx ?? 0) : 4096
             const maxH = 4096
             const sizeAt = (e: MouseEvent) => ({
               w: Math.min(maxW, Math.max(minW, startW + (e.clientX - startX) / zoom)),

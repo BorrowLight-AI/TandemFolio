@@ -1,8 +1,16 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import { describe, expect, it } from 'vitest'
 import { Editor } from '@tiptap/core'
-import type { Run } from '@genoffice/docx-engine'
+import { buildBlankDocx, parseDocx, saveDocx, type Run } from '@genoffice/docx-engine'
+import JSZip from 'jszip'
 import { editorExtensions } from '../src/renderer/editor/extensions'
-import { inlineToRuns, runsToInline, type PmNode } from '../src/renderer/editor/convert'
+import {
+  blocksToPmDoc,
+  pmDocToSavePlan,
+  inlineToRuns,
+  runsToInline,
+  type PmNode,
+} from '../src/renderer/editor/convert'
 
 function createEditor(content: PmNode[]): Editor {
   return new Editor({
@@ -26,6 +34,53 @@ describe('footnote / endnote reference conversion', () => {
       { type: 'text', text: 'continued' },
     ])
     expect(inlineToRuns(inline)).toEqual(runs)
+  })
+
+  it('preserves an editable repeated note and its exact bookmark range after a Word save', async () => {
+    const blank = await parseDocx(await buildBlankDocx())
+    const bytes = await saveDocx(
+      blank,
+      [
+        {
+          kind: 'generated',
+          block: {
+            type: 'paragraph',
+            runs: [
+              { text: 'Claim ' },
+              {
+                text: '1',
+                noteRef: { kind: 'footnote', id: '1', bookmark: { id: '9', name: '_RefNote' } },
+              },
+              { text: ' repeated ' },
+              { text: '1', instrField: 'NOTEREF _RefNote \\h', vertAlign: 'superscript' },
+            ],
+          },
+        },
+      ],
+      { footnotes: [{ id: '1', text: 'Evidence' }] },
+    )
+    const parsed = await parseDocx(bytes)
+    expect(parsed.blocks[0]?.type).toBe('paragraph')
+    const editor = createEditor(blocksToPmDoc(parsed.blocks).content!)
+    try {
+      expect(editor.commands.insertContentAt(1, 'Revised ')).toBe(true)
+      const plan = pmDocToSavePlan(editor.getJSON() as PmNode, parsed.blocks)
+      const saved = await saveDocx(parsed, plan.saveBlocks)
+      const xml = await (await JSZip.loadAsync(saved)).file('word/document.xml')!.async('string')
+      expect(xml).toMatch(
+        /<w:bookmarkStart w:id="(\d+)" w:name="_RefNote"\/><w:r>[^]*?<w:footnoteReference w:id="1"\/><\/w:r><w:bookmarkEnd w:id="\1"\/>/,
+      )
+      expect(xml.match(/w:name="_RefNote"/g)).toHaveLength(1)
+      const reopened = await parseDocx(saved)
+      expect(reopened.blocks[0]?.runs?.find((run) => run.instrField)).toMatchObject({
+        text: '1',
+        instrField: 'NOTEREF _RefNote \\h',
+        vertAlign: 'superscript',
+      })
+      expect(reopened.footnotes[0]?.text).toBe('Evidence')
+    } finally {
+      editor.destroy()
+    }
   })
 
   it('maps Run.xeTerm to a trailing docXeMark atom and back', () => {

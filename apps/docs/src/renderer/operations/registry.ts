@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import type { Editor } from '@tiptap/core'
 import { validateJsonSchemaValue } from '@tandemfolio/operation-contract'
 
@@ -151,6 +152,7 @@ import {
   type RemoveDocxObjectInput,
 } from '../editor/object-actions'
 import {
+  encodeBase64,
   insertDocxImageAfterBlock,
   removeDocxImageAtBlock,
   replaceDocxImageAtBlock,
@@ -177,6 +179,7 @@ import {
 } from '../editor/section-actions'
 import {
   setDocumentDifferentOddEvenPages,
+  setHeaderFooterValue,
   setHeaderFooterText,
   setHeaderFooterPageNumber,
   setHeaderFooterParagraphs,
@@ -201,13 +204,14 @@ import {
 } from '../editor/section-layout'
 import {
   applyDocxRevisionDecision,
+  collectRevisions,
   setDocxRevisionTracking,
   type ApplyDocxRevisionDecisionInput,
   type SetDocxRevisionTrackingInput,
 } from '../editor/revisions'
 import { setDocxProtection, type SetDocxProtectionInput } from '../editor/protection-actions'
 import { applyDocxInk, type ApplyDocxInkInput, type InkAnnotation } from '../editor/ink'
-import { compareDocxBytes, type CompareEntry } from '../editor/compare'
+import { compareDocxBytes, type CompareEntry, type DocumentComparisonOptions, type RedlineExportResult } from '../editor/compare'
 import {
   applyDocxDocumentDesign,
   type DocxDocumentDesignField,
@@ -242,6 +246,7 @@ export interface DocxOperationServices {
   readonly resolveSectionBreakSource?: ResolveSectionBreakSource
   readonly getSectionLayoutState?: () => readonly SectionInfo[]
   readonly getDifferentOddEvenPages?: () => boolean
+  readonly readComparisonDocument?: () => Promise<import('@genoffice/docx-engine').ParsedDocFull>
   readonly getSourceBlocks?: () => readonly Block[]
   readonly getNotes?: (kind: DocxNoteKind) => readonly NoteInfo[]
   readonly commitInsertedNote?: (kind: DocxNoteKind, id: string) => void
@@ -256,6 +261,7 @@ export interface DocxOperationServices {
   readonly commitProtection?: (protection: DocProtection | null) => void
   readonly getInkAnnotations?: () => readonly InkAnnotation[]
   readonly commitInkAnnotations?: (annotations: readonly InkAnnotation[]) => void
+  readonly exportRedline?: (other: ArrayBuffer, options?: DocumentComparisonOptions) => Promise<RedlineExportResult>
   readonly commitCompareResult?: (result: {
     readonly otherName: string
     readonly entries: CompareEntry[]
@@ -318,6 +324,24 @@ type DocxOperationHandler = (
 
 function isArrayBuffer(value: unknown): value is ArrayBuffer {
   return Object.prototype.toString.call(value) === '[object ArrayBuffer]'
+}
+
+function requireImageStaging(operation: string, path: string): DocxOperationHandlerFailure {
+  if (!path.startsWith('/') || path.length > 1024 || !/\.(png|jpe?g|gif)$/i.test(path)) {
+    return { ok: false, error: 'invalid_arguments', message: operation + ' requires an absolute PNG, JPEG, or GIF path.' }
+  }
+  return { ok: false, error: 'execution_failed', message: operation + ' requires Broker staging.' }
+}
+
+function stagedImageBytes(operation: string, args: Record<string, unknown>) {
+  const { data, name } = args
+  if (!isArrayBuffer(data) || data.byteLength !== args.size || data.byteLength > 20 * 1024 * 1024 ||
+      !args.blobId || typeof name !== 'string' || !name || name.length > 255) {
+    return { ok: false, error: 'invalid_arguments', message: operation + ' requires a valid bounded staged image descriptor.' } as const
+  }
+  const mime = stagedDocxImageMediaType(name, data)
+  if (!mime) return { ok: false, error: 'invalid_arguments', message: operation + ' requires matching PNG, JPEG, or GIF bytes.' } as const
+  return { ok: true, name, data, mime } as const
 }
 
 interface NativeEnvelopeOptions {
@@ -781,6 +805,15 @@ const handlers = {
       checkpointRecovery: false,
     }
   },
+  'docx.revision.list': (editor, arguments_) => {
+    const offset = Number(arguments_.offset ?? 0), limit = Number(arguments_.limit ?? 100)
+    const all = collectRevisions(editor.state.doc)
+    const revisions = all.slice(offset, offset + limit).map((r, i) => ({
+      index: offset + i, kind: r.kind, author: r.author,
+      ...(r.date ? { date: r.date } : {}), ...(r.protectedRecord?.id ? { recordId: r.protectedRecord.id } : {}),
+    }))
+    return { ok: true, output: { total: all.length, revisions }, checkpointRecovery: false }
+  },
   'docx.revision.apply_decision': (editor, arguments_) => {
     const result = applyDocxRevisionDecision(
       editor,
@@ -1034,6 +1067,19 @@ const handlers = {
         changed: result.changed,
       },
     }
+  },
+  'docx.header_footer.insert_image': (_editor, args) => requireImageStaging('docx.header_footer.insert_image', args.path as string),
+  'docx.header_footer.insert_image_staged': (editor, args, services) => {
+    const staged = stagedImageBytes('docx.header_footer.insert_image_staged', args)
+    if (!staged.ok) return staged
+    const { sectionIndex, kind, variant } = args as unknown as Omit<SetHeaderFooterTextInput, 'text'>
+    const { widthPx, heightPx, alignment } = args as unknown as Pick<InsertDocxImageInput, 'widthPx' | 'heightPx' | 'alignment'>
+    const target = { sectionIndex, kind, variant }
+    const value = services.getHeaderFooterValue?.(target) ?? { text: '' }
+    const picture = { widthPx, heightPx, align: alignment, base64: encodeBase64(staged.data), mime: staged.mime }
+    const result = setHeaderFooterValue(editor, { ...target, value, picture }, services.getSectionLayoutState?.() ?? [])
+    if (!result.ok) return result
+    return { ok: true, output: { ...target, widthPx, heightPx, alignment, changed: result.changed } }
   },
   'docx.header_footer.set_text': (editor, arguments_, services) => {
     const input = arguments_ as unknown as SetHeaderFooterTextInput
@@ -1712,8 +1758,6 @@ const handlers = {
   'docx.document.compare_staged': async (_editor, arguments_, services) => {
     const data = arguments_.data
     if (
-      !services.getSourceBlocks ||
-      !services.commitCompareResult ||
       !isArrayBuffer(data) ||
       data.byteLength !== arguments_.size ||
       !(arguments_.blobId as string)
@@ -1724,20 +1768,40 @@ const handlers = {
         message: 'docx.document.compare_staged requires valid mounted state and staged bytes.',
       }
     }
-    const result = await compareDocxBytes(services.getSourceBlocks() as Block[], {
+    const { granularity, ignore, compareNotes, compareComments, compareTextBoxes, compareFields, detectMoves } = arguments_ as DocumentComparisonOptions
+    const options = { granularity, ignore, compareNotes, compareComments, compareTextBoxes, compareFields, detectMoves }
+    if (arguments_.exportRedline === true) {
+      if (!services.exportRedline) throw new Error('DOCX redline export requires a mounted document.')
+      const { redlinePath, summary } = await services.exportRedline(data, options)
+      const { insertedParagraphs: added, deletedParagraphs: removed } = summary
+      const changed = summary.changedParagraphs + (summary.sectionReferences ?? 0)
+      return {
+        ok: true, checkpointRecovery: false,
+        output: { summary: 'Exported a tracked-changes comparison.', otherName: arguments_.name as string,
+          added, removed, changed, moved: summary.moves, identical: added + removed + changed + summary.moves === 0, redlinePath },
+      }
+    }
+    const source = services.readComparisonDocument
+      ? await services.readComparisonDocument()
+      : services.getSourceBlocks?.()
+    if (!source || !services.commitCompareResult) {
+      throw new Error('DOCX comparison requires a mounted document.')
+    }
+    const result = await compareDocxBytes(source, {
       name: arguments_.name as string,
       data,
-    })
+    }, options)
     if (!result.ok) return result
     services.commitCompareResult({ otherName: result.otherName, entries: result.entries })
     return {
       ok: true,
       output: {
-        summary: `Compared DOCX with ${result.otherName}: ${result.added} added, ${result.removed} removed, ${result.changed} changed`,
+        summary: `Compared DOCX with ${result.otherName}: ${result.added} added, ${result.removed} removed, ${result.changed} changed, ${result.moved} moved`,
         otherName: result.otherName,
         added: result.added,
         removed: result.removed,
         changed: result.changed,
+        moved: result.moved,
         identical: result.identical,
       },
       checkpointRecovery: false,
@@ -1776,46 +1840,11 @@ const handlers = {
       }
     }
   },
-  'docx.image.insert': (_editor, arguments_) => {
-    const path = arguments_.path as string
-    if (!path.startsWith('/') || path.length > 1_024 || !/\.(png|jpe?g|gif)$/i.test(path)) {
-      return {
-        ok: false,
-        error: 'invalid_arguments',
-        message: 'docx.image.insert requires an absolute PNG, JPEG, or GIF path.',
-      }
-    }
-    return {
-      ok: false,
-      error: 'execution_failed',
-      message: 'docx.image.insert requires Broker staging.',
-    }
-  },
+  'docx.image.insert': (_editor, args) => requireImageStaging('docx.image.insert', args.path as string),
   'docx.image.insert_staged': (editor, arguments_) => {
-    const data = arguments_.data
-    const name = arguments_.name as string
-    if (
-      !isArrayBuffer(data) ||
-      data.byteLength !== arguments_.size ||
-      data.byteLength > 20 * 1024 * 1024 ||
-      !(arguments_.blobId as string) ||
-      name.length === 0 ||
-      name.length > 255
-    ) {
-      return {
-        ok: false,
-        error: 'invalid_arguments',
-        message: 'docx.image.insert_staged requires a valid bounded staged image descriptor.',
-      }
-    }
-    const mime = stagedDocxImageMediaType(name, data)
-    if (!mime) {
-      return {
-        ok: false,
-        error: 'invalid_arguments',
-        message: 'docx.image.insert_staged requires matching PNG, JPEG, or GIF bytes.',
-      }
-    }
+    const staged = stagedImageBytes('docx.image.insert_staged', arguments_)
+    if (!staged.ok) return staged
+    const { name, data, mime } = staged
     const input = {
       ...(arguments_ as unknown as Omit<InsertDocxImageInput, 'data' | 'mime' | 'name'>),
       data,
@@ -1835,46 +1864,11 @@ const handlers = {
       },
     }
   },
-  'docx.image.replace': (_editor, arguments_) => {
-    const path = arguments_.path as string
-    if (!path.startsWith('/') || path.length > 1_024 || !/\.(png|jpe?g|gif)$/i.test(path)) {
-      return {
-        ok: false,
-        error: 'invalid_arguments',
-        message: 'docx.image.replace requires an absolute PNG, JPEG, or GIF path.',
-      }
-    }
-    return {
-      ok: false,
-      error: 'execution_failed',
-      message: 'docx.image.replace requires Broker staging.',
-    }
-  },
+  'docx.image.replace': (_editor, args) => requireImageStaging('docx.image.replace', args.path as string),
   'docx.image.replace_staged': (editor, arguments_) => {
-    const data = arguments_.data
-    const name = arguments_.name as string
-    if (
-      !isArrayBuffer(data) ||
-      data.byteLength !== arguments_.size ||
-      data.byteLength > 20 * 1024 * 1024 ||
-      !(arguments_.blobId as string) ||
-      name.length === 0 ||
-      name.length > 255
-    ) {
-      return {
-        ok: false,
-        error: 'invalid_arguments',
-        message: 'docx.image.replace_staged requires a valid bounded staged image descriptor.',
-      }
-    }
-    const mime = stagedDocxImageMediaType(name, data)
-    if (!mime) {
-      return {
-        ok: false,
-        error: 'invalid_arguments',
-        message: 'docx.image.replace_staged requires matching PNG, JPEG, or GIF bytes.',
-      }
-    }
+    const staged = stagedImageBytes('docx.image.replace_staged', arguments_)
+    if (!staged.ok) return staged
+    const { data, mime } = staged
     const input = {
       ...(arguments_ as unknown as Omit<ReplaceDocxImageInput, 'data' | 'mime'>),
       data,

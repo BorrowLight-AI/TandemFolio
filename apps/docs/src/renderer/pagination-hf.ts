@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors. See docs/migration/provenance.md.
 // Header/footer variant resolution and page-number sequences / formats.
 import type { HeaderFooter, HfPartInfo, SectionInfo } from '@genoffice/docx-engine'
 
@@ -30,6 +31,7 @@ function hfHasContent(hf: HeaderFooter | HfPartInfo | null | undefined): boolean
   if ((hf as HeaderFooter).pageNumber || (hf as HfPartInfo).hasPageNumber) return true
   if (hf.text.trim()) return true
   if ((hf as HfPartInfo).images?.length) return true
+  if ((hf as HeaderFooter).picturesToInsert?.length) return true
   return (hf.paras ?? []).some((p) => p.runs.some((r) => r.text.trim()))
 }
 

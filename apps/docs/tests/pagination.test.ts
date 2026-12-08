@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors. See docs/migration/provenance.md.
 import { describe, expect, it } from 'vitest'
 import type { SectionInfo } from '@genoffice/docx-engine'
 import {
@@ -443,6 +444,9 @@ describe('multi-section slicing', () => {
       hasPrintableHeaderFooter({ edited: [{ text: '', pageNumber: true }], sections: [] }),
     ).toBe(true)
     expect(hasPrintableHeaderFooter({ edited: [{ text: 'Chapter 1' }], sections: [] })).toBe(true)
+    expect(hasPrintableHeaderFooter({ edited: [{ text: '', picturesToInsert: [
+      { mime: 'image/png', base64: 'AA==', widthPx: 10, heightPx: 10 },
+    ] }], sections: [] })).toBe(true)
     expect(
       hasPrintableHeaderFooter({
         edited: [{ text: '', paras: [{ runs: [{ text: 'footer' }] }] }],

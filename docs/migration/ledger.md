@@ -441,6 +441,11 @@ resource/performance budgets.
 
 ## 2026-12-03 five-format community port
 
+### December follow-up for everyday editing and file fidelity
+
+- DOCX comparisons produce independent redlines for ordinary table row and column edits. The review editor applies group decisions, native Undo and physical save/reopen. Footnote and comment text patching preserves empty paragraphs, fonts and entity spelling in unchanged runs.
+| Docs | Native text revisions in corresponding header/footer parts, scoped summaries, accept/reject via TipTap history, physical save and reopen. Verified against matching and shared parts and a LibreOffice DOCX round trip. |
+- Word compares paragraphs, complete page fields and embedded pictures inside matching section stories. The new review copy shares the mounted editor’s decision and Undo paths. LibreOfficeDev renders accepted and rejected two-page files with the corresponding field values and logo.
 ## December 4 ordered migration — DOCX comparison
 
 The Review ribbon and `docx.document.compare` carry the comparison level, ignored text differences, note-body selection and movement detection to the mounted preview and independent export. Footnote, endnote and paired move decisions use the existing ProseMirror transaction, undo and save. The DOCX build stores the shared ribbon dictionary keys once for all 19 installed translations. [Ordered worklist](upstream-review-2026-12-03.md#12-月-4-日按表顺序续迁) · [DOCX migration and tests](upstream-2026-12-docx.md#比较设置和注释正文)
@@ -456,5 +461,7 @@ Ordinary body tables can carry simultaneous row and column revisions alongside c
 Body comparisons include wording in existing horizontal and vertical merges, text at multiple nested-table depths and tracked rows inside nested tables. Single decisions preserve the remaining Word revisions when saved. A nested-cell review uses the existing mounted table model and native history. [Merged and nested table verification](upstream-2026-12-docx.md#合并单元格与嵌套正文表格)
 
 Header/footer layout tables can track a complete native column alongside wording changes. Body and header/footer tables can represent changed merges on the same grid with row revisions. Physically connected rows belonging to a vertical merge are resolved together. [Column and merged layout verification](upstream-2026-12-docx.md#页眉表格的列与合并区域)
+
+The DOCX Insert ribbon, the on-page header/footer editor and `docx.header_footer.insert_image` now add inline pictures through the mounted section journal. The image relationship belongs to the selected story. Adding a picture to an inherited header or footer copies its existing content and relationships into a section-specific part. [Insertion and preservation tests](upstream-2026-12-docx.md#向页眉或页脚插入图片)
 
 Word comparison retains both native grids as tracked table rows when the grid width changes across a merged layout. Its existing review command now resolves whole paragraphs in body and nested cells, with separate decisions for other authors and retention of anchored inner tables through physical saves. [Examples and verification](upstream-2026-12-docx.md#列数变化的合并表格与内表段落)

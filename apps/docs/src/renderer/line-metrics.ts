@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors. See docs/migration/provenance.md.
 /**
  * F1 line-box metrics engine
  *
@@ -1716,6 +1717,18 @@ export function hfHeaderGeom(set: { marginTop: number; headerDist?: number }): {
   return { marginTopPx: toPx(set.marginTop), headerDistPx: toPx(set.headerDist ?? 720) }
 }
 
+/** Inline pictures in the same Word paragraph share a line, including older models with no paragraph key. */
+export function hfInlineImageRows<T extends { floating?: boolean; paragraphOffset?: number }>(images?: readonly T[] | null): T[][] {
+  const rows = new Map<number | undefined, T[]>()
+  for (const image of images ?? []) {
+    if (image.floating) continue
+    const row = rows.get(image.paragraphOffset)
+    if (row) row.push(image)
+    else rows.set(image.paragraphOffset, [image])
+  }
+  return [...rows.values()]
+}
+
 export function estimateHfHeight(
   part:
     | {
@@ -1736,9 +1749,10 @@ export function estimateHfHeight(
     | null
     | undefined,
   contentWidthPx: number,
-  /** images in the part (logos): non-floating ones count as one line of height (same as the display layer) */
+  /** Inline picture paragraphs reserve their own line height. */
   images?: Array<{
     heightPx?: number
+    paragraphOffset?: number
     floating?: boolean
     behind?: boolean
     wrap?: 'none' | 'square' | 'tight' | 'through' | 'topBottom'
@@ -1748,9 +1762,10 @@ export function estimateHfHeight(
   /** header geometry (px): pass for headers so wrapped anchored images push the body below their bottom edge (Word); watermarks (wrapNone/behindDoc) still reserve nothing */
   geom?: { marginTopPx: number; headerDistPx: number },
 ): number {
-  const inlineImages = (images ?? []).filter((im) => !im.floating && im.heightPx)
-  const imagesHeight =
-    inlineImages.length > 0 ? Math.max(...inlineImages.map((im) => im.heightPx!)) + 2 : 0
+  const imagesHeight = hfInlineImageRows(images).reduce((total, row) => {
+    const height = row.reduce((max, image) => Math.max(max, image.heightPx ?? 0), 0)
+    return total + (height ? height + 2 : 0)
+  }, 0)
   let anchoredPx = 0
   if (geom) {
     for (const im of images ?? []) {

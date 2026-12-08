@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import type { FaceVerticalMetrics } from '@genoffice/font-metrics'
 
 export interface OpenFileResult {
@@ -62,6 +63,7 @@ export interface DesktopApi {
   getTheme(): Promise<UiTheme>
   onThemeChanged(handler: (theme: UiTheme) => void): () => void
   openDocx(): Promise<OpenFileResult | null>
+  pickComparisonDocx(): Promise<Pick<OpenFileResult, 'name' | 'data'> | null>
   openDocxPath(path: string): Promise<OpenFileResult | null>
   consumePendingOpenDocx(): Promise<OpenFileResult | null>
   consumeNewBlankDoc(): Promise<boolean>
@@ -70,6 +72,7 @@ export interface DesktopApi {
   saveDocx(path: string, data: ArrayBuffer, auto?: boolean): Promise<{ ok: boolean; error?: string; reason?: 'external-modified' }>
   writeRecoveryCopy(path: string, data: ArrayBuffer): Promise<{ ok: boolean }>
   onTeardown(handler: () => void): () => void
+  exportDocxCopy(name: string, data: ArrayBuffer): Promise<{ ok: boolean; path?: string; error?: string }>
   saveDocxAs(defaultName: string, data: ArrayBuffer): Promise<{ ok: boolean; path?: string; error?: string }>
   saveDocxNew(defaultName: string, data: ArrayBuffer): Promise<{ ok: boolean; path?: string; error?: string }>
   getRecentFiles(): Promise<string[]>

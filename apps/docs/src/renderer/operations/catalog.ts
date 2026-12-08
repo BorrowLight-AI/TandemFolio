@@ -1,7 +1,37 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import type { OperationCatalog } from '@tandemfolio/operation-contract'
 import { SHAPE_GALLERY_GROUPS } from '@genoffice/ui'
 
 const docxLinePresets = new Set(['line', 'lineArrow', 'lineArrowDouble', 'lineBent', 'lineCurved'])
+const headerFooterPictureTarget = {
+  sectionIndex: { type: 'integer', minimum: 0 },
+  kind: { type: 'string', enum: ['header', 'footer'] },
+  variant: { type: 'string', enum: ['default', 'first', 'even'] },
+  widthPx: { type: 'integer', minimum: 1, maximum: 4096 },
+  heightPx: { type: 'integer', minimum: 1, maximum: 4096 },
+  alignment: { type: 'string', enum: ['left', 'center', 'right'] },
+} as const
+const pictureTargetKeys = Object.keys(headerFooterPictureTarget)
+const headerFooterPictureOperation = {
+  format: 'docx', family: 'header_footer', risk: 'medium', context: ['document'], effects: ['document'],
+  mutates: true, undoable: true, atomic: true, compatibilityAliases: [],
+  outputSchema: {
+    type: 'object', properties: { ...headerFooterPictureTarget, changed: { type: 'boolean' } },
+    required: [...pictureTargetKeys, 'changed'], additionalProperties: false,
+  },
+} as const
+const compareOptions = {
+  compareComments: { type: 'boolean', description: 'Include document comments and their ranges (default true).' },
+  compareTextBoxes: { type: 'boolean', description: 'Compare anchored text box contents (default true).' },
+  compareFields: { type: 'boolean', description: 'Compare field instructions and cached results (default true).' },
+  detectMoves: { type: 'boolean', description: 'Group matching moved text in the body (default true).' },
+  compareNotes: { type: 'boolean', description: 'Include footnote and endnote text (default true).' },
+  granularity: { type: 'string', enum: ['word', 'char'], description: 'Level of detail for text revisions (default word).' },
+  ignore: {
+    type: 'array', maxItems: 2, items: { type: 'string', enum: ['case', 'whitespace'] },
+    description: 'Text differences to ignore in the preview and the exported copy.',
+  },
+} as const
 export const docxLinePresetValues = [
   'line',
   'lineArrow',
@@ -1026,16 +1056,32 @@ export const docxOperationCatalog = {
       compatibilityAliases: [],
     },
     {
+      id: 'docx.revision.list', format: 'docx', family: 'revision', visibility: 'agent',
+      summary: 'List pending changes in document order for the current revision.',
+      inputSchema: { type: 'object', properties: {
+        offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 200 },
+      }, required: [], additionalProperties: false },
+      outputSchema: { type: 'object', properties: {
+        total: { type: 'integer', minimum: 0 },
+        revisions: { type: 'array', maxItems: 200, items: { type: 'object', properties: {
+          index: { type: 'integer', minimum: 0 }, kind: { type: 'string' }, author: { type: 'string' },
+          date: { type: 'string' }, recordId: { type: 'string' },
+        }, required: ['index', 'kind', 'author'], additionalProperties: false } },
+      }, required: ['total', 'revisions'], additionalProperties: false },
+      risk: 'low', context: ['document'], effects: [], mutates: false, undoable: false, atomic: true, compatibilityAliases: [],
+    },
+    {
       id: 'docx.revision.apply_decision',
       format: 'docx',
       family: 'revision',
-      summary: 'Accept or reject the current or all DOCX revisions in one bounded operation.',
+      summary: 'Accept or reject one listed change, the current change, or all changes in one undo step.',
       visibility: 'agent',
       inputSchema: {
         type: 'object',
         properties: {
           decision: { type: 'string', enum: ['accept', 'reject'] },
-          scope: { type: 'string', enum: ['current', 'all'] },
+          index: { type: 'integer', minimum: 0, description: 'Zero-based index from docx.revision.list, required for index scope.' },
+          scope: { type: 'string', enum: ['current', 'all', 'index'] },
         },
         required: ['decision', 'scope'],
         additionalProperties: false,
@@ -1045,7 +1091,7 @@ export const docxOperationCatalog = {
         properties: {
           summary: { type: 'string' },
           decision: { type: 'string', enum: ['accept', 'reject'] },
-          scope: { type: 'string', enum: ['current', 'all'] },
+          scope: { type: 'string', enum: ['current', 'all', 'index'] },
           matched: { type: 'integer', minimum: 1, maximum: 2_147_483_647 },
           remaining: { type: 'integer', minimum: 0, maximum: 2_147_483_647 },
           changed: { type: 'boolean', enum: [true] },
@@ -1578,6 +1624,31 @@ export const docxOperationCatalog = {
       undoable: true,
       atomic: true,
       compatibilityAliases: [],
+    },
+    {
+      ...headerFooterPictureOperation,
+      id: 'docx.header_footer.insert_image',
+      summary: 'Add a local inline picture before the existing content of a section header or footer.',
+      visibility: 'agent',
+      inputSchema: {
+        type: 'object', properties: { ...headerFooterPictureTarget, path: { type: 'string', maxLength: 1024 } },
+        required: [...pictureTargetKeys, 'path'], additionalProperties: false,
+      },
+    },
+    {
+      ...headerFooterPictureOperation,
+      id: 'docx.header_footer.insert_image_staged',
+      summary: 'Add hydrated image bytes to the selected section header or footer.',
+      visibility: 'internal',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          ...headerFooterPictureTarget, blobId: { type: 'string' }, name: { type: 'string' },
+          size: { type: 'integer', minimum: 1, maximum: 20_971_520 },
+          data: { type: 'object', properties: {}, required: [], additionalProperties: false },
+        },
+        required: [...pictureTargetKeys, 'blobId', 'name', 'size', 'data'], additionalProperties: false,
+      },
     },
     {
       id: 'docx.header_footer.set_text',
@@ -2884,6 +2955,7 @@ export const docxOperationCatalog = {
                 minimum: -31680,
                 maximum: 31680,
               },
+              indentFirstLineChars: { type: ['integer', 'null'], minimum: 0, maximum: 10000, description: 'First-line indent in hundredths of a character (200 = 2 characters).' },
               indentFirstLine: {
                 type: ['number', 'null'],
                 minimum: -31680,
@@ -2940,6 +3012,7 @@ export const docxOperationCatalog = {
                 'indentLeft',
                 'indentRight',
                 'indentFirstLine',
+                'indentFirstLineChars',
                 'spaceBefore',
                 'spaceAfter',
                 'pageBreakBefore',
@@ -3299,11 +3372,13 @@ export const docxOperationCatalog = {
       id: 'docx.document.compare',
       format: 'docx',
       family: 'document',
-      summary: 'Compare the mounted DOCX with one bounded local DOCX path.',
+      summary: 'Compare the mounted original with a revised DOCX, optionally exporting an independent redline.',
       visibility: 'agent',
       inputSchema: {
         type: 'object',
         properties: {
+          exportRedline: { type: 'boolean', description: 'Write an independent tracked-changes DOCX copy.' },
+          ...compareOptions,
           path: { type: 'string', minLength: 1, maxLength: 1024 },
         },
         required: ['path'],
@@ -3313,6 +3388,8 @@ export const docxOperationCatalog = {
         type: 'object',
         properties: {
           summary: { type: 'string' },
+          redlinePath: { type: 'string', minLength: 1 },
+          moved: { type: 'integer', minimum: 0 },
           otherName: { type: 'string', minLength: 1, maxLength: 255 },
           added: { type: 'integer', minimum: 0, maximum: 2_147_483_647 },
           removed: { type: 'integer', minimum: 0, maximum: 2_147_483_647 },
@@ -3322,9 +3399,9 @@ export const docxOperationCatalog = {
         required: ['summary', 'otherName', 'added', 'removed', 'changed', 'identical'],
         additionalProperties: false,
       },
-      risk: 'low',
+      risk: 'medium',
       context: ['document'],
-      effects: ['view'],
+      effects: ['view', 'persistence'],
       mutates: true,
       undoable: false,
       atomic: true,
@@ -3339,6 +3416,8 @@ export const docxOperationCatalog = {
       inputSchema: {
         type: 'object',
         properties: {
+          exportRedline: { type: 'boolean' },
+          ...compareOptions,
           blobId: { type: 'string', minLength: 1, maxLength: 255 },
           name: { type: 'string', minLength: 1, maxLength: 255 },
           size: { type: 'integer', minimum: 1, maximum: 104_857_600 },
@@ -3357,6 +3436,8 @@ export const docxOperationCatalog = {
         type: 'object',
         properties: {
           summary: { type: 'string' },
+          redlinePath: { type: 'string', minLength: 1 },
+          moved: { type: 'integer', minimum: 0 },
           otherName: { type: 'string', minLength: 1, maxLength: 255 },
           added: { type: 'integer', minimum: 0, maximum: 2_147_483_647 },
           removed: { type: 'integer', minimum: 0, maximum: 2_147_483_647 },
@@ -3366,9 +3447,9 @@ export const docxOperationCatalog = {
         required: ['summary', 'otherName', 'added', 'removed', 'changed', 'identical'],
         additionalProperties: false,
       },
-      risk: 'low',
+      risk: 'medium',
       context: ['document'],
-      effects: ['view'],
+      effects: ['view', 'persistence'],
       mutates: true,
       undoable: false,
       atomic: true,

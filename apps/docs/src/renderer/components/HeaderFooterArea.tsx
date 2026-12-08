@@ -1,3 +1,4 @@
+// Modified by TandemFolio contributors. See docs/migration/provenance.md.
 import { useEffect, useRef, useState } from 'react'
 import {
   PAGE_MARK,
@@ -16,7 +17,7 @@ import {
   paraBorderCss,
 } from '../editor/hf-dom'
 import { applyHfText, hfEditText, hfParasOf, PAGE_TOKEN } from '../editor/hf-text'
-import { cssRunFontFamily, runLetterSpacingCss } from '../line-metrics'
+import { cssRunFontFamily, hfInlineImageRows, runLetterSpacingCss } from '../line-metrics'
 
 export interface HfValue {
   text: string
@@ -30,8 +31,8 @@ function runStyle(run: Run): React.CSSProperties {
   else if (run.bold === false) style.fontWeight = 'normal'
   if (run.italic) style.fontStyle = 'italic'
   else if (run.italic === false) style.fontStyle = 'normal'
-  if (run.underline) style.textDecoration = 'underline'
-  if (run.strike) style.textDecoration = `${style.textDecoration ?? ''} line-through`.trim()
+  if (run.underline || run.ins) style.textDecoration = 'underline'
+  if (run.strike || run.del) style.textDecoration = `${style.textDecoration ?? ''} line-through`.trim()
   if (run.color) style.color = `#${run.color}`
   if (run.sizeHalfPoints) style.fontSize = `${run.sizeHalfPoints / 2}pt`
   const letterSpacing = runLetterSpacingCss(run)
@@ -82,6 +83,7 @@ export function HeaderFooterArea({
   images,
   readOnly,
   onCommit,
+  onInsertPicture,
   pageNo,
   pageTotal,
   style,
@@ -92,6 +94,7 @@ export function HeaderFooterArea({
   images?: HfImage[]
   readOnly?: boolean
   onCommit: (next: HfValue) => void
+  onInsertPicture?: () => void
   /** Page number shown for '#' (may be a section-formatted string); the continuous-flow canvas has no real page number, defaults to 1 */
   pageNo?: number | string
   /** Total page count shown for TOTAL_PAGES_MARK (NUMPAGES field), defaults to 1 */
@@ -170,35 +173,17 @@ export function HeaderFooterArea({
         if (!readOnly && !editing) setEditing(true)
       }}
     >
-      {images && images.some((im) => !im.floating) && (
-        <div
-          className="page-hf-images"
-          contentEditable={false}
-          style={
-            images.find((im) => !im.floating)?.align === 'right'
-              ? { justifyContent: 'flex-end' }
-              : images.find((im) => !im.floating)?.align === 'center'
-                ? { justifyContent: 'center' }
-                : undefined
-          }
-        >
-          {images
-            .filter((img) => !img.floating)
-            .map((img, i) => (
-              <img
-                key={i}
-                src={img.dataUrl}
-                alt=""
-                draggable={false}
-                style={{
-                  ...(img.widthPx ? { width: img.widthPx } : {}),
-                  ...(img.heightPx ? { height: img.heightPx } : {}),
-                }}
-              />
-            ))}
+      {hfInlineImageRows(images).map((row, index) => (
+        <div key={index} className="page-hf-images" contentEditable={false}
+          style={{ justifyContent: row[0].align === 'right' ? 'flex-end' : row[0].align === 'center' ? 'center' : undefined }}>
+          {row.map((image, i) => (
+            <img key={i} src={image.dataUrl} alt="" draggable={false}
+              style={{ width: image.widthPx, height: image.heightPx }} />
+          ))}
         </div>
-      )}
+      ))}
       {editing ? (
+        <>
         <div
           ref={editRef}
           className="page-hf-edit-surface"
@@ -214,6 +199,13 @@ export function HeaderFooterArea({
             }
           }}
         />
+        {onInsertPicture && !readOnly && (
+          <button type="button" onMouseDown={event => event.preventDefault()} onClick={() => {
+            commit()
+            onInsertPicture()
+          }}>{t('ribbonPictureTip')}</button>
+        )}
+        </>
       ) : (
         <HfContent paras={paras} display={display} />
       )}
