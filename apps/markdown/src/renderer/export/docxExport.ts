@@ -1,9 +1,9 @@
+// Modified by TandemFolio contributors: map Markdown footnotes through the native Word note writer.
 import type { JSONContent } from '@tiptap/core'
 import {
   BLANK_BULLET_NUM_ID,
   TABLE_HEADER_FILL,
   buildBlankDocx,
-  generateTableModelXml,
   latexToOmml,
   mathParagraphXml,
   parseDocx,
@@ -12,9 +12,11 @@ import {
 import type {
   GeneratedBlock,
   NewImage,
+  NoteInfo,
   ParaFormat,
   Run,
   SaveBlock,
+  SaveNote,
   SaveOptions,
   TableCell,
   TableModel,
@@ -151,7 +153,7 @@ const CODE_FILL = 'F2F3F5'
 
 // ── inline content → Run[] ──
 
-function runsFromInline(content: JSONContent[] | undefined): Run[] {
+function runsFromInline(content: JSONContent[] | undefined, ctx?: WalkContext): Run[] {
   const runs: Run[] = []
   for (const child of content ?? []) {
     if (child.type === 'hardBreak') {
@@ -160,7 +162,38 @@ function runsFromInline(content: JSONContent[] | undefined): Run[] {
     }
     if (child.type === 'inlineMath') {
       const latex = String(child.attrs?.latex ?? '')
-      if (latex) runs.push({ text: `$${latex}$`, font: CODE_FONT })
+      if (latex) {
+        const text = `$${latex}$`
+        try {
+          runs.push({ text, math: { omml: '<m:oMath>' + latexToOmml(latex) + '</m:oMath>' } })
+        } catch {
+          runs.push({ text, font: CODE_FONT })
+        }
+      }
+      continue
+    }
+    if (child.type === 'footnoteReference') {
+      const label = String(child.attrs?.label ?? '')
+      const note = ctx?.noteBodies.get(label)
+      if (note?.id) {
+        runs.push({
+          text: note.id,
+          instrField: `NOTEREF _RefTFNote${note.id} \\h`,
+          vertAlign: 'superscript',
+        })
+      } else if (ctx && note) {
+        const id = String(ctx.footnotes.length + 1)
+        note.id = id
+        ctx.footnotes.push({ ...note.body, id })
+        const bookmark = note.repeated ? { id, name: `_RefTFNote${id}` } : undefined
+        runs.push({ text: id, noteRef: { kind: 'footnote', id, bookmark } })
+      } else {
+        runs.push({ text: `[^${label}]` })
+      }
+      continue
+    }
+    if (child.type === 'image') {
+      runs.push(altTextRun(child))
       continue
     }
     if (child.type !== 'text' || !child.text) continue
@@ -169,8 +202,11 @@ function runsFromInline(content: JSONContent[] | undefined): Run[] {
       if (mark.type === 'bold') run.bold = true
       else if (mark.type === 'italic') run.italic = true
       else if (mark.type === 'strike') run.strike = true
-      else if (mark.type === 'code') run.font = CODE_FONT
-      else if (mark.type === 'link' && typeof mark.attrs?.href === 'string') {
+      else if (mark.type === 'highlight') run.highlight = 'yellow'
+      else if (mark.type === 'code') {
+        run.font = CODE_FONT
+        run.fontAscii = CODE_FONT
+      } else if (mark.type === 'link' && typeof mark.attrs?.href === 'string') {
         run.link = { href: mark.attrs.href }
       }
     }
@@ -187,9 +223,10 @@ function plainText(node: JSONContent): string {
 // ── mapping walker ──
 
 interface WalkContext {
-  blocks: SaveBlock[]
-  restartNums: NonNullable<NonNullable<SaveOptions['numbering']>['restartNums']>
-  nextOrderedNumId: number
+  blocks: NonNullable<SaveNote['blocks']>
+  footnotes: SaveNote[]
+  noteBodies: Map<string, { body: Omit<NoteInfo, 'id'>; children?: JSONContent[]; repeated?: boolean; id?: string }>
+  numbering: Required<NonNullable<SaveOptions['numbering']>>
   loadImage: ImageLoader
   pendingImages: Array<{ index: number; src: string; alt: string }>
 }
@@ -200,6 +237,47 @@ function mergeFormat(base: ParaFormat | undefined, extra: ParaFormat): ParaForma
 
 function pushParagraph(ctx: WalkContext, block: GeneratedBlock): void {
   ctx.blocks.push({ kind: 'generated', block })
+}
+
+function altTextRun(image: JSONContent): Run {
+  const alt = String(image.attrs?.alt ?? '') || String(image.attrs?.src ?? '')
+  return { text: `[${alt}]`, italic: true, color: '888888' }
+}
+
+/**
+ * Runs cannot carry pictures: each inline image becomes a picture block of its
+ * own (a placeholder until the async load), the text around it its own block.
+ */
+function pushTextblock(
+  ctx: WalkContext,
+  content: JSONContent[] | undefined,
+  block: (runs: Run[]) => GeneratedBlock,
+): void {
+  if (!content?.some((child) => child.type === 'image')) {
+    pushParagraph(ctx, block(runsFromInline(content, ctx)))
+    return
+  }
+  let segment: JSONContent[] = []
+  const flush = () => {
+    if (segment.some((child) => child.type !== 'text' || child.text?.trim())) {
+      pushParagraph(ctx, block(runsFromInline(segment, ctx)))
+    }
+    segment = []
+  }
+  for (const child of content) {
+    if (child.type !== 'image') {
+      segment.push(child)
+      continue
+    }
+    flush()
+    ctx.pendingImages.push({
+      index: ctx.blocks.length,
+      src: String(child.attrs?.src ?? ''),
+      alt: String(child.attrs?.alt ?? ''),
+    })
+    ctx.blocks.push({ kind: 'generated', block: { type: 'paragraph', runs: [] } })
+  }
+  flush()
 }
 
 function walkList(
@@ -215,7 +293,7 @@ function walkList(
     let firstPara = true
     for (const child of item.content ?? []) {
       if (child.type === 'paragraph') {
-        const runs = runsFromInline(child.content)
+        const runs = runsFromInline(child.content, ctx)
         if (item.type === 'taskItem') {
           runs.unshift({ text: item.attrs?.checked ? '☑ ' : '☐ ' })
         }
@@ -238,7 +316,7 @@ function walkList(
       } else if (child.type === 'bulletList' || child.type === 'taskList') {
         walkList(ctx, child, 'bullet', ilvl + 1, BLANK_BULLET_NUM_ID, base)
       } else if (child.type === 'orderedList') {
-        walkList(ctx, child, 'ordered', ilvl + 1, allocOrderedNumId(ctx), base)
+        walkList(ctx, child, 'ordered', ilvl + 1, allocOrderedNumId(ctx, child, ilvl + 1), base)
       } else {
         walkBlock(ctx, child, mergeFormat(base, { indentLeft: INDENT_STEP * (ilvl + 1) }))
       }
@@ -246,25 +324,37 @@ function walkList(
   }
 }
 
-function allocOrderedNumId(ctx: WalkContext): string {
-  const numId = String(ctx.nextOrderedNumId++)
-  ctx.restartNums.push({
-    numId,
-    abstractNumId: DECIMAL_ABSTRACT_NUM_ID,
-    startOverrides: { 0: 1, 1: 1, 2: 1, 3: 1, 4: 1 },
-  })
+function allocOrderedNumId(ctx: WalkContext, node: JSONContent, level: number): string {
+  const numId = String(100 + ctx.numbering.newDefs.length + ctx.numbering.restartNums.length)
+  const start = Number(node.attrs?.start ?? 1)
+  if (Number.isSafeInteger(start) && start >= 0 && start !== 1) {
+    // Writer reads the abstract level's start in note stories. Keep the start there for both readers.
+    const levels = Array.from({ length: MAX_LIST_LEVEL + 1 }, (_, i) => ({
+      numFmt: 'decimal',
+      lvlText: '%' + (i + 1) + '.',
+      indentLeft: 720 * (i + 1),
+      start: i === Math.min(level, MAX_LIST_LEVEL) ? start : 1,
+    }))
+    ctx.numbering.newDefs.push({ numId, kind: 'ordered', levels })
+  } else {
+    ctx.numbering.restartNums.push({
+      numId,
+      abstractNumId: DECIMAL_ABSTRACT_NUM_ID,
+      startOverrides: { 0: 1, 1: 1, 2: 1, 3: 1, 4: 1 },
+    })
+  }
   return numId
 }
 
-function tableParagraphs(cell: JSONContent): TableParagraph[] {
+function tableParagraphs(cell: JSONContent, ctx: WalkContext): TableParagraph[] {
   const paras: TableParagraph[] = []
   for (const child of cell.content ?? []) {
-    if (child.type === 'paragraph') paras.push({ runs: runsFromInline(child.content) })
+    if (child.type === 'paragraph') paras.push({ runs: runsFromInline(child.content, ctx) })
   }
   return paras.length > 0 ? paras : [{ runs: [] }]
 }
 
-function mapTable(node: JSONContent): TableModel {
+function mapTable(node: JSONContent, ctx: WalkContext): TableModel {
   const rows: TableCell[][] = []
   for (const row of node.content ?? []) {
     if (row.type !== 'tableRow') continue
@@ -272,7 +362,7 @@ function mapTable(node: JSONContent): TableModel {
     for (const cell of row.content ?? []) {
       if (cell.type !== 'tableCell' && cell.type !== 'tableHeader') continue
       const isHeader = cell.type === 'tableHeader'
-      const rich = tableParagraphs(cell)
+      const rich = tableParagraphs(cell, ctx)
       cells.push({
         paras: rich.map((p) => p.runs.map((r) => r.text).join('')),
         richParas: rich,
@@ -287,28 +377,38 @@ function mapTable(node: JSONContent): TableModel {
 
 function walkBlock(ctx: WalkContext, node: JSONContent, base?: ParaFormat): void {
   switch (node.type) {
+    case 'footnoteDefinition': {
+      const label = String(node.attrs?.label ?? '')
+      if (ctx.noteBodies.has(label)) break
+      const children = node.content ?? []
+      const indent = mergeFormat(base, { indentLeft: INDENT_STEP })
+      const prefix = { type: 'text', text: `[^${label}]: ` }
+      if (children[0]?.type === 'paragraph') {
+        walkBlock(
+          ctx,
+          { ...children[0], content: [prefix, ...(children[0].content ?? [])] },
+          indent,
+        )
+        for (const child of children.slice(1)) walkBlock(ctx, child, indent)
+      } else {
+        pushParagraph(ctx, { type: 'paragraph', runs: [{ text: prefix.text }], format: indent })
+        for (const child of children) walkBlock(ctx, child, indent)
+      }
+      break
+    }
     case 'paragraph':
-      pushParagraph(ctx, {
-        type: 'paragraph',
-        runs: runsFromInline(node.content),
-        format: base,
-      })
+      pushTextblock(ctx, node.content, (runs) => ({ type: 'paragraph', runs, format: base }))
       break
     case 'heading': {
       const level = Math.min(Math.max(Number(node.attrs?.level) || 1, 1), 6) as number
-      pushParagraph(ctx, {
-        type: 'heading',
-        level,
-        runs: runsFromInline(node.content),
-        format: base,
-      })
+      pushTextblock(ctx, node.content, (runs) => ({ type: 'heading', level, runs, format: base }))
       break
     }
     case 'bulletList':
       walkList(ctx, node, 'bullet', 0, BLANK_BULLET_NUM_ID, base)
       break
     case 'orderedList':
-      walkList(ctx, node, 'ordered', 0, allocOrderedNumId(ctx), base)
+      walkList(ctx, node, 'ordered', 0, allocOrderedNumId(ctx, node, 0), base)
       break
     case 'taskList':
       walkList(ctx, node, 'bullet', 0, BLANK_BULLET_NUM_ID, base)
@@ -341,7 +441,7 @@ function walkBlock(ctx: WalkContext, node: JSONContent, base?: ParaFormat): void
       break
     }
     case 'table':
-      ctx.blocks.push({ kind: 'xml', xml: generateTableModelXml(mapTable(node)) })
+      ctx.blocks.push({ kind: 'table', table: mapTable(node, ctx) })
       break
     case 'blockMath': {
       const latex = String(node.attrs?.latex ?? '')
@@ -364,22 +464,55 @@ function walkBlock(ctx: WalkContext, node: JSONContent, base?: ParaFormat): void
   }
 }
 
-/** Map a ProseMirror document to docx-engine SaveBlocks (pure except image loading) */
-export async function mapDocToSaveBlocks(
-  doc: JSONContent,
-  loadImage: ImageLoader,
-): Promise<DocxMapping> {
-  const ctx: WalkContext = {
-    blocks: [],
-    restartNums: [],
-    nextOrderedNumId: 100,
-    loadImage,
-    pendingImages: [],
+/** Resolve forward references without changing labels or the Markdown document. */
+function collectNoteBodies(doc: JSONContent): WalkContext['noteBodies'] {
+  const bodies: WalkContext['noteBodies'] = new Map()
+  const definitions = new Set<string>()
+  const referenceCounts = new Map<string, number>()
+  function visit(node: JSONContent): void {
+    const label = String(node.attrs?.label ?? '')
+    if (node.type === 'footnoteReference')
+      referenceCounts.set(label, (referenceCounts.get(label) ?? 0) + 1)
+    if (node.type === 'footnoteDefinition') {
+      const paragraphs = node.content ?? []
+      if (definitions.has(label)) bodies.delete(label)
+      else if (
+        paragraphs.every(
+          (p) =>
+            p.type === 'paragraph' &&
+            (p.content ?? []).every(
+              (inline) =>
+                inline.type === 'text' &&
+                (inline.marks ?? []).every((mark) =>
+                  ['bold', 'italic', 'strike', 'code'].includes(mark.type) ||
+                  (mark.type === 'link' && typeof mark.attrs?.href === 'string' && !!mark.attrs.href),
+                ),
+            ),
+        )
+      ) {
+        const richParas = paragraphs.map((p) => runsFromInline(p.content))
+        const text = richParas.map((runs) => runs.map((r) => r.text).join('')).join('\n')
+        bodies.set(label, { body: { text, richParas } })
+      } else {
+        bodies.set(label, { body: { text: paragraphs.map(plainText).join('\n') }, children: paragraphs })
+      }
+      definitions.add(label)
+      return
+    }
+    node.content?.forEach(visit)
   }
-  for (const node of doc.content ?? []) walkBlock(ctx, node)
+  visit(doc)
+  for (const [label, note] of bodies) {
+    const count = referenceCounts.get(label) ?? 0
+    if (count === 0) bodies.delete(label)
+    else note.repeated = count > 1
+  }
+  return bodies
+}
 
+async function resolveImages(ctx: WalkContext): Promise<void> {
   for (const pending of ctx.pendingImages) {
-    const image = await loadImage(pending.src).catch(() => null)
+    const image = await ctx.loadImage(pending.src).catch(() => null)
     if (image) {
       ctx.blocks[pending.index] = { kind: 'image', image }
     } else {
@@ -392,9 +525,28 @@ export async function mapDocToSaveBlocks(
       }
     }
   }
+}
 
-  const options: SaveOptions =
-    ctx.restartNums.length > 0 ? { numbering: { restartNums: ctx.restartNums } } : {}
+/** Map a ProseMirror document to docx-engine SaveBlocks (pure except image loading) */
+export async function mapDocToSaveBlocks(doc: JSONContent, loadImage: ImageLoader): Promise<DocxMapping> {
+  const ctx: WalkContext = {
+    blocks: [], footnotes: [], noteBodies: collectNoteBodies(doc),
+    numbering: { newDefs: [], restartNums: [] }, loadImage, pendingImages: [],
+  }
+  for (const node of doc.content ?? []) walkBlock(ctx, node)
+  await resolveImages(ctx)
+  for (const note of ctx.noteBodies.values()) {
+    if (!note.id || !note.children) continue
+    // A nested Markdown reference stays literal. Word notes cannot own another note.
+    const story: WalkContext = { ...ctx, blocks: [], pendingImages: [], noteBodies: new Map() }
+    for (const child of note.children) walkBlock(story, child)
+    await resolveImages(story)
+    ctx.footnotes[Number(note.id) - 1]!.blocks = story.blocks
+  }
+
+  const options: SaveOptions = {}
+  if (ctx.numbering.newDefs.length || ctx.numbering.restartNums.length) options.numbering = ctx.numbering
+  if (ctx.footnotes.length) options.footnotes = ctx.footnotes
   return { blocks: ctx.blocks, options }
 }
 

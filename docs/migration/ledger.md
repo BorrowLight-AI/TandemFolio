@@ -445,6 +445,7 @@ resource/performance budgets.
 
 - DOCX comparisons produce independent redlines for ordinary table row and column edits. The review editor applies group decisions, native Undo and physical save/reopen. Footnote and comment text patching preserves empty paragraphs, fonts and entity spelling in unchanged runs.
 | Docs | Native text revisions in corresponding header/footer parts, scoped summaries, accept/reject via TipTap history, physical save and reopen. Verified against matching and shared parts and a LibreOffice DOCX round trip. |
+| Markdown | Native Word note links with part-local relationships and formatted labels. A note edit retains the hyperlink’s unaffected text. Verified the repeated number and clickable destination in a LibreOffice PDF. |
 - Word compares paragraphs, complete page fields and embedded pictures inside matching section stories. The new review copy shares the mounted editor’s decision and Undo paths. LibreOfficeDev renders accepted and rejected two-page files with the corresponding field values and logo.
 ## December 4 ordered migration — DOCX comparison
 
@@ -465,3 +466,5 @@ Header/footer layout tables can track a complete native column alongside wording
 The DOCX Insert ribbon, the on-page header/footer editor and `docx.header_footer.insert_image` now add inline pictures through the mounted section journal. The image relationship belongs to the selected story. Adding a picture to an inherited header or footer copies its existing content and relationships into a section-specific part. [Insertion and preservation tests](upstream-2026-12-docx.md#向页眉或页脚插入图片)
 
 Word comparison retains both native grids as tracked table rows when the grid width changes across a merged layout. Its existing review command now resolves whole paragraphs in body and nested cells, with separate decisions for other authors and retention of anchored inner tables through physical saves. [Examples and verification](upstream-2026-12-docx.md#列数变化的合并表格与内表段落)
+
+Markdown exports structured Word footnotes and numbered A4 PNG pages from the mounted editor. UI and MCP share the export services and use native history for document edits. The PNG pages are delivered together in one ZIP. The two read-only operations expose exact current source pages and mounted outline positions. The source pin remains unchanged. [Behavior and interoperability](upstream-2026-12-markdown.md#复杂脚注分页-png-与原文查询)

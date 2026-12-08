@@ -1,3 +1,4 @@
+/* Modified by TandemFolio contributors. See docs/migration/provenance.md. */
 import katexCss from 'katex/dist/katex.min.css?raw'
 
 const KATEX_FONT_FACES = katexCss.match(/@font-face\{[^}]*\}/g)?.join('') ?? ''
@@ -8,7 +9,8 @@ function loadedKatexFontFaces(): string {
   for (const sheet of document.styleSheets) {
     try {
       for (const rule of sheet.cssRules) {
-        if (/font-family:\s*["']?KaTeX_/i.test(rule.cssText)) rules.push(rule.cssText)
+        if (/^@font-face\b/i.test(rule.cssText) && /font-family:\s*["']?KaTeX_/i.test(rule.cssText))
+          rules.push(rule.cssText)
       }
     } catch {
       // Cross-origin stylesheets cannot expose rules; use the bundled fallback below.
@@ -19,6 +21,7 @@ function loadedKatexFontFaces(): string {
 
 /** Print-theme CSS: mirrors the editor typography so the PDF matches the canvas */
 const PRINT_CSS = `
+@page { margin: 2cm; size: auto; }
 * { box-sizing: border-box; }
 body {
   margin: 0;
@@ -46,14 +49,20 @@ img { max-width: 100%; height: auto; }
 .katex { white-space: nowrap; }
 .katex-display { margin: 1em 0; overflow-x: auto; overflow-y: hidden; }
 .tableWrapper { margin: 0.8em 0; }
-table { border-collapse: collapse; width: 100%; margin: 0; break-inside: avoid; }
-th, td { border: 1px solid #d0d5db; padding: 6px 10px; vertical-align: top; text-align: start; }
+table { border-collapse: collapse; width: 100%; margin: 0; }
+tr { break-inside: avoid; }
+th, td { border: 1px solid #d0d5db; padding: 6px 10px; vertical-align: top; text-align: start; overflow-wrap: anywhere; }
 th > p, td > p { margin: 0; }
 th { background: #f6f8fa; font-weight: 600; }
 ul[data-type='taskList'] { list-style: none; padding-left: 0.4em; }
 ul[data-type='taskList'] li { display: flex; gap: 8px; }
 ul[data-type='taskList'] li > label { flex: 0 0 auto; margin-top: 0.3em; }
 ul[data-type='taskList'] li[data-checked='true'] > div { color: #8b929b; text-decoration: line-through; }
+@media print {
+  body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  pre, blockquote, tr { break-inside: avoid; }
+  img { max-width: 100% !important; break-inside: avoid; }
+}
 `
 
 /**
@@ -61,7 +70,7 @@ ul[data-type='taskList'] li[data-checked='true'] > div { color: #8b929b; text-de
  * Editor-only chrome (contenteditable, code block bars) never makes it into
  * the clone.
  */
-export function buildPrintHtml(editorRoot: HTMLElement, title: string): string {
+export function clonePrintContent(editorRoot: HTMLElement): HTMLElement {
   const clone = editorRoot.cloneNode(true) as HTMLElement
   clone.removeAttribute('contenteditable')
   for (const el of clone.querySelectorAll('[contenteditable]'))
@@ -69,7 +78,15 @@ export function buildPrintHtml(editorRoot: HTMLElement, title: string): string {
 
   // editor-only code block chrome (language picker + copy button) must not print
   for (const bar of clone.querySelectorAll('.md-codeblock-bar')) bar.remove()
+  return clone
+}
 
+export function printStyles(hasMath: boolean): string {
+  return (hasMath ? loadedKatexFontFaces() + KATEX_LAYOUT_CSS : '') + PRINT_CSS
+}
+
+export function buildPrintHtml(editorRoot: HTMLElement, title: string): string {
+  const clone = clonePrintContent(editorRoot)
   const escapedTitle = title.replace(/&/g, '&amp;').replace(/</g, '&lt;')
   const escapedBase = document.baseURI.replace(/"/g, '&quot;')
   return [
@@ -79,8 +96,7 @@ export function buildPrintHtml(editorRoot: HTMLElement, title: string): string {
     '<meta charset="utf-8">',
     `<base href="${escapedBase}">`,
     `<title>${escapedTitle}</title>`,
-    `<style>${loadedKatexFontFaces()}${KATEX_LAYOUT_CSS}</style>`,
-    `<style>${PRINT_CSS}</style>`,
+    `<style>${printStyles(Boolean(clone.querySelector('.katex')))}</style>`,
     '</head>',
     `<body>${clone.innerHTML}</body>`,
     '</html>',
